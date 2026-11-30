@@ -426,6 +426,20 @@ class ServerStorage:
             row = self._conn.execute(
                 "SELECT member_id FROM cloudcell_members WHERE client_key = ?", (norm_key,)
             ).fetchone()
+            if row is None and device_info.strip():
+                # Also match by device_info (preferring rows already linked to a Private Account
+                # whose client_key was updated to "private_account:<username>") so devices that
+                # lose their local Cloudcell ID cache never spawn duplicate member_id rows.
+                row = self._conn.execute(
+                    """
+                    SELECT member_id FROM cloudcell_members
+                    WHERE device_info = ?
+                    ORDER BY CASE WHEN client_key LIKE 'private_account:%' THEN 0 ELSE 1 END,
+                             member_id ASC
+                    LIMIT 1
+                    """,
+                    (device_info.strip(),),
+                ).fetchone()
             if row is not None:
                 self._conn.execute(
                     "UPDATE cloudcell_members SET last_seen = ?, device_info = ? WHERE member_id = ?",

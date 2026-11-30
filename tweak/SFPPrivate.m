@@ -37,6 +37,8 @@ static NSString *const kSFPPrefPtsPerMin    = @"sfp_priv_pts_per_min";
 
 static char kSFPRequestedProductIDsKey;
 static NSBundle *sSFPMainBundle = nil;
+static CFAbsoluteTime sSFPLaunchTime = 0.0;
+static BOOL sSFPIsLegacyIOS6 = NO;
 
 static void SFPSwizzleInstance(Class cls, SEL origSel, SEL swizSel) {
     if (!cls) return;
@@ -1968,13 +1970,47 @@ static BOOL SFPHasDownloadedDataPushDLC(void) {
 @end
 
 // ============================================================================
+// iOS 6 Early-Boot AppDelegate Race Guard
+// ============================================================================
+// On single-core iOS 6 devices (e.g. iPhone 3GS), Thread 7 (Run Loop) takes
+// 10-20s to finish booting the scene and mutates EventDispatcher's listener
+// vector without a mutex. If a system alert, CoreLocation prompt, lock, or
+// Home press fires -[AppDelegate applicationWillResignActive:] during boot,
+// EA's handler fires EventDispatcher synchronously on Thread 0 and crashes
+// with EXC_ARM_DA_ALIGN (SIGBUS). Defer/skip only during the early boot window
+// on iOS < 7.
+static IMP sOrigAppWillResignActive = NULL;
+static void sfp_applicationWillResignActive(id self, SEL _cmd, UIApplication *application) {
+    if (sSFPIsLegacyIOS6 && (CFAbsoluteTimeGetCurrent() - sSFPLaunchTime) < 25.0) {
+        NSLog(@"[SFPPrivate] Guarded early-boot applicationWillResignActive: race on iOS 6 (t=%.1fs)",
+              CFAbsoluteTimeGetCurrent() - sSFPLaunchTime);
+        return;
+    }
+    if (sOrigAppWillResignActive) {
+        ((void (*)(id, SEL, UIApplication *))sOrigAppWillResignActive)(self, _cmd, application);
+    }
+}
+
+// ============================================================================
 // Tweak Entry Point
 // ============================================================================
 __attribute__((constructor))
 static void SFPPrivateInitialize(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    sSFPLaunchTime = CFAbsoluteTimeGetCurrent();
+    sSFPIsLegacyIOS6 = ([[[UIDevice currentDevice] systemVersion] floatValue] < 7.0f);
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-    NSLog(@"[SFPPrivate] Initializing Private Server Tweak inside %@", bid);
+    NSLog(@"[SFPPrivate] Initializing Private Server Tweak inside %@ (iOS6=%d)", bid, (int)sSFPIsLegacyIOS6);
+
+    if (sSFPIsLegacyIOS6) {
+        Class appDelCls = objc_getClass("AppDelegate");
+        if (appDelCls) {
+            Method m = class_getInstanceMethod(appDelCls, @selector(applicationWillResignActive:));
+            if (m) {
+                sOrigAppWillResignActive = method_setImplementation(m, (IMP)sfp_applicationWillResignActive);
+            }
+        }
+    }
 
     // 1. Price formatter, EnableDLC unlock, & iOS 7+ App Store receipt URL swizzles
     sSFPMainBundle = [[NSBundle mainBundle] retain];

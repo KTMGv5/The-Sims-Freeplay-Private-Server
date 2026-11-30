@@ -68,7 +68,7 @@ chmod 0644 "$STAGE/Library/MobileSubstrate/DynamicLibraries/SFPPrivate.plist"
 cat > "$STAGE/DEBIAN/control" <<'EOF'
 Package: com.sfp.private
 Name: Sims FreePlay Private Server
-Version: 1.2.2
+Version: 1.2.3
 Architecture: iphoneos-arm
 Description: Private Login (replaces Game Center), Playtime Store (zero real money), Party Boat neighbors, DataPush Full-DLC unlock, and in-game HUD for The Sims FreePlay v5.26.1 Private Server.
 Maintainer: SFP Private Server

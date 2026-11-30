@@ -390,6 +390,17 @@ def test_private_accounts_playtime_store_and_subsync_89(tmp_path: Path) -> None:
         ).json()
         assert pt_upd["playtime_points_per_usd"] == 75
 
+        # 15. Linked device re-syncing with member_id=0xFFFFFFFF reattaches to its
+        # existing linked Private Account member_id instead of spawning a duplicate row
+        resync_mid, _ = _cc_sync_with_auth(
+            client,
+            member_id=0xFFFFFFFF,
+            auth_records=[],
+            subsyncs=[],
+            client_strings=ipad_strings,
+        )
+        assert resync_mid == acct1["member_id"]
+
     # Recreate fresh app against the same data_dir and verify rates persisted from SQLite server_kv
     cfg_restart = ServerSettings(
         data_dir=tmp_path / "data",
