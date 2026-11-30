@@ -25,6 +25,7 @@ from sfp_server.cdn.pack import build_datapush_pack, parse_asset_list_bytes, ver
 from sfp_server.cdn.sbin import (
     build_datapush_manifest_sb,
     clear_sbin_unlock_symbols,
+    disable_sbin_killswitches,
     shift_sbin_event_dates,
 )
 from tools.convert_dlc_assets import (
@@ -57,6 +58,8 @@ UNLOCK_CLEAR_FILES = (
     "published/data/cas_economy.sb",
     "published/data/cas_outfits.sb",
 )
+
+KILLSWITCH_DISABLE_FILES = ("published/data/killswitch.sb",)
 
 
 def _convert_sba_worker(task: tuple[str, str, int]) -> tuple[str, bytes]:
@@ -102,24 +105,34 @@ def main() -> int:
         )
         print(f"      Reused {pf.name} ({len(al.assets):,} assets)")
 
-    print("[2/5] Patching SBIN event schedules (+10y) & Day Spa / Private Island unlocks...")
-    all_patch_rels = sorted(set(DATE_SHIFT_FILES) | set(UNLOCK_CLEAR_FILES))
+    print("[2/5] Patching SBIN event schedules (+10y), Day Spa / Island unlocks, & Draper ad killswitches...")
+    all_patch_rels = sorted(set(DATE_SHIFT_FILES) | set(UNLOCK_CLEAR_FILES) | set(KILLSWITCH_DISABLE_FILES))
     event_entries: list[tuple[str, bytes]] = []
     patch_log: dict[str, dict] = {}
     for rel in all_patch_rels:
         raw = (ipa_root / rel).read_bytes()
         dates_shifted = 0
         unlocks_cleared = 0
+        killswitches_disabled = 0
         cur = raw
         if rel in DATE_SHIFT_FILES:
             cur, dates_shifted = shift_sbin_event_dates(cur, year_delta=args.year_delta)
         if rel in UNLOCK_CLEAR_FILES:
             cur, unlocks_cleared = clear_sbin_unlock_symbols(cur)
-        assert dates_shifted > 0 or unlocks_cleared > 0, f"No changes applied to {rel}"
+        if rel in KILLSWITCH_DISABLE_FILES:
+            cur, killswitches_disabled = disable_sbin_killswitches(cur)
+        assert dates_shifted > 0 or unlocks_cleared > 0 or killswitches_disabled > 0, f"No changes applied to {rel}"
         dp_path = "/" + rel
         event_entries.append((dp_path, cur))
-        patch_log[dp_path] = {"dates_shifted": dates_shifted, "unlocks_cleared": unlocks_cleared}
-        print(f"      Patched {dp_path}: dates_shifted={dates_shifted}, unlocks_cleared={unlocks_cleared}")
+        patch_log[dp_path] = {
+            "dates_shifted": dates_shifted,
+            "unlocks_cleared": unlocks_cleared,
+            "killswitches_disabled": killswitches_disabled,
+        }
+        print(
+            f"      Patched {dp_path}: dates_shifted={dates_shifted}, "
+            f"unlocks_cleared={unlocks_cleared}, killswitches_disabled={killswitches_disabled}"
+        )
 
     print("[3/5] Scanning converted .m3g models for any extra unbundled textures in data-rip...")
     ipa_avail = {p.name.lower() for p in (ipa_root / "published").rglob("*") if p.is_file()}

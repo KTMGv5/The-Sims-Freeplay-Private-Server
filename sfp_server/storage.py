@@ -2,15 +2,57 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+
+def extract_playtime_receipt_token(raw: str) -> str | None:
+    """Extract a ``sfp-pt-<hex>`` Playtime Store receipt token from any iOS encoding.
+
+    Handles:
+    - Plain UTF-8 token (``sfp-pt-...``)
+    - iOS 6 ``[NSData description]`` hex format (``<7366702d 70742d...>``) and raw hex
+    - Base64-encoded receipt data (iOS 7+/8 ``[NSBundle appStoreReceiptURL]``)
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+
+    m = re.search(r"sfp-pt-[0-9a-fA-F]+", text)
+    if m:
+        return m.group(0)
+
+    # iOS 6 Nimble fallback formats `[SKPaymentTransaction transactionReceipt]` via
+    # `[NSData description]` -> "<7366702d 70742d39 ...>"
+    hex_clean = re.sub(r"[\s<>]", "", text)
+    if len(hex_clean) >= 14 and len(hex_clean) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", hex_clean):
+        try:
+            decoded_hex = bytes.fromhex(hex_clean).decode("utf-8", errors="ignore")
+            m = re.search(r"sfp-pt-[0-9a-fA-F]+", decoded_hex)
+            if m:
+                return m.group(0)
+        except ValueError:
+            pass
+
+    # Base64-encoded receipt payload (iOS 7+/8)
+    try:
+        dec_b64 = base64.b64decode(text, validate=False).decode("utf-8", errors="ignore")
+        m = re.search(r"sfp-pt-[0-9a-fA-F]+", dec_b64)
+        if m:
+            return m.group(0)
+    except Exception:
+        pass
+
+    return None
 
 
 class ServerStorage:

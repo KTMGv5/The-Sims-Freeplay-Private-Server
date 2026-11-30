@@ -43,10 +43,11 @@ GAME_DOMAINS: tuple[str, ...] = (
     "cdn.skumdev.eamobile.com",
     "cdn.adc.eamobile.com",
     "cdn.adc-stage.eamobile.com",
-    # Connectivity / telemetry probes
+    # Connectivity / telemetry / ad-interstitial probes
     "www.firemonkeys.com.au",
     "firemonkeys.com.au",
     "ping1.tnt-ea.com",
+    "draper.popcap.com",
 )
 
 

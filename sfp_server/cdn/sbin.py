@@ -650,3 +650,78 @@ def clear_sbin_unlock_symbols(
     if cleared == 0:
         return raw, 0
     return _rebuild_sbin_with_patched_data(raw, bytes(data)), cleared
+
+
+def disable_sbin_killswitches(
+    raw: bytes,
+    *,
+    feature_prefixes: tuple[str, ...] = (
+        "FEATURE_ENABLE_DRAPER",
+        "FEATURE_ENABLE_EASQUARED_ADVERTISEMENT",
+    ),
+) -> tuple[bytes, int]:
+    """Disable matching `Feature(featureid, enabled)` entries in `published/data/killswitch.sb`.
+
+    Prevents retired EA Draper / PopCap interstitial ad popups (which render as a blank black
+    overlay with a red close X when legacy ad images 404) from displaying on launch.
+    Returns `(patched_bytes, count_of_features_disabled)`.
+    """
+    _ver, chunks = parse_sbin_chunks(raw)
+    ch = {c.tag: c.payload for c in chunks}
+    if b"STRU" not in ch or b"OHDR" not in ch or b"DATA" not in ch:
+        return raw, 0
+
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    target_idxs = {
+        idx for idx, s in enumerate(strs) if any(s.startswith(pref) for pref in feature_prefixes)
+    }
+    if not target_idxs:
+        return raw, 0
+
+    stru, fiel, ohdr = ch[b"STRU"], ch[b"FIEL"], ch[b"OHDR"]
+    data = bytearray(ch[b"DATA"])
+
+    feature_layouts: dict[int, tuple[int, int]] = {}
+    for si in range(len(stru) // 6):
+        ni, fs, fc = struct.unpack_from("<HHH", stru, si * 6)
+        if strs[ni] != "Feature":
+            continue
+        fid_off = en_off = None
+        for j in range(fs, fs + fc):
+            fni, ft, fo, _fe = struct.unpack_from("<HHHH", fiel, j * 8)
+            if strs[fni] == "featureid" and ft in (0x0D, 0x14, 0x15):
+                fid_off = fo
+            elif strs[fni] == "enabled" and ft == 0x09:
+                en_off = fo
+        if fid_off is not None and en_off is not None:
+            feature_layouts[si] = (fid_off, en_off)
+
+    if not feature_layouts:
+        return raw, 0
+
+    disabled = 0
+    objs = [
+        (struct.unpack_from("<I", ohdr, i * 4)[0] >> 3, struct.unpack_from("<I", ohdr, i * 4)[0] & 7)
+        for i in range(len(ohdr) // 4)
+    ]
+    for oid, (off, ot) in enumerate(objs):
+        nxt = objs[oid + 1][0] if oid + 1 < len(objs) else len(data)
+        if ot == 0 and off + 2 <= nxt:
+            si = struct.unpack_from("<H", data, off)[0]
+            layout = feature_layouts.get(si)
+            if layout is not None:
+                fid_off, en_off = layout
+                fid_pos = off + 2 + fid_off
+                en_pos = off + 2 + en_off
+                if fid_pos + 2 <= nxt and en_pos + 1 <= nxt:
+                    fid = struct.unpack_from("<H", data, fid_pos)[0]
+                    if fid in target_idxs and data[en_pos] != 0:
+                        data[en_pos] = 0
+                        disabled += 1
+
+    if disabled == 0:
+        return raw, 0
+    return _rebuild_sbin_with_patched_data(raw, bytes(data)), disabled

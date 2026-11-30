@@ -75,6 +75,7 @@ def test_is_game_domain() -> None:
     assert is_game_domain("cdn.skum.eamobile.com")
     assert is_game_domain("www.firemonkeys.com.au")
     assert is_game_domain("ping1.tnt-ea.com")
+    assert is_game_domain("draper.popcap.com")
     assert is_game_domain("custom.cloudcell.com")
 
     assert not is_game_domain("example.com")

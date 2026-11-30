@@ -266,6 +266,17 @@ def test_full_ios_5261_boot_multi_domain(tmp_path: Path) -> None:
         assert plist["PayloadContent"][0]["PayloadType"] == "com.apple.security.root"
         assert plist["PayloadContent"][0]["PayloadContent"] == ca_resp.content
 
+        # 8. Draper ad server is intercepted on root and subpaths (GET & POST)
+        for method, path in (
+            ("GET", "/"),
+            ("POST", "/"),
+            ("GET", "/v1/campaigns"),
+            ("POST", "/v1/campaigns"),
+        ):
+            r_draper = client.request(method, path, headers={"Host": "draper.popcap.com"})
+            assert r_draper.status_code == 200
+            assert r_draper.json() == {"ads": [], "campaigns": []}
+
 
 def test_single_host_mode_rewrites_server_data(tmp_path: Path) -> None:
     cfg = _make_settings(

@@ -36,6 +36,7 @@ from sfp_server.cdn.sbin import (
     SBIN_V4_UNCOMPRESSED_BARG_PREFIX,
     build_datapush_manifest_sb,
     clear_sbin_unlock_symbols,
+    disable_sbin_killswitches,
     downgrade_sbin_v4_to_v3,
     fnv1_32,
     parse_sbin_chunks,
@@ -294,3 +295,54 @@ def test_shift_sbin_event_dates_and_clear_unlock_symbols():
     assert struct.unpack_from("<III", new_data, 2) == (2026, 11, 29)
     # House unlock_event cleared to 0 ("")
     assert struct.unpack_from("<H", new_data, len(obj0) + 8)[0] == 0
+
+
+def test_disable_sbin_killswitches():
+    # Minimal SBIN v3 with Feature(featureid, enabled) struct
+    strs = ["", "Feature", "featureid", "enabled", "FEATURE_ENABLE_DRAPER", "FEATURE_ADOPTION"]
+    cdat = bytearray()
+    chdr = bytearray()
+    for s in strs:
+        off = len(cdat)
+        raw_s = s.encode("utf-8")
+        cdat.extend(raw_s + b"\x00")
+        chdr.extend(struct.pack("<II", off, len(raw_s)))
+    while len(cdat) % 4:
+        cdat.append(0)
+
+    stru = struct.pack("<HHH", 1, 1, 2)
+    fiel = b"".join(
+        [
+            struct.pack("<HHHH", 0, 0x000F, 0, 0),
+            struct.pack("<HHHH", 2, 0x000D, 0, 0),
+            struct.pack("<HHHH", 3, 0x0009, 2, 0),
+        ]
+    )
+    # obj[0]: FEATURE_ENABLE_DRAPER = 1 (padded to 8B); obj[1]: FEATURE_ADOPTION = 1
+    obj0 = struct.pack("<HHBBBB", 0, 4, 1, 0, 0, 0)
+    obj1 = struct.pack("<HHBBBB", 0, 5, 1, 0, 0, 0)
+    data = obj0 + obj1
+    ohdr = struct.pack("<II", (0 << 3) | 0, (len(obj0) << 3) | 0)
+
+    sb = serialize_sbin(
+        3,
+        [
+            (b"ENUM", b""),
+            (b"STRU", stru),
+            (b"FIEL", fiel),
+            (b"OHDR", ohdr),
+            (b"DATA", data),
+            (b"CHDR", bytes(chdr)),
+            (b"CDAT", bytes(cdat)),
+        ],
+    )
+
+    patched, n_dis = disable_sbin_killswitches(sb)
+    assert n_dis == 1
+    _ver, chunks = parse_sbin_chunks(patched)
+    for c in chunks:
+        assert c.crc == fnv1_32(c.payload)
+    new_data = dict((c.tag, c.payload) for c in chunks)[b"DATA"]
+    # FEATURE_ENABLE_DRAPER -> 0, FEATURE_ADOPTION stays 1
+    assert new_data[4] == 0
+    assert new_data[len(obj0) + 4] == 1

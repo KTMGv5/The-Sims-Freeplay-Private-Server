@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request
 
 from sfp_server.config import ServerSettings
 from sfp_server.private.catalog import SKU_TIERS, resolve_product
-from sfp_server.storage import ServerStorage
+from sfp_server.storage import ServerStorage, extract_playtime_receipt_token
 
 
 def _build_server_data(settings: ServerSettings) -> list[dict[str, str]]:
@@ -301,20 +301,10 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
 
         receipt_raw = str(body.get("receipt") or "").strip()
         if receipt_raw:
-            candidates = [receipt_raw]
-            try:
-                dec = base64.b64decode(receipt_raw, validate=False).decode("utf-8", errors="ignore")
-                if dec:
-                    candidates.append(dec)
-            except Exception:
-                pass
             matched_tx = None
-            for cand in candidates:
-                m = re.search(r"sfp-pt-[0-9a-fA-F]+", cand)
-                if m:
-                    matched_tx = storage.verify_store_receipt(m.group(0))
-                    if matched_tx is not None:
-                        break
+            tok = extract_playtime_receipt_token(receipt_raw)
+            if tok:
+                matched_tx = storage.verify_store_receipt(tok)
             if matched_tx is None:
                 request.state.capture_note = "Synergy DRM verify REJECTED (invalid Playtime receipt)"
                 return {

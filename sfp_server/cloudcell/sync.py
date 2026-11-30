@@ -20,7 +20,7 @@ from sfp_server.cloudcell.blob import (
     unbox_data,
 )
 from sfp_server.config import ServerSettings
-from sfp_server.storage import ServerStorage
+from sfp_server.storage import ServerStorage, extract_playtime_receipt_token
 
 logger = logging.getLogger("sfp.cloudcell")
 
@@ -51,6 +51,7 @@ SUBSYNC_GET_UPLOAD_URL = 10509  # 0x290d (im::app::cloudcell::SubSyncGetUploadUr
 SUBSYNC_GAME_CONFIG = 10631  # 0x2987 (CC_GameConfigManager_Class)
 SUBSYNC_CLOUDCELL_ID = 10641  # 0x2991 (Cloudcell member token -> u32 map, verified at 0xc21f30)
 SUBSYNC_EVENT_COUNTERS = 10663  # 0x29a7 (all_event_counters)
+SUBSYNC_PURCHASE_LOG = 10704  # 0x29d0 (post-purchase transaction receipt telemetry)
 
 _SAFE_SLOT_RE = re.compile(r"[^a-zA-Z0-9._-]")
 
@@ -312,21 +313,14 @@ class CloudcellSyncHandler:
                             val = pr.read_string()
                             if val:
                                 tokens_to_check.append(val)
-                                # Also check base64-decoded payload (Apple transactionReceipt is often base64)
-                                try:
-                                    dec = base64.b64decode(val, validate=False).decode("utf-8", errors="ignore")
-                                    if dec:
-                                        tokens_to_check.append(dec)
-                                except Exception:
-                                    pass
                 except BinaryBlobError as exc:
                     logger.warning("Failed decoding SubSync 89 (STORE_RECEIPT): %s", exc)
 
             matched_tx: dict | None = None
             for cand in tokens_to_check:
-                m = re.search(r"sfp-pt-[0-9a-fA-F]+", cand)
-                if m:
-                    matched_tx = self.storage.verify_store_receipt(m.group(0))
+                tok = extract_playtime_receipt_token(cand)
+                if tok:
+                    matched_tx = self.storage.verify_store_receipt(tok)
                     if matched_tx is not None:
                         break
 
@@ -551,12 +545,14 @@ class CloudcellSyncHandler:
                     logger.warning("Failed decoding BulkRequest (10499): %s", exc)
             return w.to_bytes()
 
-        # 10. Cloudcell member token (10641), telemetry upload (68), client version report (80), event counters (10663)
+        # 10. Cloudcell member token (10641), telemetry upload (68), client version report (80),
+        #     event counters (10663), and post-purchase receipt log (10704)
         if sid in (
             SUBSYNC_CLOUDCELL_ID,
             SUBSYNC_TELEMETRY_68,
             SUBSYNC_CLIENT_VERSION_80,
             SUBSYNC_EVENT_COUNTERS,
+            SUBSYNC_PURCHASE_LOG,
         ):
             return b""
 

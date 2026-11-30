@@ -150,13 +150,22 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
     # ------------------------------------------------------------------
     # Root & Host-aware CDN fallback (e.g. ping1.tnt-ea.com, cdn.adc.eamobile.com)
     # ------------------------------------------------------------------
-    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/", methods=["GET", "HEAD", "POST"])
     async def root_handler(request: Request) -> Response:
         host = request.headers.get("host", "").split(":")[0].lower()
+        if "draper." in host or host.endswith(".popcap.com"):
+            request.state.capture_note = f"Draper ad server blocked ({request.method} /)"
+            return Response(
+                status_code=200,
+                content=b"" if request.method == "HEAD" else b'{"ads":[],"campaigns":[]}',
+                media_type="application/json",
+            )
         if "ping" in host or "tnt-ea" in host or "firemonkeys" in host:
             return Response(status_code=200, content=b"" if request.method == "HEAD" else b"OK")
         if request.method == "HEAD":
             return Response(status_code=200)
+        if request.method == "POST":
+            return Response(status_code=405, content=b"Method Not Allowed")
         return Response(
             status_code=200,
             media_type="application/json",
@@ -167,9 +176,18 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
             ).encode("utf-8"),
         )
 
-    @app.api_route("/{fallback_path:path}", methods=["GET", "HEAD"])
+    @app.api_route("/{fallback_path:path}", methods=["GET", "HEAD", "POST"])
     async def host_aware_asset_fallback(request: Request, fallback_path: str) -> Response:
         host = request.headers.get("host", "").split(":")[0].lower()
+        # Block PopCap/EA Draper interstitial ad servers so retired VIP upsell popups never appear
+        if "draper." in host or host.endswith(".popcap.com"):
+            request.state.capture_note = f"Draper ad server blocked ({request.method} /{fallback_path})"
+            return Response(
+                status_code=200,
+                content=b"" if request.method == "HEAD" else b'{"ads":[],"campaigns":[]}',
+                media_type="application/json",
+            )
+
         # Host-based routing for ADC / Cloudcell Assets CDN in multi-domain mode
         if "adc" in host or "assets.cloudcell" in host:
             for sub in ("adc", "fm-0036"):

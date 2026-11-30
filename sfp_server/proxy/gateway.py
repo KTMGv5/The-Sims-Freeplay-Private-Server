@@ -28,6 +28,7 @@ INTERCEPTED_SUFFIXES: tuple[str, ...] = (
     ".eamobile.com",
     ".firemonkeys.com.au",
     ".tnt-ea.com",
+    ".popcap.com",
 )
 INTERCEPTED_EXACT: frozenset[str] = frozenset(d.lower() for d in GAME_DOMAINS)
 

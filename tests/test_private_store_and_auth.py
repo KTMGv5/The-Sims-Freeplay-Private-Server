@@ -257,6 +257,33 @@ def test_private_accounts_playtime_store_and_subsync_89(tmp_path: Path) -> None:
         ).json()
         assert drm_ok["resultCode"] == 0 and drm_ok["verified"] is True
 
+        # iOS 6.1.6 Nimble fallback sends [NSData description] angle-bracketed hex!
+        tok_hex = ok_buy["receipt_token"].encode("utf-8").hex()
+        ios6_nsdata_desc = "<" + " ".join(tok_hex[i : i + 8] for i in range(0, len(tok_hex), 8)) + ">"
+        drm_ios6 = client.post(
+            "/drm/api/iphone/verifyAndRecordPurchase",
+            json={"receipt": ios6_nsdata_desc, "itemSellId": "844998", "transactionId": "1-sfp-tx-1"},
+        ).json()
+        assert drm_ios6["resultCode"] == 0 and drm_ios6["verified"] is True
+
+        # Cloudcell SubSync 89 also accepts iOS 6 [NSData description] hex receipts
+        req89_ios6 = BinaryWriter()
+        req89_ios6.write_u32(1)
+        req89_ios6.write_string("com.ea.mtx.844998")
+        req89_ios6.write_string(f"sfp-tx-{tx_id}")
+        req89_ios6.write_string(ios6_nsdata_desc)
+        req89_ios6.write_u32(0)
+        req89_ios6.write_u32(0)
+        _, [blob89_ios6] = _cc_sync_with_auth(
+            client,
+            member_id=out_mid,
+            auth_records=[(3, [gc1, "Alice's Town", "", ""])],
+            subsyncs=[(SUBSYNC_STORE_RECEIPT, 6459, 0, req89_ios6.to_bytes())],
+            client_strings=iphone_strings,
+        )
+        rr6 = BinaryReader(blob89_ios6)
+        assert rr6.read_bool() is False and rr6.read_bool() is True and rr6.read_u32() == tx_id
+
         drm_bad = client.post(
             "/drm/api/iphone/verifyAndRecordPurchase",
             json={"receipt": "ZmFrZS1yZWNlaXB0", "itemSellId": "844998"},
