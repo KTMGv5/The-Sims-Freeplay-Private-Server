@@ -1,0 +1,579 @@
+"""Cloudcell /CC_Sync.php protocol parser and SubSync dispatcher.
+
+Request & response wire layouts verified from `CC_SyncManager_Class`
+(`0xc3f0ac`, `0xc3f298`, `0xc3f49c`, `0xc3f978`) in SIMS3_UNIVERSAL v5.26.1.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import re
+from dataclasses import dataclass, field
+
+from sfp_server.cloudcell.blob import (
+    BinaryBlobError,
+    BinaryReader,
+    BinaryWriter,
+    double_box,
+    double_unbox,
+    unbox_data,
+)
+from sfp_server.config import ServerSettings
+from sfp_server.storage import ServerStorage
+
+logger = logging.getLogger("sfp.cloudcell")
+
+# Verified SubSync numeric IDs from cc_automagic_const.js & QueueSubSync xrefs
+SUBSYNC_ACHIEVEMENT_REFRESH = 2
+SUBSYNC_TEXT_REFRESH = 11
+SUBSYNC_FILE_REFRESH = 13
+SUBSYNC_ONLINE_CHECK = 25
+SUBSYNC_MEMBER_FACEBOOK = 26
+SUBSYNC_MEMBER_TWITTER = 32
+SUBSYNC_MEMBER_GAME_SAVE_LIST = 47
+SUBSYNC_IN_GAME_MESSAGE = 64  # 0x40 (CC_MessageManager; 3 strings if non-empty, verified at 0xc22d04 & 0xc21ab4)
+SUBSYNC_CLOUDCELL_BLOB_64 = SUBSYNC_IN_GAME_MESSAGE  # backwards-compatible alias
+SUBSYNC_TELEMETRY_68 = 68
+SUBSYNC_MEMBER_IS_VALID = 69
+SUBSYNC_SOCIAL_MEDIA_POST = 75
+SUBSYNC_SOCIAL_MEDIA_CHECK = 76
+SUBSYNC_CLIENT_VERSION_80 = 80
+SUBSYNC_STORE_RECEIPT = 89
+SUBSYNC_STORE_REFRESH = 10450
+SUBSYNC_FETCH_STORE_GIFTS = 10460  # 0x28dc (GiftManager::FetchStoreGifts)
+SUBSYNC_FETCH_ADHOC_GIFTS = 10480  # 0x28f0 (GiftManager::FetchAdHocGifts)
+SUBSYNC_ACK_ADHOC_GIFTS = 10481  # 0x28f1 (GiftManager::AckAdHocGifts)
+SUBSYNC_BULK_REQUEST = 10499  # 0x2903 (im::app::cloudcell::BulkRequest — Party Boat leaderboards & friends)
+SUBSYNC_GET_TIME = 10503  # 0x2907 (im::app::cloudcell::SubSyncGetTime)
+SUBSYNC_GET_DOWNLOAD_URLS = 10508  # 0x290c (im::app::cloudcell::SubSyncGetDownloadUrls)
+SUBSYNC_GET_UPLOAD_URL = 10509  # 0x290d (im::app::cloudcell::SubSyncGetUploadUrl)
+SUBSYNC_GAME_CONFIG = 10631  # 0x2987 (CC_GameConfigManager_Class)
+SUBSYNC_CLOUDCELL_ID = 10641  # 0x2991 (Cloudcell member token -> u32 map, verified at 0xc21f30)
+SUBSYNC_EVENT_COUNTERS = 10663  # 0x29a7 (all_event_counters)
+
+_SAFE_SLOT_RE = re.compile(r"[^a-zA-Z0-9._-]")
+
+SUBSYNC_NAMES: dict[int, str] = {
+    SUBSYNC_ACHIEVEMENT_REFRESH: "ACHIEVEMENT_REFRESH",
+    SUBSYNC_TEXT_REFRESH: "TEXT_REFRESH",
+    SUBSYNC_FILE_REFRESH: "FILE_REFRESH",
+    22: "CLOUDCELL_22",
+    SUBSYNC_ONLINE_CHECK: "ONLINE_CHECK",
+    SUBSYNC_MEMBER_FACEBOOK: "MEMBER_FACEBOOK",
+    SUBSYNC_MEMBER_TWITTER: "MEMBER_TWITTER",
+    SUBSYNC_MEMBER_GAME_SAVE_LIST: "MEMBER_GAME_SAVE_LIST",
+    SUBSYNC_IN_GAME_MESSAGE: "IN_GAME_MESSAGE",
+    SUBSYNC_TELEMETRY_68: "TELEMETRY_68",
+    SUBSYNC_MEMBER_IS_VALID: "MEMBER_IS_VALID",
+    SUBSYNC_SOCIAL_MEDIA_POST: "SOCIAL_MEDIA_POST",
+    SUBSYNC_SOCIAL_MEDIA_CHECK: "SOCIAL_MEDIA_CHECK",
+    SUBSYNC_CLIENT_VERSION_80: "CLIENT_VERSION_80",
+    82: "CLOUDCELL_82",
+    SUBSYNC_STORE_RECEIPT: "STORE_RECEIPT",
+    10443: "CLOUDCELL_10443",
+    SUBSYNC_STORE_REFRESH: "STORE_REFRESH",
+    SUBSYNC_FETCH_STORE_GIFTS: "FETCH_STORE_GIFTS",
+    SUBSYNC_FETCH_ADHOC_GIFTS: "FETCH_ADHOC_GIFTS",
+    SUBSYNC_ACK_ADHOC_GIFTS: "ACK_ADHOC_GIFTS",
+    SUBSYNC_BULK_REQUEST: "BULK_REQUEST",
+    SUBSYNC_GET_TIME: "SubSyncGetTime",
+    SUBSYNC_GET_DOWNLOAD_URLS: "SubSyncGetDownloadUrls",
+    SUBSYNC_GET_UPLOAD_URL: "SubSyncGetUploadUrl",
+    10556: "CLOUDCELL_10556",
+    SUBSYNC_GAME_CONFIG: "GAME_CONFIG_REFRESH",
+    SUBSYNC_CLOUDCELL_ID: "CLOUDCELL_MEMBER_TOKEN",
+    10660: "CLOUDCELL_10660",
+    10661: "CLOUDCELL_10661",
+    10662: "CLOUDCELL_10662",
+    SUBSYNC_EVENT_COUNTERS: "EVENT_COUNTERS",
+    10704: "CLOUDCELL_10704",
+}
+
+
+@dataclass
+class AuthRecord:
+    auth_type: int
+    fields: list[str]
+
+
+@dataclass
+class SubSyncRequest:
+    subsync_type: int
+    version: int
+    flag: int
+    payload: bytes
+
+    @property
+    def name(self) -> str:
+        return SUBSYNC_NAMES.get(self.subsync_type, f"UNKNOWN_{self.subsync_type}")
+
+
+@dataclass
+class SyncRequest:
+    protocol_version: int
+    game_id: int
+    game_version: int
+    text_version: int
+    client_strings: list[str]
+    reserved_zero: int
+    auth_records: list[AuthRecord]
+    member_id: int
+    subsyncs: list[SubSyncRequest] = field(default_factory=list)
+
+
+def decode_sync_request(raw_body: bytes) -> SyncRequest:
+    """Unbox and parse a `POST /CC_Sync.php` request body."""
+    # Production client double-boxes (XOR -> ZLIB); also tolerate single-boxed payloads in tests.
+    try:
+        plain = double_unbox(raw_body)
+    except BinaryBlobError:
+        plain, _ = unbox_data(raw_body)
+
+    r = BinaryReader(plain)
+    protocol_version = r.read_u32()
+    game_id = r.read_u32()
+    game_version = r.read_u32()
+    text_version = r.read_u32()
+
+    # Exact 7 header strings packed in CC_SyncManager (0xc3f164 .. 0xc3f212)
+    client_strings = [r.read_string() for _ in range(7)]
+    reserved_zero = r.read_u32()
+
+    # Auth block (0xc3f298 .. 0xc3f3ec)
+    auth_count = r.read_u32()
+    auth_records: list[AuthRecord] = []
+    for _ in range(auth_count):
+        auth_type = r.read_u32()
+        fields = [r.read_string() for _ in range(4)]
+        auth_records.append(AuthRecord(auth_type=auth_type, fields=fields))
+
+    member_id = r.read_u32()
+
+    # Queued subsync entries (0xc3f5bc .. 0xc3f630)
+    subsyncs: list[SubSyncRequest] = []
+    while r.remaining >= 16:
+        subsync_type = r.read_u32()
+        version = r.read_u32()
+        flag = r.read_u32()
+        payload_len = r.read_u32()
+        payload = r.read_bytes(payload_len)
+        subsyncs.append(
+            SubSyncRequest(
+                subsync_type=subsync_type,
+                version=version,
+                flag=flag,
+                payload=payload,
+            )
+        )
+
+    return SyncRequest(
+        protocol_version=protocol_version,
+        game_id=game_id,
+        game_version=game_version,
+        text_version=text_version,
+        client_strings=client_strings,
+        reserved_zero=reserved_zero,
+        auth_records=auth_records,
+        member_id=member_id,
+        subsyncs=subsyncs,
+    )
+
+
+def build_sync_response(
+    *,
+    member_id: int,
+    config_version: int,
+    subsync_blobs: list[bytes],
+    success: int = 1,
+    bool_flag_1: bool = False,
+    bool_flag_2: bool = False,
+    disabled_subsyncs: list[int] | None = None,
+    xor_seed: int | None = None,
+) -> bytes:
+    """Encode and double-box a `CC_Sync.php` response body (verified at 0xc3f978)."""
+    w = BinaryWriter()
+    w.write_u32(success)
+    w.write_u32(config_version)
+    w.write_u32(member_id)
+    w.write_bool(bool_flag_1)
+    w.write_bool(bool_flag_2)
+
+    for sub_blob in subsync_blobs:
+        w.write_sub_blob(sub_blob)
+
+    disabled = disabled_subsyncs or []
+    w.write_u32(len(disabled))
+    for sub_id in disabled:
+        w.write_u32(sub_id)
+
+    return double_box(w.to_bytes(), xor_seed=xor_seed)
+
+
+class CloudcellSyncHandler:
+    """Dispatches decoded Cloudcell SubSync requests to clean-room handlers."""
+
+    def __init__(self, settings: ServerSettings, storage: ServerStorage) -> None:
+        self.settings = settings
+        self.storage = storage
+
+    def handle_sync(self, raw_body: bytes) -> tuple[bytes, SyncRequest, int]:
+        req = decode_sync_request(raw_body)
+        client_key = "|".join(s for s in req.client_strings if s) or f"g{req.game_id}"
+
+        # If the client logged into our Private Server Login (GKLocalPlayer hook),
+        # its Game Center playerID (`G:sfp_<account_id>`) appears in auth_records.
+        # Map the session to that Private Account's linked Cloudcell member_id so
+        # Cloud Saves and Gifts roam seamlessly across all of the player's devices.
+        account_member_id: int | None = None
+        linked_account_id: int | None = None
+        for rec in req.auth_records:
+            for field_val in rec.fields:
+                if field_val.startswith("G:sfp_"):
+                    acct = self.storage.get_private_account_by_gc_id(field_val)
+                    if acct is not None:
+                        linked_account_id = int(acct["account_id"])
+                        if acct.get("member_id"):
+                            account_member_id = int(acct["member_id"])
+                        break
+            if linked_account_id is not None:
+                break
+
+        effective_requested = account_member_id if account_member_id is not None else req.member_id
+        member_id = self.storage.get_or_create_member_id(
+            requested_member_id=effective_requested,
+            client_key=client_key,
+            device_info=client_key[:256],
+            default_member_id=self.settings.default_member_id,
+        )
+        if linked_account_id is not None and account_member_id is None:
+            self.storage.link_private_account_member(linked_account_id, member_id)
+
+        responses: list[bytes] = []
+        for sub in req.subsyncs:
+            resp_blob = self._dispatch_subsync(sub, member_id=member_id)
+            responses.append(resp_blob)
+
+        wire = build_sync_response(
+            member_id=member_id,
+            config_version=self.settings.cloudcell_config_version,
+            subsync_blobs=responses,
+        )
+        return wire, req, member_id
+
+    def _dispatch_subsync(self, sub: SubSyncRequest, *, member_id: int) -> bytes:
+        sid = sub.subsync_type
+        w = BinaryWriter()
+
+        # 1. SubSyncGetTime (10503 / 0x2907): <u32 0><u32 unix_timestamp_sec>
+        if sid == SUBSYNC_GET_TIME:
+            now_sec = int(self.settings.current_server_time())
+            w.write_u32(0)
+            w.write_u32(now_sec)
+            logger.info("SubSyncGetTime -> ts=%d", now_sec)
+            return w.to_bytes()
+
+        # 2. GameConfigManager (10631 / 0x2987): count=0 keeps seed config from CC_SeedData.bin
+        if sid == SUBSYNC_GAME_CONFIG:
+            w.write_u32(0)
+            return w.to_bytes()
+
+        # 3. FileManager (13): count=0 keeps bundled seed files
+        if sid == SUBSYNC_FILE_REFRESH:
+            w.write_u32(0)
+            return w.to_bytes()
+
+        # 4. TextManager (11): count=0 keeps bundled localized text
+        if sid == SUBSYNC_TEXT_REFRESH:
+            w.write_u32(0)
+            return w.to_bytes()
+
+        # 5. AchievementManager (2): empty blob keeps seed achievements
+        if sid == SUBSYNC_ACHIEVEMENT_REFRESH:
+            return b""
+
+        # 6. Store refresh (10450): empty blob keeps seed store catalog
+        if sid == SUBSYNC_STORE_REFRESH:
+            return b""
+
+        # 6b. Store receipt verification (89 / 0x59 — ConfirmReceiptWithCloudcell):
+        # Request (0xc3be88..0xc3bf00): u32 store_type, str s1, str s2, str s3, u32 n, u32 sandbox
+        # Response (0xc3bf88..0xc3d130):
+        #   bool conn_fail (0=OK), bool server_ok (1=OK), u32 receipt_id (MUST be >0!),
+        #   bool is_valid (1), bool extra_flag (0)
+        if sid == SUBSYNC_STORE_RECEIPT:
+            tokens_to_check: list[str] = []
+            if sub.payload:
+                try:
+                    pr = BinaryReader(sub.payload)
+                    _store_type = pr.read_u32() if pr.remaining >= 4 else 0
+                    for _ in range(3):
+                        if pr.remaining >= 4:
+                            val = pr.read_string()
+                            if val:
+                                tokens_to_check.append(val)
+                                # Also check base64-decoded payload (Apple transactionReceipt is often base64)
+                                try:
+                                    dec = base64.b64decode(val, validate=False).decode("utf-8", errors="ignore")
+                                    if dec:
+                                        tokens_to_check.append(dec)
+                                except Exception:
+                                    pass
+                except BinaryBlobError as exc:
+                    logger.warning("Failed decoding SubSync 89 (STORE_RECEIPT): %s", exc)
+
+            matched_tx: dict | None = None
+            for cand in tokens_to_check:
+                m = re.search(r"sfp-pt-[0-9a-fA-F]+", cand)
+                if m:
+                    matched_tx = self.storage.verify_store_receipt(m.group(0))
+                    if matched_tx is not None:
+                        break
+
+            if matched_tx is not None:
+                tx_id = int(matched_tx["id"])
+                w.write_bool(False)  # conn_fail = False
+                w.write_bool(True)  # server_ok = True
+                w.write_u32(tx_id)  # non-zero receipt_id -> success=1 at 0xc3d0fc
+                w.write_bool(True)  # valid
+                w.write_bool(False)  # sandbox = False
+                logger.info(
+                    "StoreReceipt (89) VERIFIED member=%d tx_id=%d product=%s cost=%d PT",
+                    member_id,
+                    tx_id,
+                    matched_tx["product_id"],
+                    matched_tx["points_cost"],
+                )
+            else:
+                logger.warning(
+                    "StoreReceipt (89) REJECTED member=%d (no matching private-store receipt token)",
+                    member_id,
+                )
+                w.write_bool(False)  # conn_fail = False
+                w.write_bool(False)  # server_ok = False -> reject
+            return w.to_bytes()
+
+        # 7. Online check (25) & Member validation (69): boolean true (1)
+        if sid in (SUBSYNC_ONLINE_CHECK, SUBSYNC_MEMBER_IS_VALID):
+            w.write_bool(True)
+            return w.to_bytes()
+
+        # 8. In-game HTML message/news (64 / 0x40):
+        # Callback at 0xc22d04 stores non-empty blob in m_PendingMessageBlob;
+        # 0xc21ab4..0xc21c62 unpacks 3 strings (title, msg_token, html_body),
+        # writes temp.html, and opens CC_WebBrowser. Empty blob skips popup.
+        if sid == SUBSYNC_IN_GAME_MESSAGE:
+            msg = self.storage.pop_pending_in_game_message(member_id)
+            if msg is None:
+                return b""
+            w.write_string(str(msg["title"]))
+            w.write_string(str(msg["msg_token"]))
+            w.write_string(str(msg["html_body"]))
+            logger.info("InGameMessage (64) member=%d -> delivered id=%d", member_id, msg["id"])
+            return w.to_bytes()
+
+        # 9a. GiftManager::FetchStoreGifts (10460): count=0 store gifts
+        if sid == SUBSYNC_FETCH_STORE_GIFTS:
+            w.write_u32(0)
+            return w.to_bytes()
+
+        # 9b. GiftManager::FetchAdHocGifts (10480 / 0x28f0):
+        # Verified at 0xc87b52..0xc87c96 & 0x6c2cd8..0x6c1c9c:
+        # <u32 count> + count * (u32 gift_id, u32 gift_type, str reward_spec, str title, str message)
+        if sid == SUBSYNC_FETCH_ADHOC_GIFTS:
+            gifts = self.storage.fetch_and_mark_pending_gifts(member_id)
+            w.write_u32(len(gifts))
+            for g in gifts:
+                w.write_u32(int(g["id"]))
+                w.write_u32(int(g["gift_type"]))
+                w.write_string(str(g["reward_spec"]))
+                w.write_string(str(g["title"]))
+                w.write_string(str(g["message"]))
+            if gifts:
+                logger.info(
+                    "FetchAdHocGifts (10480) member=%d -> delivered %d gift(s): %s",
+                    member_id,
+                    len(gifts),
+                    [(g["id"], g["reward_spec"]) for g in gifts],
+                )
+            return w.to_bytes()
+
+        # 9c. GiftManager::AckAdHocGifts (10481 / 0x28f1):
+        # Verified at 0xc87eb6..0xc87f02:
+        # <u32 count> + count * (u32 gift_id, str reward_spec, u32 accepted_bool)
+        if sid == SUBSYNC_ACK_ADHOC_GIFTS:
+            acked_ids: list[int] = []
+            if sub.payload:
+                try:
+                    pr = BinaryReader(sub.payload)
+                    count = pr.read_u32()
+                    for _ in range(min(count, 256)):
+                        gid = pr.read_u32()
+                        _spec = pr.read_string()
+                        accepted = pr.read_u32()
+                        if accepted:
+                            acked_ids.append(gid)
+                except BinaryBlobError as exc:
+                    logger.warning("Failed decoding AckAdHocGifts (10481) payload: %s", exc)
+            if acked_ids:
+                self.storage.acknowledge_adhoc_gifts(member_id, acked_ids)
+                logger.info("AckAdHocGifts (10481) member=%d -> claimed %s", member_id, acked_ids)
+            return b""
+
+        # 9d. Cloud Save: SubSyncGetUploadUrl (10509 / 0x290d)
+        # Verified at 0x607bd8 (req: str field1, str field2) & 0x607c40 (resp: str upload_url)
+        if sid == SUBSYNC_GET_UPLOAD_URL:
+            slot_key = "ios"
+            if sub.payload:
+                try:
+                    pr = BinaryReader(sub.payload)
+                    s1 = pr.read_string() if pr.remaining >= 4 else ""
+                    s2 = pr.read_string() if pr.remaining >= 4 else ""
+                    candidate = (s1 or s2 or "ios").strip()
+                    slot_key = _SAFE_SLOT_RE.sub("_", candidate)[:64] or "ios"
+                except BinaryBlobError:
+                    slot_key = "ios"
+            base = (
+                self.settings.public_base_url.rstrip("/")
+                if self.settings.routing_mode == "single_host"
+                else "http://cdn.skum.eamobile.com"
+            )
+            upload_url = f"{base}/cloudsave/upload/{member_id}/{slot_key}"
+            w.write_string(upload_url)
+            logger.info("SubSyncGetUploadUrl (10509) member=%d -> %s", member_id, upload_url)
+            return w.to_bytes()
+
+        # 9e. Cloud Save: SubSyncGetDownloadUrls (10508 / 0x290c)
+        # Verified at 0x606814 (req: u32 has_target, [u32 target_id])
+        # & 0x6068c4 (resp: u32 count, count * (str slot_key, str url))
+        if sid == SUBSYNC_GET_DOWNLOAD_URLS:
+            target_member_id = member_id
+            if len(sub.payload) >= 4:
+                try:
+                    pr = BinaryReader(sub.payload)
+                    has_target = pr.read_u32()
+                    if has_target and pr.remaining >= 4:
+                        tid = pr.read_u32()
+                        if 0 < tid < 0x7FFFFFFF:
+                            target_member_id = tid
+                except BinaryBlobError:
+                    pass
+            saves = self.storage.list_cloud_saves(member_id=target_member_id)
+            base = (
+                self.settings.public_base_url.rstrip("/")
+                if self.settings.routing_mode == "single_host"
+                else "http://cdn.skum.eamobile.com"
+            )
+            w.write_u32(len(saves))
+            for sv in saves:
+                slot = str(sv["slot_key"])
+                url = f"{base}/cloudsave/download/{target_member_id}/{slot}"
+                w.write_string(slot)
+                w.write_string(url)
+            logger.info(
+                "SubSyncGetDownloadUrls (10508) member=%d target=%d -> %d save(s)",
+                member_id,
+                target_member_id,
+                len(saves),
+            )
+            return w.to_bytes()
+
+        # 9f. Party Boat BulkRequest (10499 / 0x2903 — im::app::cloudcell::BulkRequest)
+        # Verified at 0x4e21e0 (Serialize), 0x4e229c (Deserialize), 0x4e24bc (sub-blob reader):
+        #   Req:  u32 count, count * (u32 item_len, bytes[item_len] starting with str class_name)
+        #   Resp: u32 outer_err (0=OK), count * (u32 sub_err (0=OK), u32 sub_blob_len, bytes)
+        if sid == SUBSYNC_BULK_REQUEST:
+            w.write_u32(0)  # outer_err = 0 (OK)
+            if sub.payload and len(sub.payload) >= 4:
+                try:
+                    pr = BinaryReader(sub.payload)
+                    count = pr.read_u32()
+                    handled_names: list[str] = []
+                    for _ in range(min(count, 64)):
+                        if pr.remaining < 4:
+                            break
+                        item_len = pr.read_u32()
+                        item_bytes = pr.read_bytes(item_len)
+                        ir = BinaryReader(item_bytes)
+                        cls_name = ir.read_string() if ir.remaining >= 4 else ""
+                        handled_names.append(cls_name or "?")
+                        sub_w = BinaryWriter()
+
+                        if cls_name == "SFP_UpdateLeaderboardStat_Class":
+                            # Verified at 0x50a8d8 (req: 3x u32) & 0x50a9bc (resp: empty)
+                            s1 = ir.read_u32() if ir.remaining >= 4 else 0
+                            s2 = ir.read_u32() if ir.remaining >= 4 else 0
+                            s3 = ir.read_u32() if ir.remaining >= 4 else 0
+                            self.storage.upsert_leaderboard_stat(member_id, s1, s2, s3)
+                        elif cls_name == "SFP_GetFriendsLeaderboard_Class":
+                            # Verified at 0x50a148 (req: u32 offset, u32 limit)
+                            # & 0x50a214 (resp: u32 count, count * 4x u32)
+                            offset = ir.read_u32() if ir.remaining >= 4 else 0
+                            limit = ir.read_u32() if ir.remaining >= 4 else 100
+                            rows = self.storage.list_leaderboard_stats(offset=offset, limit=limit)
+                            sub_w.write_u32(len(rows))
+                            for row in rows:
+                                sub_w.write_u32(int(row["member_id"]) & 0xFFFFFFFF)
+                                sub_w.write_u32(int(row["stat1"]) & 0xFFFFFFFF)
+                                sub_w.write_u32(int(row["stat2"]) & 0xFFFFFFFF)
+                                sub_w.write_u32(int(row["stat3"]) & 0xFFFFFFFF)
+                        elif cls_name in (
+                            "SFP_LookUpFriendsByGameCenterId_Class",
+                            "SFP_LookUpFriendsByFacebookId_Class",
+                            "SFP_LookUpFriendsByGooglePlusId_Class",
+                            "SFP_LookUpFriendsByXboxLiveId_Class",
+                        ):
+                            # Verified at 0x7cf0d0 (req: u32 count, count * str id)
+                            # & 0x7cf214 (resp: count * u32 member_id)
+                            n_ids = ir.read_u32() if ir.remaining >= 4 else 0
+                            for _j in range(min(n_ids, 500)):
+                                fid = ir.read_string() if ir.remaining >= 4 else ""
+                                acct = self.storage.get_private_account_by_gc_id(fid) if fid else None
+                                mid_val = (
+                                    int(acct["member_id"])
+                                    if (acct and acct.get("member_id") and 0 < int(acct["member_id"]) < 0x7FFFFFFF)
+                                    else 0
+                                )
+                                sub_w.write_u32(mid_val)
+                        else:
+                            logger.warning("BulkRequest (10499) unknown sub-request class=%s", cls_name)
+
+                        blob = sub_w.to_bytes()
+                        w.write_u32(0)  # sub_err = 0 (OK)
+                        w.write_u32(len(blob))
+                        w.write_bytes(blob)
+                    logger.info(
+                        "BulkRequest (10499) member=%d handled=%s",
+                        member_id,
+                        ",".join(handled_names),
+                    )
+                except BinaryBlobError as exc:
+                    logger.warning("Failed decoding BulkRequest (10499): %s", exc)
+            return w.to_bytes()
+
+        # 10. Cloudcell member token (10641), telemetry upload (68), client version report (80), event counters (10663)
+        if sid in (
+            SUBSYNC_CLOUDCELL_ID,
+            SUBSYNC_TELEMETRY_68,
+            SUBSYNC_CLIENT_VERSION_80,
+            SUBSYNC_EVENT_COUNTERS,
+        ):
+            return b""
+
+        # 11. Game save list (47): empty list (count=0)
+        if sid == SUBSYNC_MEMBER_GAME_SAVE_LIST:
+            w.write_u32(0)
+            return w.to_bytes()
+
+        # Unhandled SubSync: log full hex for live capture analysis & return empty blob
+        # (Cloudcell callbacks all check blob.GetDataSize() > 0 before unpacking)
+        logger.warning(
+            "Unhandled SubSync id=%d (%s) ver=%d flag=%d len=%d payload=%s",
+            sid,
+            sub.name,
+            sub.version,
+            sub.flag,
+            len(sub.payload),
+            sub.payload[:128].hex(),
+        )
+        return b""

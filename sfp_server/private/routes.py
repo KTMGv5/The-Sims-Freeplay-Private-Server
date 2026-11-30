@@ -1,0 +1,491 @@
+"""Private Server Login, Friends (Party Boat), Playtime Heartbeat, Playtime Store, and Tweak download routes."""
+
+from __future__ import annotations
+
+import base64
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel
+
+from sfp_server.config import ServerSettings
+from sfp_server.private.catalog import resolve_product
+from sfp_server.storage import ServerStorage
+
+logger = logging.getLogger("sfp.private")
+
+
+class RegisterRequest(BaseModel):
+    username: str
+    password: str
+    display_name: str = ""
+    member_id: int | None = None
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class HeartbeatRequest(BaseModel):
+    token: str = ""
+    elapsed_sec: int = 60
+
+
+class StoreCatalogRequest(BaseModel):
+    token: str = ""
+    product_ids: list[str] = []
+
+
+class StorePurchaseRequest(BaseModel):
+    token: str = ""
+    product_id: str
+    member_id: int | None = None
+
+
+class RedeemRewardRequest(BaseModel):
+    token: str = ""
+    reward_key: str
+
+
+PLAYTIME_REWARD_PACKS: dict[str, dict[str, Any]] = {
+    "simoleons_250k": {
+        "title": "+250,000 Simoleons",
+        "cost": 50,
+        "reward_spec": "simoleons:250000",
+        "message": "Redeemed +250,000 Simoleons with Playtime Points!",
+    },
+    "lp_100": {
+        "title": "+100 Life Points (LP)",
+        "cost": 50,
+        "reward_spec": "lifepoints:100",
+        "message": "Redeemed +100 Life Points with Playtime Points!",
+    },
+    "sp_100": {
+        "title": "+100 Social Points (SP)",
+        "cost": 50,
+        "reward_spec": "socialpoints:100",
+        "message": "Redeemed +100 Social Points with Playtime Points!",
+    },
+    "mega_pack": {
+        "title": "Mega Pack (1M Simoleons + 500 LP + 500 SP)",
+        "cost": 150,
+        "reward_spec": "simoleons:1000000,lifepoints:500,socialpoints:500",
+        "message": "Redeemed Mega Currency Pack with Playtime Points!",
+    },
+}
+
+
+def _extract_token(
+    explicit_token: str = "",
+    query_token: str = "",
+    authorization: str | None = None,
+) -> str:
+    if explicit_token:
+        return explicit_token.strip()
+    if query_token:
+        return query_token.strip()
+    if authorization:
+        parts = authorization.strip().split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            return parts[1].strip()
+        return authorization.strip()
+    return ""
+
+
+def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRouter:
+    router = APIRouter(tags=["private"])
+
+    # ------------------------------------------------------------------
+    # Private Server Accounts (replaces Apple Game Center via SFPPrivate.dylib)
+    # ------------------------------------------------------------------
+    @router.post("/private/register")
+    async def private_register(body: RegisterRequest, request: Request) -> dict[str, Any]:
+        try:
+            acct = storage.register_private_account(
+                username=body.username,
+                password=body.password,
+                display_name=body.display_name,
+                starter_points=cfg.playtime_starter_points,
+                member_id=body.member_id,
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        request.state.capture_note = (
+            f"Private REGISTER user={acct['username']} gc={acct['gc_player_id']} mid={acct['member_id']}"
+        )
+        logger.info("Private account registered: %s (%s)", acct["username"], acct["gc_player_id"])
+        return {
+            "ok": True,
+            "account": acct,
+            "points_per_minute": cfg.playtime_points_per_minute,
+        }
+
+    @router.post("/private/login")
+    async def private_login(body: LoginRequest, request: Request) -> dict[str, Any]:
+        acct = storage.authenticate_private_account(
+            username=body.username,
+            password=body.password,
+        )
+        if acct is None:
+            request.state.capture_note = f"Private LOGIN FAILED user={body.username}"
+            return {"ok": False, "error": "Invalid username or password."}
+        request.state.capture_note = (
+            f"Private LOGIN user={acct['username']} gc={acct['gc_player_id']} pt={acct['playtime_points']}"
+        )
+        logger.info("Private login: %s (%s, %d PT)", acct["username"], acct["gc_player_id"], acct["playtime_points"])
+        return {
+            "ok": True,
+            "account": acct,
+            "points_per_minute": cfg.playtime_points_per_minute,
+        }
+
+    @router.get("/private/me")
+    async def private_me(
+        request: Request,
+        token: str = "",
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(query_token=token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok)
+        if acct is None:
+            return {"ok": False, "error": "not_authenticated"}
+        friends = storage.list_private_friends(exclude_account_id=int(acct["account_id"]))
+        request.state.capture_note = (
+            f"Private ME user={acct['username']} pt={acct['playtime_points']} friends={len(friends)}"
+        )
+        return {
+            "ok": True,
+            "account": acct,
+            "friends": friends,
+            "points_per_minute": cfg.playtime_points_per_minute,
+        }
+
+    @router.get("/private/friends")
+    async def private_friends(
+        request: Request,
+        token: str = "",
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(query_token=token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok)
+        if acct is None:
+            # Also allow fetching public friend directory cleanly if token omitted
+            all_accts = storage.list_private_accounts()
+            friends = [
+                {
+                    "account_id": int(a["account_id"]),
+                    "gc_player_id": a["gc_player_id"],
+                    "username": a["username"],
+                    "display_name": a["display_name"] or a["username"],
+                    "member_id": a["member_id"],
+                }
+                for a in all_accts
+            ]
+        else:
+            friends = storage.list_private_friends(exclude_account_id=int(acct["account_id"]))
+        request.state.capture_note = f"Private FRIENDS count={len(friends)}"
+        return {"ok": True, "friends": friends}
+
+    # ------------------------------------------------------------------
+    # Playtime Heartbeat (awards Playtime Points while playing in town)
+    # ------------------------------------------------------------------
+    @router.post("/private/heartbeat")
+    async def private_heartbeat(
+        body: HeartbeatRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(explicit_token=body.token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok)
+        if acct is None:
+            return {"ok": False, "error": "not_authenticated"}
+        res = storage.record_playtime_heartbeat(
+            int(acct["account_id"]),
+            elapsed_seconds=body.elapsed_sec,
+            points_per_minute=cfg.playtime_points_per_minute,
+        )
+        if res is None:
+            return {"ok": False, "error": "not_authenticated"}
+        request.state.capture_note = (
+            f"Playtime HB user={res['username']} +{res['earned_seconds']}s +{res['earned_points']}PT -> {res['playtime_points']}PT"
+        )
+        return {
+            "ok": True,
+            "playtime_seconds": res["playtime_seconds"],
+            "playtime_points": res["playtime_points"],
+            "earned_seconds": res["earned_seconds"],
+            "earned_points": res["earned_points"],
+            "points_per_minute": cfg.playtime_points_per_minute,
+        }
+
+    # ------------------------------------------------------------------
+    # Playtime Store (replaces Apple StoreKit SKProductsRequest & SKPaymentQueue)
+    # ------------------------------------------------------------------
+    @router.post("/private/store/catalog")
+    async def private_store_catalog(
+        body: StoreCatalogRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(explicit_token=body.token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok) if tok else None
+        overrides = {
+            row["product_id"]: row for row in storage.list_store_price_overrides()
+        }
+        products = [
+            resolve_product(
+                pid,
+                points_per_usd=cfg.playtime_points_per_usd,
+                override=overrides.get(pid),
+            )
+            for pid in body.product_ids
+            if pid
+        ]
+        request.state.capture_note = f"Playtime Store CATALOG count={len(products)}"
+        return {
+            "ok": True,
+            "currency": "PT",
+            "balance": int(acct["playtime_points"]) if acct else 0,
+            "points_per_minute": cfg.playtime_points_per_minute,
+            "products": products,
+        }
+
+    @router.post("/private/store/purchase")
+    async def private_store_purchase(
+        body: StorePurchaseRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(explicit_token=body.token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok)
+        if acct is None:
+            request.state.capture_note = f"Playtime Store PURCHASE denied (not logged in) {body.product_id}"
+            return {
+                "ok": False,
+                "error": "not_authenticated",
+                "message": "Please sign into your Private Server account first.",
+            }
+        override = storage.get_store_price_override(body.product_id)
+        item = resolve_product(
+            body.product_id,
+            points_per_usd=cfg.playtime_points_per_usd,
+            override=override,
+        )
+        ok, res = storage.purchase_store_item(
+            account_id=int(acct["account_id"]),
+            product_id=body.product_id,
+            points_cost=int(item["points_cost"]),
+            item_title=str(item["title"]),
+            member_id=body.member_id,
+        )
+        if not ok:
+            request.state.capture_note = (
+                f"Playtime Store INSUFFICIENT user={acct['username']} {body.product_id} "
+                f"need={res.get('required')} have={res.get('balance')}"
+            )
+            return {
+                "ok": False,
+                **res,
+                "title": item["title"],
+                "points_per_minute": cfg.playtime_points_per_minute,
+            }
+
+        receipt_token = str(res["receipt_token"])
+        receipt_b64 = base64.b64encode(receipt_token.encode("utf-8")).decode("ascii")
+        request.state.capture_note = (
+            f"Playtime Store PURCHASED user={acct['username']} {body.product_id} "
+            f"-{res['cost']}PT -> {res['balance']}PT tx={res['tx_id']}"
+        )
+        logger.info(
+            "Playtime Store purchase: user=%s sku=%s cost=%d PT remaining=%d PT tx=%d",
+            acct["username"],
+            body.product_id,
+            res["cost"],
+            res["balance"],
+            res["tx_id"],
+        )
+        return {
+            "ok": True,
+            "tx_id": res["tx_id"],
+            "receipt_token": receipt_token,
+            "receipt_b64": receipt_b64,
+            "product_id": body.product_id,
+            "title": item["title"],
+            "cost": res["cost"],
+            "balance": res["balance"],
+        }
+
+    @router.post("/private/redeem-reward")
+    async def private_redeem_reward(
+        body: RedeemRewardRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(explicit_token=body.token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok)
+        if acct is None:
+            return {
+                "ok": False,
+                "error": "not_authenticated",
+                "message": "Please sign into your Private Server account first.",
+            }
+        pack = PLAYTIME_REWARD_PACKS.get(body.reward_key.strip())
+        if pack is None:
+            return {
+                "ok": False,
+                "error": "unknown_reward",
+                "message": f"Unknown reward pack '{body.reward_key}'.",
+            }
+        mid = acct.get("member_id")
+        if not mid or int(mid) <= 0 or int(mid) >= 2147483647:
+            return {
+                "ok": False,
+                "error": "no_linked_member",
+                "message": "Your account has no linked town member ID yet.",
+            }
+        ok, res = storage.purchase_store_item(
+            account_id=int(acct["account_id"]),
+            product_id=f"sfp.reward.{body.reward_key}",
+            points_cost=int(pack["cost"]),
+            item_title=str(pack["title"]),
+            member_id=int(mid),
+            auto_verify=True,
+        )
+        if not ok:
+            return {
+                "ok": False,
+                **res,
+                "title": pack["title"],
+                "points_per_minute": cfg.playtime_points_per_minute,
+            }
+        gift = storage.create_adhoc_gift(
+            member_id=int(mid),
+            reward_spec=str(pack["reward_spec"]),
+            title=str(pack["title"]),
+            message=str(pack["message"]),
+        )
+        request.state.capture_note = (
+            f"Playtime REDEEM user={acct['username']} {body.reward_key} "
+            f"-{res['cost']}PT -> {res['balance']}PT gift=#{gift['id']} mid={mid}"
+        )
+        logger.info(
+            "Playtime reward redeemed: user=%s pack=%s (-%d PT -> %d PT) queued gift #%d for member=%d",
+            acct["username"],
+            body.reward_key,
+            res["cost"],
+            res["balance"],
+            gift["id"],
+            mid,
+        )
+        return {
+            "ok": True,
+            "reward_key": body.reward_key,
+            "title": pack["title"],
+            "cost": res["cost"],
+            "balance": res["balance"],
+            "gift_id": gift["id"],
+            "member_id": int(mid),
+        }
+
+    # ------------------------------------------------------------------
+    # Tweak (.deb / .dylib / .plist) Safari Setup Page & Direct Downloads
+    # ------------------------------------------------------------------
+    @router.get("/tweak", response_class=HTMLResponse)
+    @router.get("/tweak/", response_class=HTMLResponse)
+    @router.get("/install", response_class=HTMLResponse)
+    async def tweak_setup_page(request: Request) -> HTMLResponse:
+        deb_ready = (cfg.tweak_dir / "sfp-private.deb").is_file()
+        deb_kb = round((cfg.tweak_dir / "sfp-private.deb").stat().st_size / 1024, 1) if deb_ready else 0
+        host_display = request.headers.get("host") or "your-server-ip"
+        deb_btn = (
+            f'<a class="btn primary" href="/tweak/sfp-private.deb">Install iOS Tweak (.deb · {deb_kb} KB)</a>'
+            if deb_ready
+            else '<div class="warn">Tweak .deb not built yet — run <code>bash tweak/build.sh</code> on the server.</div>'
+        )
+        html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Sims FreePlay v5.26.1 Private Server Setup</title>
+<style>
+  body {{ margin:0; padding:18px; background:#0f172a; color:#f1f5f9; font-family:-apple-system,Helvetica,Arial,sans-serif; }}
+  .card {{ max-width:460px; margin:0 auto; background:#1e293b; border:1px solid #334155; border-radius:14px; padding:20px; }}
+  h1 {{ margin:0 0 6px; font-size:20px; color:#38bdf8; text-align:center; }}
+  p.sub {{ margin:0 0 18px; font-size:13px; color:#94a3b8; text-align:center; }}
+  .step {{ background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px 14px; margin-bottom:12px; }}
+  .step h2 {{ margin:0 0 6px; font-size:14px; color:#fbbf24; }}
+  .step p {{ margin:0 0 10px; font-size:12.5px; color:#cbd5e1; line-height:1.4; }}
+  a.btn {{ display:block; text-align:center; text-decoration:none; padding:12px 14px; border-radius:9px; font-weight:bold; font-size:15px; color:#fff; margin-bottom:8px; }}
+  a.primary {{ background:#0284c7; }}
+  a.green {{ background:#15803d; }}
+  a.slate {{ background:#334155; font-size:13px; padding:9px 12px; }}
+  .row {{ overflow:hidden; }}
+  .half {{ width:48%; float:left; box-sizing:border-box; }}
+  .half.r {{ float:right; }}
+  .warn {{ background:#7f1d1d; color:#fecaca; padding:10px; border-radius:8px; font-size:13px; }}
+  code {{ background:#020617; padding:2px 5px; border-radius:4px; font-size:12px; color:#7dd3fc; }}
+  .foot {{ text-align:center; font-size:11.5px; color:#64748b; margin-top:14px; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sims FreePlay Private Server</h1>
+    <p class="sub">v5.26.1 · iOS 6.1.6 &amp; iOS 8.4.1 (armv7)</p>
+
+    <div class="step">
+      <h2>1. Point Wi-Fi DNS to this Server</h2>
+      <p>In iOS <b>Settings &rarr; Wi-Fi &rarr; (i) &rarr; DNS</b>, set DNS to <code>{host_display.split(":")[0]}</code>.</p>
+    </div>
+
+    <div class="step">
+      <h2>2. Install Private Server Root CA</h2>
+      <p>Allows your iPad / iPhone to trust the private Cloudcell &amp; Synergy HTTPS endpoints.</p>
+      <a class="btn green" href="/profile.mobileconfig">Install iOS Root CA Profile</a>
+      <a class="btn slate" href="/ca.crt">Download Raw ca.crt</a>
+    </div>
+
+    <div class="step">
+      <h2>3. Install Private Login &amp; Playtime Store Tweak</h2>
+      <p>Tap below in Safari, choose <b>Open in Filza</b> (or <b>iFile</b>), tap <b>Install</b>, then relaunch The Sims FreePlay.</p>
+      {deb_btn}
+      <div class="row">
+        <a class="btn slate half" href="/tweak/SFPPrivate.dylib">Raw .dylib</a>
+        <a class="btn slate half r" href="/tweak/SFPPrivate.plist">Filter .plist</a>
+      </div>
+    </div>
+
+    <div class="step">
+      <h2>4. Play Away From Home (Home VPN Portal)</h2>
+      <p>Install a native iOS L2TP/IPSec VPN profile (zero extra apps) to connect back to this server from any Wi-Fi or cellular network.</p>
+      <a class="btn primary" href="/vpn">Open Local VPN Portal</a>
+    </div>
+
+    <a class="btn slate" href="/admin">Open Server Admin Dashboard</a>
+    <div class="foot">Playtime rate: +{cfg.playtime_points_per_minute} PT/min · Starter: {cfg.playtime_starter_points} PT</div>
+  </div>
+</body>
+</html>"""
+        return HTMLResponse(content=html)
+
+    @router.get("/tweak/{filename}")
+    async def download_tweak_artifact(filename: str) -> Response:
+        allowed = {
+            "sfp-private.deb": "application/vnd.debian.binary-package",
+            "SFPPrivate.dylib": "application/octet-stream",
+            "SFPPrivate.plist": "application/xml",
+        }
+        if filename not in allowed:
+            raise HTTPException(status_code=404, detail="Unknown tweak file")
+        target = cfg.tweak_dir / filename
+        if not target.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"{filename} has not been built yet. Run tweak/build.sh first.",
+            )
+        return FileResponse(path=target, filename=filename, media_type=allowed[filename])
+
+    return router

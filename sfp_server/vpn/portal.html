@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sims FreePlay Private Server — Local VPN Portal</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --card2: #0b1222;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+  }
+  header {
+    background: #020617;
+    border-bottom: 1px solid var(--border);
+    padding: 14px 20px;
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+    -webkit-align-items: center;
+    align-items: center;
+    -webkit-justify-content: space-between;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 1.15rem;
+    color: var(--accent);
+  }
+  .nav-row {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  main {
+    max-width: 1060px;
+    margin: 0 auto;
+    padding: 18px 16px 40px;
+  }
+  .stats {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .stat {
+    -webkit-flex: 1 1 180px;
+    flex: 1 1 180px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .stat .lbl { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .stat .val { font-size: 1.15rem; font-weight: 700; margin-top: 4px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .card-hdr {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+    -webkit-justify-content: space-between;
+    justify-content: space-between;
+    -webkit-align-items: center;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .card h2 { margin: 0; font-size: 1rem; color: #e2e8f0; }
+  .grid-2 {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .col { -webkit-flex: 1 1 300px; flex: 1 1 300px; }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin: 8px 0 4px; }
+  input {
+    width: 100%;
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card2);
+    color: var(--text);
+    font-size: 0.92rem;
+  }
+  .btn, button {
+    display: inline-block;
+    text-decoration: none;
+    border: 1px solid var(--border);
+    background: #334155;
+    color: #fff;
+    padding: 8px 13px;
+    border-radius: 8px;
+    font-size: 0.86rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover, button:hover { opacity: 0.92; }
+  .btn.primary, button.primary { background: #0284c7; border-color: #0284c7; }
+  .btn.green, button.green { background: #15803d; border-color: #15803d; }
+  .btn.amber, button.amber { background: #b45309; border-color: #b45309; }
+  .btn.danger, button.danger { background: #991b1b; border-color: #991b1b; }
+  .btn.sm, button.sm { padding: 5px 9px; font-size: 0.78rem; }
+  .btn-row {
+    display: -webkit-flex;
+    display: flex;
+    -webkit-flex-wrap: wrap;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+  .pill.green { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+  .pill.amber { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+  .pill.red { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .pill.blue { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+  .banner {
+    background: #0c192e;
+    border: 1px solid #0284c7;
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    font-size: 0.88rem;
+  }
+  .banner.warn { background: #271b08; border-color: #d97706; }
+  code, pre {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #020617;
+    color: #7dd3fc;
+    border-radius: 6px;
+  }
+  code { padding: 2px 6px; font-size: 0.84rem; }
+  pre { padding: 10px 12px; overflow-x: auto; font-size: 0.82rem; margin: 8px 0 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; }
+  .table-wrap { overflow-x: auto; }
+  .muted { color: var(--muted); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  #toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    background: #0284c7;
+    color: #fff;
+    padding: 10px 14px;
+    border-radius: 9px;
+    font-size: 0.86rem;
+    font-weight: 600;
+    display: none;
+    z-index: 999;
+    max-width: 90%;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>SFP Home VPN Portal <span class="pill blue">L2TP/IPSec · iOS 6 &amp; 8 Native</span></h1>
+  <div class="nav-row">
+    <a class="btn" href="/admin">Admin Dashboard</a>
+    <a class="btn" href="/tweak">iOS Tweak Setup</a>
+    <button type="button" onclick="loadAll()">Refresh</button>
+  </div>
+</header>
+
+<main>
+  <div id="install-banner" class="banner warn" style="display:none">
+    <strong>One-Time Host Install Needed:</strong> <code>strongSwan</code> and <code>xl2tpd</code> are not installed on this Linux PC yet.
+    Run this single command in your terminal to install, configure NAT, and start the VPN server:
+    <pre>cd /path/to/sims-freeplay-5261-server &amp;&amp; sudo ./vpn/setup_vpn.sh</pre>
+  </div>
+
+  <section class="stats">
+    <div class="stat">
+      <div class="lbl">VPN Daemon Status</div>
+      <div class="val" id="st-overall">Loading...</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">strongSwan (IPSec)</div>
+      <div class="val" id="st-ipsec">...</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">xl2tpd (L2TP)</div>
+      <div class="val" id="st-l2tp">...</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">Connected VPN Clients</div>
+      <div class="val" id="st-clients">0</div>
+    </div>
+  </section>
+
+  <!-- ONE-TAP DEVICE PROFILES -->
+  <div class="card">
+    <div class="card-hdr">
+      <h2>One-Tap iOS / macOS VPN Profiles (Works on iOS 6.1.6 &amp; iOS 8.4.1)</h2>
+      <span class="pill green">Zero App Store Apps Needed</span>
+    </div>
+    <p class="muted" style="margin:0 0 10px;font-size:0.86rem">
+      Open this portal in Safari on your <strong>iPad 4</strong>, <strong>iPad 2</strong>, or <strong>iPhone 3GS</strong> and tap a profile below.
+      When you turn VPN <strong>ON</strong> in iOS Settings away from home, DNS automatically points to your server (<span class="mono" id="lbl-dns-inline">192.168.1.100</span>) so Sims FreePlay connects securely over your home tunnel!
+    </p>
+    <div class="banner" id="endpoint-warn" style="display:none;margin-bottom:10px">
+      <strong>Tip:</strong> Set your <b>Public IP or Dynamic DNS</b> below (click <em>Detect My Public IP</em>) so the installed profile works when you leave home.
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>VPN User</th>
+            <th>Device / Label</th>
+            <th>Password</th>
+            <th>One-Tap Profiles</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="users-tbody">
+          <tr><td colspan="5" class="muted">Loading VPN users...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid-2">
+    <!-- SERVER ENDPOINT & PSK -->
+    <div class="card col">
+      <div class="card-hdr">
+        <h2>VPN Endpoint &amp; IPSec Settings</h2>
+        <button type="button" class="sm primary" onclick="detectPublicIp()">Detect My Public IP</button>
+      </div>
+      <label for="f-public">Public IP or Dynamic DNS Hostname (for away-from-home access)</label>
+      <input id="f-public" placeholder="e.g. 73.xx.xx.xx or myhome.duckdns.org" />
+
+      <label for="f-psk">IPSec Pre-Shared Key (PSK)</label>
+      <div class="btn-row" style="margin-top:0">
+        <input id="f-psk" style="width:auto;-webkit-flex:1;flex:1" />
+        <button type="button" class="sm" onclick="regenPsk()">Regenerate</button>
+      </div>
+
+      <div class="grid-2" style="gap:10px">
+        <div class="col" style="-webkit-flex:1 1 120px;flex:1 1 120px">
+          <label for="f-lan">Host LAN IP</label>
+          <input id="f-lan" />
+        </div>
+        <div class="col" style="-webkit-flex:1 1 120px;flex:1 1 120px">
+          <label for="f-dns1">VPN Primary DNS (Game DNS)</label>
+          <input id="f-dns1" />
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" class="primary" onclick="saveConfig(false)">Save Config</button>
+        <button type="button" class="green" id="btn-apply" onclick="saveConfig(true)">Save &amp; Apply to Host VPN</button>
+      </div>
+      <p class="muted" style="font-size:0.78rem;margin:10px 0 0">
+        Config saves to SQLite &amp; <code>data/vpn/config.json</code>. When the server runs with <code>sudo ./start.sh</code>, <b>Save &amp; Apply</b> updates strongSwan/xl2tpd live!
+      </p>
+    </div>
+
+    <!-- ADD VPN USER -->
+    <div class="card col">
+      <div class="card-hdr">
+        <h2>Add / Update VPN User</h2>
+      </div>
+      <label for="u-name">Username (2-32 chars, e.g. alice, bob, ipad2)</label>
+      <input id="u-name" placeholder="alice" />
+
+      <label for="u-pass">Password (4-64 chars)</label>
+      <input id="u-pass" placeholder="Strong VPN password" />
+
+      <label for="u-label">Device Label (optional)</label>
+      <input id="u-label" placeholder="iPad 2 / iPhone 3GS" />
+
+      <div class="btn-row">
+        <button type="button" class="primary" onclick="addUser()">Save VPN User</button>
+        <button type="button" class="sm" onclick="genUserPass()">Random Password</button>
+      </div>
+
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+        <h2 style="margin:0 0 8px;font-size:0.92rem">Active Connected VPN Tunnels</h2>
+        <div id="active-clients-box" class="muted" style="font-size:0.84rem">No active VPN clients connected right now.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ROUTER PORT FORWARDING GUIDE -->
+  <div class="card">
+    <div class="card-hdr">
+      <h2>Router Port Forwarding (Only 2 UDP Ports!)</h2>
+      <span class="pill green">Ports 80, 443 &amp; 53 Stay Private!</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>External Port</th>
+            <th>Protocol</th>
+            <th>Forward To (Internal IP &amp; Port)</th>
+            <th>Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono"><strong>500</strong></td>
+            <td><span class="pill blue">UDP</span></td>
+            <td class="mono"><span class="lan-echo">192.168.1.100</span>:500</td>
+            <td>IPSec IKE handshake</td>
+          </tr>
+          <tr>
+            <td class="mono"><strong>4500</strong></td>
+            <td><span class="pill blue">UDP</span></td>
+            <td class="mono"><span class="lan-echo">192.168.1.100</span>:4500</td>
+            <td>IPSec NAT-T encrypted tunnel (carries L2TP, Game DNS, Cloud Saves &amp; Store)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:0.82rem;margin:10px 0 0">
+      <strong>Keep your in-game SFP Tweak Server URL set to</strong> <code>http://cdn.skum.eamobile.com</code> so it automatically works both on home Wi-Fi and over VPN!
+      Do <b>not</b> forward ports <code>53</code>, <code>80</code>, or <code>443</code> — this portal and <code>/admin</code> are restricted to LAN and VPN clients only.
+    </p>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+var gState = null;
+
+function showToast(msg, isErr) {
+  var el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.background = isErr ? "#b91c1c" : "#0284c7";
+  el.style.display = "block";
+  clearTimeout(el._t);
+  el._t = setTimeout(function() { el.style.display = "none"; }, 4000);
+}
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function xhrJson(method, url, body, cb) {
+  var x = new XMLHttpRequest();
+  x.open(method, url, true);
+  x.setRequestHeader("Accept", "application/json");
+  if (body !== null && body !== undefined) {
+    x.setRequestHeader("Content-Type", "application/json");
+  }
+  x.onreadystatechange = function() {
+    if (x.readyState !== 4) return;
+    var parsed = null;
+    try { parsed = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status >= 200 && x.status < 300) {
+      cb(null, parsed || {});
+    } else {
+      var err = (parsed && (parsed.detail || parsed.error)) || ("HTTP " + x.status);
+      cb(err, parsed);
+    }
+  };
+  x.send(body !== null && body !== undefined ? JSON.stringify(body) : null);
+}
+
+function pillHtml(ok, text, warn) {
+  var cls = ok ? "green" : (warn ? "amber" : "red");
+  return '<span class="pill ' + cls + '">' + esc(text) + '</span>';
+}
+
+function render(data) {
+  gState = data;
+  var cfg = data.config || {};
+  var rt = data.runtime || {};
+
+  document.getElementById("install-banner").style.display = rt.installed ? "none" : "block";
+  document.getElementById("endpoint-warn").style.display = cfg.public_host ? "none" : "block";
+
+  var overall = rt.running ? pillHtml(true, "ONLINE") : (rt.installed ? pillHtml(false, "STOPPED", true) : pillHtml(false, "NOT INSTALLED", false));
+  document.getElementById("st-overall").innerHTML = overall;
+  document.getElementById("st-ipsec").innerHTML = pillHtml(rt.ipsec && rt.ipsec.active, (rt.ipsec && rt.ipsec.state) || "unknown", rt.installed);
+  document.getElementById("st-l2tp").innerHTML = pillHtml(rt.xl2tpd && rt.xl2tpd.active, (rt.xl2tpd && rt.xl2tpd.state) || "unknown", rt.installed);
+  var clients = rt.active_clients || [];
+  document.getElementById("st-clients").textContent = String(clients.length);
+
+  var cbox = document.getElementById("active-clients-box");
+  if (!clients.length) {
+    cbox.innerHTML = '<span class="muted">No active VPN clients connected right now.</span>';
+  } else {
+    var html = "";
+    for (var i = 0; i < clients.length; i++) {
+      var c = clients[i];
+      html += '<div class="mono" style="padding:3px 0">' + pillHtml(true, c.interface) + ' client <b>' + esc(c.client_ip) + '</b> &rarr; gateway ' + esc(c.local_ip) + '</div>';
+    }
+    cbox.innerHTML = html;
+  }
+
+  document.getElementById("f-public").value = cfg.public_host || "";
+  document.getElementById("f-psk").value = cfg.psk || "";
+  document.getElementById("f-lan").value = cfg.lan_ip || "192.168.1.100";
+  document.getElementById("f-dns1").value = cfg.dns_primary || cfg.lan_ip || "192.168.1.100";
+  document.getElementById("lbl-dns-inline").textContent = cfg.dns_primary || cfg.lan_ip || "192.168.1.100";
+
+  var lanSpans = document.getElementsByClassName("lan-echo");
+  for (var k = 0; k < lanSpans.length; k++) {
+    lanSpans[k].textContent = cfg.lan_ip || "192.168.1.100";
+  }
+
+  var users = cfg.users || [];
+  var tb = document.getElementById("users-tbody");
+  if (!users.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="muted">No VPN users yet. Add one below.</td></tr>';
+  } else {
+    var rows = "";
+    for (var j = 0; j < users.length; j++) {
+      var u = users[j];
+      var encU = encodeURIComponent(u.username);
+      rows += '<tr>'
+        + '<td class="mono"><strong>' + esc(u.username) + '</strong></td>'
+        + '<td>' + esc(u.label || "-") + '</td>'
+        + '<td class="mono"><code>' + esc(u.password) + '</code></td>'
+        + '<td>'
+          + '<a class="btn sm green" href="/vpn/all-in-one.mobileconfig?user=' + encU + '">All-In-One (VPN + CA)</a> '
+          + '<a class="btn sm primary" href="/vpn/profile.mobileconfig?user=' + encU + '">VPN Only</a> '
+          + '<a class="btn sm" href="/vpn/profile.mobileconfig?user=' + encU + '&amp;use_lan=true">LAN Test</a>'
+        + '</td>'
+        + '<td><button type="button" class="sm danger" onclick="delUser(\'' + esc(u.username) + '\')">Delete</button></td>'
+        + '</tr>';
+    }
+    tb.innerHTML = rows;
+  }
+}
+
+function loadAll() {
+  xhrJson("GET", "/vpn/api/status", null, function(err, data) {
+    if (err) return showToast("Error loading VPN status: " + err, true);
+    render(data);
+  });
+}
+
+function saveConfig(andApply) {
+  var payload = {
+    public_host: document.getElementById("f-public").value,
+    psk: document.getElementById("f-psk").value,
+    lan_ip: document.getElementById("f-lan").value,
+    dns_primary: document.getElementById("f-dns1").value
+  };
+  xhrJson("POST", "/vpn/api/config", payload, function(err) {
+    if (err) return showToast("Save failed: " + err, true);
+    if (!andApply) {
+      showToast("Saved VPN config!");
+      return loadAll();
+    }
+    showToast("Applying VPN config to strongSwan & xl2tpd...");
+    xhrJson("POST", "/vpn/api/apply", {}, function(aErr) {
+      if (aErr) {
+        showToast("Saved config, but host apply needs root: " + aErr, true);
+      } else {
+        showToast("VPN config applied & daemons restarted!");
+      }
+      loadAll();
+    });
+  });
+}
+
+function regenPsk() {
+  if (!confirm("Generate a new IPSec Pre-Shared Key? Existing devices will need to reinstall their VPN profile.")) return;
+  xhrJson("POST", "/vpn/api/config", { regenerate_psk: true }, function(err) {
+    if (err) return showToast(err, true);
+    showToast("Generated new PSK (remember to Apply to Host VPN)");
+    loadAll();
+  });
+}
+
+function detectPublicIp() {
+  showToast("Detecting public IP...");
+  xhrJson("POST", "/vpn/api/detect-public-ip", {}, function(err, res) {
+    if (err) return showToast("Could not detect public IP: " + err, true);
+    showToast("Public IP set to " + res.public_host);
+    loadAll();
+  });
+}
+
+function genUserPass() {
+  var chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  var out = "";
+  for (var i = 0; i < 12; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+  document.getElementById("u-pass").value = out;
+}
+
+function addUser() {
+  var u = document.getElementById("u-name").value;
+  var p = document.getElementById("u-pass").value;
+  var l = document.getElementById("u-label").value;
+  xhrJson("POST", "/vpn/api/users", { username: u, password: p, label: l }, function(err) {
+    if (err) return showToast("Failed: " + err, true);
+    document.getElementById("u-name").value = "";
+    document.getElementById("u-pass").value = "";
+    document.getElementById("u-label").value = "";
+    showToast("Saved VPN user '" + u + "' (click Save & Apply to sync xl2tpd)");
+    loadAll();
+  });
+}
+
+function delUser(uname) {
+  if (!confirm("Remove VPN user '" + uname + "'?")) return;
+  xhrJson("DELETE", "/vpn/api/users/" + encodeURIComponent(uname), null, function(err) {
+    if (err) return showToast(err, true);
+    showToast("Removed '" + uname + "'");
+    loadAll();
+  });
+}
+
+loadAll();
+</script>
+</body>
+</html>

@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sims FreePlay v5.26.1 Private Server — Admin</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel-2: #263349;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    background: linear-gradient(90deg, #0c4a6e, #1e293b);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  header h1 { margin: 0; font-size: 1.25rem; display: flex; align-items: center; gap: 10px; }
+  .pill {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: rgba(56,189,248,0.18);
+    color: var(--accent);
+    border: 1px solid rgba(56,189,248,0.35);
+  }
+  .pill.green { background: rgba(34,197,94,0.18); color: #4ade80; border-color: rgba(34,197,94,0.4); }
+  .pill.amber { background: rgba(245,158,11,0.18); color: #fbbf24; border-color: rgba(245,158,11,0.4); }
+  .pill.red { background: rgba(239,68,68,0.18); color: #f87171; border-color: rgba(239,68,68,0.4); }
+  .pill.purple { background: rgba(168,85,247,0.18); color: #c084fc; border-color: rgba(168,85,247,0.4); }
+  .header-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px; }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .stat-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .stat-card .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  .stat-card .value { font-size: 1.45rem; font-weight: 700; margin-top: 4px; }
+  .stat-card .sub { color: var(--muted); font-size: 0.78rem; margin-top: 2px; }
+  .tabs {
+    display: flex;
+    gap: 6px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 18px;
+    flex-wrap: wrap;
+  }
+  .tab-btn {
+    background: transparent;
+    color: var(--muted);
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 10px 16px;
+    font-size: 0.92rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+  }
+  .card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .card h2 { margin: 0; font-size: 1.05rem; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  th, td {
+    text-align: left;
+    padding: 10px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+  }
+  th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; }
+  .muted { color: var(--muted); }
+  button, a.btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 0.83rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  button:hover, a.btn:hover { filter: brightness(1.12); }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.success { background: #15803d; border-color: #22c55e; color: #fff; }
+  button.warn { background: #b45309; border-color: #f59e0b; color: #fff; }
+  button.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+  button.sm { padding: 4px 9px; font-size: 0.77rem; }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+  input, select, textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-size: 0.88rem;
+  }
+  textarea { min-height: 76px; font-family: inherit; }
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: #0f766e;
+    color: #fff;
+    padding: 11px 16px;
+    border-radius: 9px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    font-size: 0.88rem;
+    font-weight: 600;
+    display: none;
+    z-index: 1000;
+  }
+  .toast.err { background: #b91c1c; }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.75);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    z-index: 900;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    width: 100%;
+    max-width: 580px;
+    max-height: 90vh;
+    overflow-y: auto;
+    padding: 20px;
+  }
+  .modal h3 { margin: 0 0 14px; font-size: 1.1rem; }
+  .preset-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .table-wrap { overflow-x: auto; }
+  .empty { text-align: center; padding: 24px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <span>Sims FreePlay v5.26.1 Private Server</span>
+    <span class="pill green" id="hdr-mode">LIVE</span>
+  </h1>
+  <div class="header-actions">
+    <a class="btn primary" href="/vpn">VPN Portal</a>
+    <a class="btn" href="/tweak">iOS Setup Page</a>
+    <a class="btn" href="/tweak/sfp-private.deb" id="hdr-deb-btn">Download iOS Tweak (.deb)</a>
+    <a class="btn" href="/profile.mobileconfig">Install iOS CA Profile</a>
+    <button onclick="refreshAll()">Refresh</button>
+  </div>
+</header>
+
+<main>
+  <section class="stats">
+    <div class="stat-card">
+      <div class="label">Players</div>
+      <div class="value" id="stat-members">-</div>
+      <div class="sub" id="stat-synergy">Synergy rows: -</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Pending Gifts</div>
+      <div class="value" id="stat-gifts">-</div>
+      <div class="sub">Delivered on next sync</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Cloud Saves</div>
+      <div class="value" id="stat-saves">-</div>
+      <div class="sub">SubSync 10508 / 10509</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Server Clock</div>
+      <div class="value" style="font-size:1.05rem" id="stat-clock">-</div>
+      <div class="sub" id="stat-clock-mode">-</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Requests Logged</div>
+      <div class="value" id="stat-reqs">-</div>
+      <div class="sub">Manifest v<span id="stat-manifest">400</span></div>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="users">Players &amp; Devices</button>
+    <button class="tab-btn" data-tab="accounts">Private Login &amp; Playtime Store</button>
+    <button class="tab-btn" data-tab="gifts">Gifts &amp; Popups</button>
+    <button class="tab-btn" data-tab="saves">Cloud Saves</button>
+    <button class="tab-btn" data-tab="server">Server &amp; Assets</button>
+    <button class="tab-btn" data-tab="traffic">Live Traffic</button>
+  </nav>
+
+  <!-- USERS TAB -->
+  <section class="tab-panel active" id="tab-users">
+    <div class="card">
+      <div class="card-header">
+        <h2>Registered Players (Cloudcell Members)</h2>
+        <div class="btn-row">
+          <button class="success" onclick="openGiftModal(null)">Broadcast Gift to All</button>
+          <button class="primary" onclick="openMsgModal(null)">Send HTML Popup</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Member ID</th>
+              <th>Nickname / Notes</th>
+              <th>Device &amp; iOS</th>
+              <th>Pending Gifts</th>
+              <th>Saves</th>
+              <th>Last Seen</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="members-tbody"><tr><td colspan="7" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Synergy Devices</h2>
+        <span class="muted" style="font-size:0.8rem">EA Nimble hardware &amp; anonymous UID records</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Device Key</th>
+              <th>EA hwId</th>
+              <th>EA Device ID</th>
+              <th>Anon UID</th>
+              <th>Last Seen</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="synergy-tbody"><tr><td colspan="6" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PRIVATE ACCOUNTS & PLAYTIME STORE TAB -->
+  <section class="tab-panel" id="tab-accounts">
+    <div class="card">
+      <div class="card-header">
+        <h2>Private Server Accounts (Replaces Game Center via SFPPrivate.dylib)</h2>
+        <div class="btn-row">
+          <a class="btn sm" href="/tweak/sfp-private.deb">Download .deb</a>
+          <a class="btn sm" href="/tweak/SFPPrivate.dylib">Download .dylib</a>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Account / GC ID</th>
+              <th>Username &amp; Display</th>
+              <th>Linked Member</th>
+              <th>Playtime</th>
+              <th>Playtime Points (PT)</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="accounts-tbody"><tr><td colspan="6" class="empty">No private accounts registered yet. Install sfp-private.deb and sign up in-game!</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Playtime Economy Rates</h2>
+        <p class="muted" style="font-size:0.82rem;margin-top:6px">
+          Players earn Playtime Points automatically while playing in town and spend them in the native in-game Store (zero real money).
+        </p>
+        <div class="grid-3" style="margin-bottom:12px">
+          <div><label>PT Earned / Min</label><input type="number" min="0" id="pt-per-min" value="10" /></div>
+          <div><label>PT per $1 Tier</label><input type="number" min="1" id="pt-per-usd" value="50" /></div>
+          <div><label>Starter Bonus PT</label><input type="number" min="0" id="pt-starter" value="250" /></div>
+        </div>
+        <button class="primary" onclick="savePlaytimeConfig()">Save Economy Rates</button>
+      </div>
+
+      <div class="card">
+        <h2>Custom Store SKU Price Override</h2>
+        <div class="grid-3" style="margin-bottom:10px">
+          <div><label>SKU (e.g. com.ea.mtx.844998)</label><input id="ov-sku" placeholder="com.ea.mtx.844998" /></div>
+          <div><label>Price (PT, 0 = FREE)</label><input type="number" min="0" id="ov-pts" value="100" /></div>
+          <div><label>Title (optional)</label><input id="ov-title" placeholder="Simoleons Pack 1" /></div>
+        </div>
+        <button class="success" onclick="saveStoreOverride()">Save SKU Override</button>
+        <div id="overrides-list" style="margin-top:10px;font-size:0.82rem"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Playtime Store Purchases (SubSync 89 Verified)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>TX #</th>
+              <th>Account</th>
+              <th>Product SKU / Title</th>
+              <th>Cost</th>
+              <th>Status</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="purchases-tbody"><tr><td colspan="6" class="empty">No Playtime Store purchases yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Party Boat Leaderboard (SubSync 10499)</h2>
+        <span class="muted" style="font-size:0.8rem">Town values synced when visiting the Party Boat</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Town / Account</th>
+              <th>Member ID</th>
+              <th>Town Value</th>
+              <th>Stats</th>
+              <th>Last Synced</th>
+            </tr>
+          </thead>
+          <tbody id="leaderboard-tbody"><tr><td colspan="6" class="empty">No Party Boat leaderboard entries yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- GIFTS & POPUPS TAB -->
+  <section class="tab-panel" id="tab-gifts">
+    <div class="card">
+      <div class="card-header">
+        <h2>Ad-Hoc Gift Queue (SubSync 10480 / 10481)</h2>
+        <span class="muted" style="font-size:0.8rem">Auto-delivered on launch, resume, or every 5 min (requires Account Manager untouched or Game Center signed in)</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Member</th>
+              <th>Rewards</th>
+              <th>Popup Title &amp; Message</th>
+              <th>Status</th>
+              <th>Created</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="gifts-tbody"><tr><td colspan="7" class="empty">No gifts yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>In-Game HTML Popups (SubSync 64)</h2>
+        <button class="primary sm" onclick="openMsgModal(null)">New HTML Popup</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Target</th>
+              <th>Title</th>
+              <th>HTML Preview</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="messages-tbody"><tr><td colspan="6" class="empty">No messages queued.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- CLOUD SAVES TAB -->
+  <section class="tab-panel" id="tab-saves">
+    <div class="card">
+      <div class="card-header">
+        <h2>Cloud Saves</h2>
+        <span class="muted" style="font-size:0.8rem">Download backups or clone a town between your devices</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Save ID</th>
+              <th>Member</th>
+              <th>Slot</th>
+              <th>Device / Version</th>
+              <th>Size / MD5</th>
+              <th>Updated</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="saves-tbody"><tr><td colspan="7" class="empty">No cloud saves uploaded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SERVER & ASSETS TAB -->
+  <section class="tab-panel" id="tab-server">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Server Clock Control</h2>
+        <p class="muted" style="font-size:0.83rem;margin-top:6px">
+          Shift or freeze the server clock returned by <code>/time</code> and <code>SubSyncGetTime</code>
+          (useful for holiday events or skipping timers).
+        </p>
+        <div class="btn-row" style="margin-bottom:12px">
+          <button class="primary sm" onclick="setClock({unfreeze:true, time_offset_seconds:0})">Real Time</button>
+          <button class="warn sm" onclick="setClock({frozen_unix_time:1482000000})">Freeze Dec 2016 (5.26.1 Release)</button>
+          <button class="sm" onclick="shiftClock(3600)">+1 Hour</button>
+          <button class="sm" onclick="shiftClock(86400)">+1 Day</button>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label for="custom-dt">Freeze at Custom UTC Date/Time</label>
+            <input type="datetime-local" id="custom-dt" />
+          </div>
+          <div style="display:flex;align-items:flex-end">
+            <button class="primary" onclick="freezeCustomDt()">Apply Custom Freeze</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Synergy Upgrade Mode</h2>
+        <p class="muted" style="font-size:0.83rem;margin-top:6px">
+          Controls <code>appUpgrade</code> in <code>getDirectionByBundle</code>. Keep on <b>0 (Disabled)</b> to play v5.26.1.
+        </p>
+        <div class="grid-2">
+          <div>
+            <label for="cfg-upgrade">appUpgrade Mode</label>
+            <select id="cfg-upgrade">
+              <option value="0">0 — Bypass force-update (Recommended)</option>
+              <option value="1">1 — Optional update prompt</option>
+              <option value="2">2 — Force update block</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:flex-end">
+            <button class="primary" onclick="saveServerConfig()">Save Config</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Stock v5.26.1 DLC Asset Packs (<span class="mono" id="assets-dir-lbl">assets/fm-0036</span>)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pack Filename</th>
+              <th>Asset List</th>
+              <th>Description</th>
+              <th>Size</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="packs-tbody"><tr><td colspan="5" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRAFFIC TAB -->
+  <section class="tab-panel" id="tab-traffic">
+    <div class="card">
+      <div class="card-header">
+        <h2>Recent Traffic Log</h2>
+        <div class="btn-row" style="align-items:center">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+            <input type="checkbox" id="auto-refresh" style="width:auto" /> Auto-refresh (3s)
+          </label>
+          <button class="sm" onclick="loadTraffic()">Reload</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Time</th>
+              <th>Status</th>
+              <th>Method &amp; Endpoint</th>
+              <th>Bytes</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody id="traffic-tbody"><tr><td colspan="6" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- EDIT USER MODAL -->
+<div class="modal-backdrop" id="edit-user-modal">
+  <div class="modal">
+    <h3>Edit Player #<span id="eu-id"></span></h3>
+    <div style="margin-bottom:12px">
+      <label for="eu-name">Nickname (e.g. Alice's iPad 4)</label>
+      <input id="eu-name" placeholder="Player nickname" />
+    </div>
+    <div style="margin-bottom:16px">
+      <label for="eu-notes">Notes</label>
+      <textarea id="eu-notes" placeholder="Device or player notes..."></textarea>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button onclick="closeModal('edit-user-modal')">Cancel</button>
+      <button class="primary" onclick="submitEditUser()">Save Changes</button>
+    </div>
+  </div>
+</div>
+
+<!-- SEND GIFT MODAL -->
+<div class="modal-backdrop" id="gift-modal">
+  <div class="modal">
+    <h3 id="gm-heading">Send Currency / Gift</h3>
+    <div class="preset-bar">
+      <button class="sm" type="button" onclick="applyGiftPreset(50000,50,25,0,0)">Starter (+50k §, 50 LP, 25 SP)</button>
+      <button class="sm" type="button" onclick="applyGiftPreset(1000000,500,500,5000,10)">Mega (+1M §, 500 LP/SP, 5k VIP)</button>
+      <button class="sm" type="button" onclick="applyGiftPreset(0,0,0,15000,0)">VIP Boost (+15k VIP)</button>
+      <button class="sm" type="button" onclick="applyGiftPreset(0,0,0,0,0)">Clear</button>
+    </div>
+    <div class="grid-3" style="margin-bottom:12px">
+      <div><label>Simoleons (§)</label><input type="number" min="0" id="gm-simoleons" value="50000" /></div>
+      <div><label>Lifestyle Points (LP)</label><input type="number" min="0" id="gm-lp" value="50" /></div>
+      <div><label>Social Points (SP)</label><input type="number" min="0" id="gm-sp" value="25" /></div>
+      <div><label>VIP Points</label><input type="number" min="0" id="gm-vip" value="0" /></div>
+      <div><label>Rainbow Cakes</label><input type="number" min="0" id="gm-cakes" value="0" /></div>
+      <div><label>Town Value</label><input type="number" min="0" id="gm-tv" value="0" /></div>
+    </div>
+    <div style="margin-bottom:12px">
+      <label>Optional Advanced Spec (comma-separated key:value, e.g. <code>object:item_id,trigger_add:name</code>)</label>
+      <input id="gm-custom" placeholder="Leave blank for currency only" />
+    </div>
+    <div class="grid-2" style="margin-bottom:16px">
+      <div><label>In-Game Popup Title</label><input id="gm-title" value="Private Server Gift" /></div>
+      <div><label>In-Game Popup Message</label><input id="gm-message" value="Enjoy your Simoleons and points!" /></div>
+    </div>
+    <p class="muted" style="font-size:0.78rem;margin:0 0 14px">
+      Delivered automatically via Cloudcell <code>FetchAdHocGifts (10480)</code> right on top of your town —
+      <b>do not use Open Store</b> (Apple StoreKit is offline on legacy iOS). To claim right away, fully
+      force-close the app (swipe up in multitasking) and launch back into your town, or wait up to 5 minutes while playing.
+    </p>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button onclick="closeModal('gift-modal')">Cancel</button>
+      <button class="success" onclick="submitGift()">Queue Gift</button>
+    </div>
+  </div>
+</div>
+
+<!-- SEND HTML MESSAGE MODAL -->
+<div class="modal-backdrop" id="msg-modal">
+  <div class="modal">
+    <h3 id="mm-heading">Send In-Game HTML Popup (SubSync 64)</h3>
+    <div style="margin-bottom:12px">
+      <label>Target Member ID (leave blank to send to next connected player)</label>
+      <input id="mm-member" type="number" placeholder="e.g. 100001 or blank" />
+    </div>
+    <div style="margin-bottom:12px">
+      <label>Title</label>
+      <input id="mm-title" value="Server Announcement" />
+    </div>
+    <div style="margin-bottom:16px">
+      <label>HTML Body</label>
+      <textarea id="mm-html">&lt;h2&gt;Welcome to Sims FreePlay Private Server!&lt;/h2&gt;&lt;p&gt;Have fun building your town.&lt;/p&gt;</textarea>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button onclick="closeModal('msg-modal')">Cancel</button>
+      <button class="primary" onclick="submitMsg()">Queue Popup</button>
+    </div>
+  </div>
+</div>
+
+<!-- CLONE SAVE MODAL -->
+<div class="modal-backdrop" id="clone-modal">
+  <div class="modal">
+    <h3>Clone Cloud Save #<span id="cm-save-id"></span></h3>
+    <div style="margin-bottom:16px">
+      <label>Target Player (Member ID)</label>
+      <select id="cm-target"></select>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button onclick="closeModal('clone-modal')">Cancel</button>
+      <button class="primary" onclick="submitCloneSave()">Clone Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const state = {
+  status: null,
+  members: [],
+  synergy: [],
+  gifts: [],
+  messages: [],
+  saves: [],
+  editMemberId: null,
+  giftMemberId: null,
+  cloneSaveId: null,
+};
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+
+function fmtTs(ts) {
+  if (!ts) return "-";
+  return new Date(ts * 1000).toLocaleString();
+}
+
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
+  return (n / (1024 * 1024)).toFixed(2) + " MiB";
+}
+
+function toast(msg, isErr = false) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast" + (isErr ? " err" : "");
+  el.style.display = "block";
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { el.style.display = "none"; }, 3200);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+function openModal(id) { document.getElementById(id).classList.add("open"); }
+function closeModal(id) { document.getElementById(id).classList.remove("open"); }
+
+// Tabs
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+
+async function loadStatus() {
+  const s = await api("/admin/status");
+  state.status = s;
+  document.getElementById("hdr-mode").textContent = s.routing_mode.toUpperCase();
+  document.getElementById("stat-members").textContent = s.storage.cloudcell_members;
+  document.getElementById("stat-synergy").textContent = `Synergy rows: ${s.storage.synergy_devices}`;
+  document.getElementById("stat-gifts").textContent = s.storage.pending_gifts ?? 0;
+  document.getElementById("stat-saves").textContent = s.storage.cloud_saves ?? 0;
+  document.getElementById("stat-reqs").textContent = s.storage.logged_requests;
+  document.getElementById("stat-manifest").textContent = s.manifest_version;
+  document.getElementById("stat-clock").textContent = new Date(s.server_time * 1000).toISOString().replace("T", " ").slice(0, 19) + "Z";
+  document.getElementById("stat-clock-mode").textContent =
+    s.frozen_unix_time != null ? `Frozen (${Math.floor(s.frozen_unix_time)})` :
+    (s.time_offset_seconds ? `Offset ${s.time_offset_seconds > 0 ? "+" : ""}${s.time_offset_seconds}s` : "Live Real Time");
+  document.getElementById("cfg-upgrade").value = String(s.app_upgrade_mode);
+  document.getElementById("assets-dir-lbl").textContent = s.assets_dir + "/fm-0036";
+  if (s.playtime_points_per_minute != null) document.getElementById("pt-per-min").value = s.playtime_points_per_minute;
+  if (s.playtime_points_per_usd != null) document.getElementById("pt-per-usd").value = s.playtime_points_per_usd;
+  if (s.playtime_starter_points != null) document.getElementById("pt-starter").value = s.playtime_starter_points;
+  const debBtn = document.getElementById("hdr-deb-btn");
+  if (debBtn) debBtn.style.opacity = s.tweak_deb_ready ? "1" : "0.6";
+
+  const packsEl = document.getElementById("packs-tbody");
+  packsEl.innerHTML = (s.stock_packs || []).map(p => `
+    <tr>
+      <td class="mono">${esc(p.pack_name)}</td>
+      <td class="mono muted">${esc(p.list_name)}</td>
+      <td>${esc(p.description)} <span class="muted">(${p.files} files)</span></td>
+      <td>${p.approx_mb.toFixed(2)} MiB</td>
+      <td>${p.installed ? '<span class="pill green">INSTALLED</span>' : '<span class="pill amber">MISSING</span>'}</td>
+    </tr>
+  `).join("");
+}
+
+async function loadUsers() {
+  const data = await api("/admin/users");
+  state.members = data.members || [];
+  state.synergy = data.synergy_devices || [];
+
+  const mtb = document.getElementById("members-tbody");
+  if (!state.members.length) {
+    mtb.innerHTML = '<tr><td colspan="7" class="empty">No players connected yet. Open The Sims FreePlay on your iOS device!</td></tr>';
+  } else {
+    mtb.innerHTML = state.members.map(m => {
+      const p = m.parsed || {};
+      const devLabel = p.model ? `${p.model} · ${p.platform || "iOS"} ${p.os_version || ""}` : (m.device_info || "-");
+      const nameHtml = m.display_name ? `<strong>${esc(m.display_name)}</strong>` : '<span class="muted">(unnamed)</span>';
+      const notesHtml = m.notes ? `<div class="muted" style="font-size:0.78rem">${esc(m.notes)}</div>` : "";
+      return `
+        <tr>
+          <td class="mono"><strong>#${m.member_id}</strong></td>
+          <td>${nameHtml}${notesHtml}</td>
+          <td><div>${esc(devLabel)}</div><div class="mono muted" style="font-size:0.75rem">${esc(p.idfv || p.mac || "")}</div></td>
+          <td>${m.pending_gifts > 0 ? `<span class="pill amber">${m.pending_gifts} pending</span>` : `<span class="muted">${m.total_gifts} total</span>`}</td>
+          <td>${m.save_count > 0 ? `<span class="pill green">${m.save_count}</span>` : '<span class="muted">0</span>'}</td>
+          <td class="muted">${fmtTs(m.last_seen)}</td>
+          <td>
+            <div class="btn-row">
+              <button class="sm success" onclick="openGiftModal(${m.member_id})">Give Gift</button>
+              <button class="sm" onclick="openEditUserModal(${m.member_id})">Edit</button>
+              <button class="sm primary" onclick="openMsgModal(${m.member_id})">Popup</button>
+              <button class="sm danger" onclick="deleteUser(${m.member_id})">Del</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  const stb = document.getElementById("synergy-tbody");
+  if (!state.synergy.length) {
+    stb.innerHTML = '<tr><td colspan="6" class="empty">No Synergy devices recorded.</td></tr>';
+  } else {
+    stb.innerHTML = state.synergy.map(d => `
+      <tr>
+        <td class="mono">${esc(d.device_key)}</td>
+        <td class="mono">${esc(d.ea_hardware_id)}</td>
+        <td class="mono">${esc(d.ea_device_id)}</td>
+        <td class="mono">${esc(d.anon_uid)}</td>
+        <td class="muted">${fmtTs(d.last_seen)}</td>
+        <td><button class="sm danger" onclick="deleteSynergy(${JSON.stringify(d.device_key)})">Del</button></td>
+      </tr>
+    `).join("");
+  }
+}
+
+async function loadGiftsAndMessages() {
+  const [gData, mData] = await Promise.all([api("/admin/gifts?limit=100"), api("/admin/messages?limit=50")]);
+  state.gifts = gData.gifts || [];
+  state.messages = mData.messages || [];
+
+  const gtb = document.getElementById("gifts-tbody");
+  if (!state.gifts.length) {
+    gtb.innerHTML = '<tr><td colspan="7" class="empty">No gifts queued yet. Click "Give Gift" on any player!</td></tr>';
+  } else {
+    const memberMap = Object.fromEntries((state.members || []).map(m => [m.member_id, m]));
+    gtb.innerHTML = state.gifts.map(g => {
+      const badge =
+        g.status === "claimed" ? '<span class="pill green">CLAIMED</span>' :
+        g.status === "delivered" ? '<span class="pill purple">DELIVERED</span>' :
+        '<span class="pill amber">PENDING</span>';
+      const mem = memberMap[g.member_id];
+      const memSub = mem ? (mem.display_name || (mem.parsed && mem.parsed.model) || "") : "";
+      return `
+        <tr>
+          <td class="mono">#${g.id}</td>
+          <td class="mono">#${g.member_id}${memSub ? `<div class="muted" style="font-size:0.75rem">${esc(memSub)}</div>` : ""}</td>
+          <td class="mono">${esc(g.reward_spec)}</td>
+          <td><strong>${esc(g.title)}</strong><div class="muted" style="font-size:0.78rem">${esc(g.message)}</div></td>
+          <td>${badge}</td>
+          <td class="muted">${fmtTs(g.created_at)}</td>
+          <td>
+            <div class="btn-row">
+              <button class="sm" onclick="requeueGift(${g.id})">Resend</button>
+              <button class="sm danger" onclick="deleteGift(${g.id})">Del</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  const mtb = document.getElementById("messages-tbody");
+  if (!state.messages.length) {
+    mtb.innerHTML = '<tr><td colspan="6" class="empty">No in-game HTML popups queued.</td></tr>';
+  } else {
+    mtb.innerHTML = state.messages.map(m => `
+      <tr>
+        <td class="mono">#${m.id}</td>
+        <td class="mono">${m.member_id ? "#" + m.member_id : "ANY"}</td>
+        <td>${esc(m.title)}</td>
+        <td class="mono muted">${esc((m.html_body || "").slice(0, 70))}</td>
+        <td>${m.status === "delivered" ? '<span class="pill green">DELIVERED</span>' : '<span class="pill amber">PENDING</span>'}</td>
+        <td><button class="sm danger" onclick="deleteMsg(${m.id})">Del</button></td>
+      </tr>
+    `).join("");
+  }
+}
+
+async function loadSaves() {
+  const data = await api("/admin/saves");
+  state.saves = data.saves || [];
+  const tb = document.getElementById("saves-tbody");
+  if (!state.saves.length) {
+    tb.innerHTML = '<tr><td colspan="7" class="empty">No cloud saves uploaded yet. Use the Cloud Save menu in-game to upload.</td></tr>';
+    return;
+  }
+  tb.innerHTML = state.saves.map(s => `
+    <tr>
+      <td class="mono">#${s.id}</td>
+      <td class="mono">#${s.member_id}</td>
+      <td class="mono">${esc(s.slot_key)}</td>
+      <td>${esc(s.device_name || "-")} <span class="muted">v${esc(s.savegame_version || "?")}</span></td>
+      <td>${fmtBytes(s.size_bytes)} <div class="mono muted" style="font-size:0.75rem">${esc((s.md5_hex || "").slice(0, 12))}</div></td>
+      <td class="muted">${fmtTs(s.updated_at)}</td>
+      <td>
+        <div class="btn-row">
+          <a class="btn sm" href="/admin/saves/${s.id}/download">Download</a>
+          <button class="sm primary" onclick="openCloneModal(${s.id})">Clone</button>
+          <button class="sm danger" onclick="deleteSave(${s.id})">Del</button>
+        </div>
+      </td>
+    </tr>
+  `).join("");
+}
+
+async function loadTraffic() {
+  const data = await api("/admin/requests?limit=80");
+  const tb = document.getElementById("traffic-tbody");
+  const reqs = data.requests || [];
+  if (!reqs.length) {
+    tb.innerHTML = '<tr><td colspan="6" class="empty">No requests logged yet.</td></tr>';
+    return;
+  }
+  tb.innerHTML = reqs.map(r => {
+    const cls = r.status_code >= 500 ? "red" : r.status_code >= 400 ? "amber" : "green";
+    return `
+      <tr>
+        <td class="mono muted">${r.id}</td>
+        <td class="muted">${new Date(r.ts * 1000).toLocaleTimeString()}</td>
+        <td><span class="pill ${cls}">${r.status_code}</span></td>
+        <td class="mono"><strong>${esc(r.method)}</strong> ${esc(r.host)}${esc(r.path)}</td>
+        <td class="mono muted">${r.req_size}/${r.resp_size}</td>
+        <td class="muted">${esc(r.note || "")}</td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function loadAccountsAndStore() {
+  const [aData, pData, lbData] = await Promise.all([
+    api("/admin/accounts"),
+    api("/admin/store/purchases?limit=100"),
+    api("/admin/leaderboard?limit=100"),
+  ]);
+  const accts = aData.accounts || [];
+  const atb = document.getElementById("accounts-tbody");
+  if (!accts.length) {
+    atb.innerHTML = '<tr><td colspan="6" class="empty">No private accounts registered yet. Install sfp-private.deb and sign up in-game!</td></tr>';
+  } else {
+    atb.innerHTML = accts.map(a => {
+      const mins = Math.floor((a.playtime_seconds || 0) / 60);
+      const hrs = Math.floor(mins / 60);
+      const rem = mins % 60;
+      const ptFmt = hrs > 0 ? `${hrs}h ${rem}m` : `${mins}m`;
+      return `
+        <tr>
+          <td class="mono"><strong>#${a.account_id}</strong><div class="muted" style="font-size:0.75rem">${esc(a.gc_player_id)}</div></td>
+          <td><strong>${esc(a.display_name || a.username)}</strong><div class="muted" style="font-size:0.78rem">@${esc(a.username)}</div></td>
+          <td class="mono">${a.member_id ? "#" + a.member_id : "-"}</td>
+          <td>${ptFmt} <span class="muted">(${a.playtime_seconds || 0}s)</span></td>
+          <td><span class="pill green">${a.playtime_points} PT</span></td>
+          <td>
+            <div class="btn-row">
+              <button class="sm success" onclick="adjustAccountPts(${a.account_id}, 500)">+500 PT</button>
+              <button class="sm primary" onclick="adjustAccountPts(${a.account_id}, 5000)">+5000 PT</button>
+              <button class="sm" onclick="setAccountPts(${a.account_id}, ${a.playtime_points})">Set PT</button>
+              <button class="sm danger" onclick="deleteAccount(${a.account_id})">Del</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+  }
+
+  const purchases = pData.purchases || [];
+  const ptb = document.getElementById("purchases-tbody");
+  if (!purchases.length) {
+    ptb.innerHTML = '<tr><td colspan="6" class="empty">No Playtime Store purchases yet.</td></tr>';
+  } else {
+    ptb.innerHTML = purchases.map(p => `
+      <tr>
+        <td class="mono">#${p.id}</td>
+        <td>${esc(p.display_name || p.username || ("Acct #" + p.account_id))}</td>
+        <td><strong>${esc(p.item_title)}</strong><div class="mono muted" style="font-size:0.75rem">${esc(p.product_id)}</div></td>
+        <td><span class="pill purple">${p.points_cost} PT</span></td>
+        <td>${p.status === "verified" ? '<span class="pill green">VERIFIED</span>' : '<span class="pill amber">PURCHASED</span>'}</td>
+        <td class="muted">${fmtTs(p.created_at)}</td>
+      </tr>
+    `).join("");
+  }
+
+  const ovs = pData.overrides || [];
+  const ovEl = document.getElementById("overrides-list");
+  ovEl.innerHTML = ovs.length ? ovs.map(o => `
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-bottom:1px solid var(--border)">
+      <span class="mono">${esc(o.product_id)} → <b>${o.points_cost} PT</b> ${o.title ? "(" + esc(o.title) + ")" : ""}</span>
+      <button class="sm danger" onclick="deleteStoreOverride(${JSON.stringify(o.product_id)})">Del</button>
+    </div>
+  `).join("") : '<span class="muted">No custom SKU overrides (all 423 SKUs use automatic tier pricing).</span>';
+
+  const lbRows = (lbData && lbData.entries) || [];
+  const lbtb = document.getElementById("leaderboard-tbody");
+  if (lbtb) {
+    if (!lbRows.length) {
+      lbtb.innerHTML = '<tr><td colspan="6" class="empty">No Party Boat leaderboard entries yet.</td></tr>';
+    } else {
+      lbtb.innerHTML = lbRows.map((r, i) => `
+        <tr>
+          <td class="mono"><strong>#${i + 1}</strong></td>
+          <td><strong>${esc(r.display_name)}</strong>${r.username ? `<div class="muted" style="font-size:0.78rem">@${esc(r.username)}</div>` : ""}</td>
+          <td class="mono">#${r.member_id}</td>
+          <td><span class="pill green">${Number(r.town_value || 0).toLocaleString()} §</span></td>
+          <td class="mono muted">${r.stat2} / ${r.stat3}</td>
+          <td class="muted">${fmtTs(r.updated_at)}</td>
+        </tr>
+      `).join("");
+    }
+  }
+}
+
+async function adjustAccountPts(accountId, delta) {
+  try {
+    await api(`/admin/accounts/${accountId}`, { method: "PATCH", body: JSON.stringify({ delta_points: delta }) });
+    toast(`Added +${delta} PT to Account #${accountId}`);
+    await loadAccountsAndStore();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function setAccountPts(accountId, curPts) {
+  const raw = prompt(`Set exact Playtime Points (PT) for Account #${accountId}:`, String(curPts));
+  if (raw === null) return;
+  const val = parseInt(raw, 10);
+  if (isNaN(val) || val < 0) return toast("Enter a valid non-negative number", true);
+  try {
+    await api(`/admin/accounts/${accountId}`, { method: "PATCH", body: JSON.stringify({ playtime_points: val }) });
+    toast(`Set Account #${accountId} to ${val} PT`);
+    await loadAccountsAndStore();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteAccount(accountId) {
+  if (!confirm(`Delete Private Account #${accountId}?`)) return;
+  try {
+    await api(`/admin/accounts/${accountId}`, { method: "DELETE" });
+    toast(`Deleted Account #${accountId}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function savePlaytimeConfig() {
+  try {
+    await api("/admin/playtime-config", {
+      method: "POST",
+      body: JSON.stringify({
+        playtime_points_per_minute: parseInt(document.getElementById("pt-per-min").value || "10", 10),
+        playtime_points_per_usd: parseInt(document.getElementById("pt-per-usd").value || "50", 10),
+        playtime_starter_points: parseInt(document.getElementById("pt-starter").value || "250", 10),
+      }),
+    });
+    toast("Saved Playtime Economy rates!");
+    await loadStatus();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function saveStoreOverride() {
+  const sku = document.getElementById("ov-sku").value.trim();
+  const pts = parseInt(document.getElementById("ov-pts").value || "0", 10);
+  const title = document.getElementById("ov-title").value.trim();
+  if (!sku) return toast("Enter a SKU (e.g. com.ea.mtx.844998)", true);
+  try {
+    await api("/admin/store/overrides", { method: "POST", body: JSON.stringify({ product_id: sku, points_cost: pts, title }) });
+    toast(`Set ${sku} = ${pts} PT`);
+    await loadAccountsAndStore();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteStoreOverride(sku) {
+  try {
+    await api(`/admin/store/overrides/${encodeURIComponent(sku)}`, { method: "DELETE" });
+    toast(`Removed override for ${sku}`);
+    await loadAccountsAndStore();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function refreshAll() {
+  try {
+    await Promise.all([loadStatus(), loadUsers(), loadAccountsAndStore(), loadGiftsAndMessages(), loadSaves(), loadTraffic()]);
+  } catch (e) {
+    toast("Refresh error: " + e.message, true);
+  }
+}
+
+// Edit User
+function openEditUserModal(memberId) {
+  const m = state.members.find(x => x.member_id === memberId);
+  if (!m) return;
+  state.editMemberId = memberId;
+  document.getElementById("eu-id").textContent = memberId;
+  document.getElementById("eu-name").value = m.display_name || "";
+  document.getElementById("eu-notes").value = m.notes || "";
+  openModal("edit-user-modal");
+}
+
+async function submitEditUser() {
+  try {
+    await api(`/admin/users/${state.editMemberId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        display_name: document.getElementById("eu-name").value,
+        notes: document.getElementById("eu-notes").value,
+      }),
+    });
+    closeModal("edit-user-modal");
+    toast(`Updated Player #${state.editMemberId}`);
+    await loadUsers();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteUser(memberId) {
+  if (!confirm(`Delete Player #${memberId} and their gift history?`)) return;
+  try {
+    await api(`/admin/users/${memberId}`, { method: "DELETE" });
+    toast(`Deleted Player #${memberId}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteSynergy(deviceKey) {
+  try {
+    await api(`/admin/synergy-devices/${encodeURIComponent(deviceKey)}`, { method: "DELETE" });
+    toast("Deleted Synergy device row");
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Send Gift
+function openGiftModal(memberId) {
+  state.giftMemberId = memberId;
+  document.getElementById("gm-heading").textContent =
+    memberId ? `Send Gift / Currency to Player #${memberId}` : "Broadcast Gift to ALL Players";
+  openModal("gift-modal");
+}
+
+function applyGiftPreset(sim, lp, sp, vip, cakes) {
+  document.getElementById("gm-simoleons").value = sim;
+  document.getElementById("gm-lp").value = lp;
+  document.getElementById("gm-sp").value = sp;
+  document.getElementById("gm-vip").value = vip;
+  document.getElementById("gm-cakes").value = cakes;
+  document.getElementById("gm-tv").value = 0;
+}
+
+async function submitGift() {
+  const payload = {
+    simoleons: parseInt(document.getElementById("gm-simoleons").value || "0", 10) || 0,
+    lifepoints: parseInt(document.getElementById("gm-lp").value || "0", 10) || 0,
+    socialpoints: parseInt(document.getElementById("gm-sp").value || "0", 10) || 0,
+    vippoints: parseInt(document.getElementById("gm-vip").value || "0", 10) || 0,
+    rainbowcakes: parseInt(document.getElementById("gm-cakes").value || "0", 10) || 0,
+    town_value: parseInt(document.getElementById("gm-tv").value || "0", 10) || 0,
+    custom_spec: document.getElementById("gm-custom").value || "",
+    title: document.getElementById("gm-title").value || "Private Server Gift",
+    message: document.getElementById("gm-message").value || "Enjoy your rewards!",
+  };
+  try {
+    const url = state.giftMemberId ? `/admin/users/${state.giftMemberId}/gifts` : "/admin/gifts/broadcast";
+    await api(url, { method: "POST", body: JSON.stringify(payload) });
+    closeModal("gift-modal");
+    toast(state.giftMemberId ? `Queued gift for Player #${state.giftMemberId}` : "Broadcast gift queued for all players!");
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function requeueGift(id) {
+  try {
+    await api(`/admin/gifts/${id}/requeue`, { method: "POST" });
+    toast(`Gift #${id} re-queued as pending`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteGift(id) {
+  try {
+    await api(`/admin/gifts/${id}`, { method: "DELETE" });
+    toast(`Deleted gift #${id}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Messages
+function openMsgModal(memberId) {
+  document.getElementById("mm-member").value = memberId || "";
+  openModal("msg-modal");
+}
+
+async function submitMsg() {
+  const rawMid = document.getElementById("mm-member").value.trim();
+  const payload = {
+    member_id: rawMid ? parseInt(rawMid, 10) : null,
+    title: document.getElementById("mm-title").value || "Server Notice",
+    html_body: document.getElementById("mm-html").value || "",
+  };
+  try {
+    await api("/admin/messages", { method: "POST", body: JSON.stringify(payload) });
+    closeModal("msg-modal");
+    toast("In-game HTML popup queued!");
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteMsg(id) {
+  try {
+    await api(`/admin/messages/${id}`, { method: "DELETE" });
+    toast(`Deleted popup #${id}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Saves
+function openCloneModal(saveId) {
+  state.cloneSaveId = saveId;
+  document.getElementById("cm-save-id").textContent = saveId;
+  const sel = document.getElementById("cm-target");
+  sel.innerHTML = state.members.map(m =>
+    `<option value="${m.member_id}">#${m.member_id} — ${esc(m.display_name || m.parsed?.model || "Device")}</option>`
+  ).join("");
+  openModal("clone-modal");
+}
+
+async function submitCloneSave() {
+  const targetId = parseInt(document.getElementById("cm-target").value, 10);
+  if (!targetId) return;
+  try {
+    await api(`/admin/saves/${state.cloneSaveId}/clone`, {
+      method: "POST",
+      body: JSON.stringify({ target_member_id: targetId }),
+    });
+    closeModal("clone-modal");
+    toast(`Cloned Save #${state.cloneSaveId} to Player #${targetId}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function deleteSave(id) {
+  if (!confirm(`Delete Cloud Save #${id} permanently?`)) return;
+  try {
+    await api(`/admin/saves/${id}`, { method: "DELETE" });
+    toast(`Deleted Save #${id}`);
+    await refreshAll();
+  } catch (e) { toast(e.message, true); }
+}
+
+// Server controls
+async function setClock(body) {
+  try {
+    await api("/admin/time", { method: "POST", body: JSON.stringify(body) });
+    toast("Updated server clock");
+    await loadStatus();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function shiftClock(deltaSec) {
+  const cur = (state.status && state.status.time_offset_seconds) || 0;
+  await setClock({ unfreeze: true, time_offset_seconds: cur + deltaSec });
+}
+
+async function freezeCustomDt() {
+  const val = document.getElementById("custom-dt").value;
+  if (!val) return toast("Pick a date/time first", true);
+  const ts = Math.floor(new Date(val + "Z").getTime() / 1000);
+  await setClock({ frozen_unix_time: ts });
+}
+
+async function saveServerConfig() {
+  try {
+    await api("/admin/config", {
+      method: "POST",
+      body: JSON.stringify({ app_upgrade_mode: parseInt(document.getElementById("cfg-upgrade").value, 10) }),
+    });
+    toast("Saved server config");
+    await loadStatus();
+  } catch (e) { toast(e.message, true); }
+}
+
+setInterval(() => {
+  if (document.getElementById("auto-refresh").checked) {
+    loadTraffic().catch(() => {});
+    loadStatus().catch(() => {});
+  }
+}, 3000);
+
+refreshAll();
+</script>
+</body>
+</html>

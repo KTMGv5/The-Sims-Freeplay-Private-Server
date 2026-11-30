@@ -1,0 +1,321 @@
+"""End-to-end tests for Admin Dashboard, User Editing, Ad-Hoc Gifts (10480/10481),
+In-Game HTML Popups (64), and Cloud Saves (10508/10509 + PUT/GET/Clone)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi.testclient import TestClient
+
+from sfp_server.app import create_app
+from sfp_server.cloudcell.blob import BinaryReader, BinaryWriter, double_box, double_unbox
+from sfp_server.cloudcell.sync import (
+    SUBSYNC_ACK_ADHOC_GIFTS,
+    SUBSYNC_CLOUDCELL_ID,
+    SUBSYNC_FETCH_ADHOC_GIFTS,
+    SUBSYNC_GET_DOWNLOAD_URLS,
+    SUBSYNC_GET_UPLOAD_URL,
+    SUBSYNC_IN_GAME_MESSAGE,
+)
+from sfp_server.config import ServerSettings
+
+
+def _make_settings(tmp_path: Path, **overrides) -> ServerSettings:
+    return ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        **overrides,
+    )
+
+
+def _cc_sync(
+    client: TestClient,
+    *,
+    member_id: int,
+    subsyncs: list[tuple[int, int, int, bytes]],
+    client_strings: list[str],
+) -> tuple[int, list[bytes]]:
+    w = BinaryWriter()
+    w.write_u32(31)
+    w.write_u32(36)
+    w.write_u32(1665)
+    w.write_u32(1)
+    for s in client_strings:
+        w.write_string(s)
+    w.write_u32(0)
+    w.write_u32(0)  # 0 auth records
+    w.write_u32(member_id)
+    for sid, ver, flag, payload in subsyncs:
+        w.write_u32(sid)
+        w.write_u32(ver)
+        w.write_u32(flag)
+        w.write_sub_blob(payload)
+
+    resp = client.post("/CC_Sync.php", content=double_box(w.to_bytes(), xor_seed=0x21))
+    assert resp.status_code == 200
+    r = BinaryReader(double_unbox(resp.content))
+    assert r.read_u32() == 1
+    _cfg_ver = r.read_u32()
+    out_mid = r.read_u32()
+    _b1 = r.read_bool()
+    _b2 = r.read_bool()
+    blobs = [r.read_sub_blob() for _ in subsyncs]
+    assert r.read_u32() == 0
+    assert r.eof()
+    return out_mid, blobs
+
+
+def test_admin_ui_users_gifts_and_messages(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, routing_mode="multi_domain")
+    ipad_strings = [
+        "com.ea.sims3deluxe.ipad.inc",
+        "02:00:00:00:00:01",
+        "IDFV-IPAD-4",
+        "iOS",
+        "iPad3,4",
+        "8.4.1",
+        "",
+    ]
+    iphone_strings = [
+        "com.ea.sims3deluxe.ipad.inc",
+        "02:00:00:00:00:02",
+        "IDFV-IPHONE-3GS",
+        "iOS",
+        "iPhone2,1",
+        "6.1.6",
+        "",
+    ]
+
+    with TestClient(create_app(cfg)) as client:
+        # 1. Admin UI page loads cleanly
+        ui_resp = client.get("/admin")
+        assert ui_resp.status_code == 200
+        assert "Sims FreePlay v5.26.1 Private Server" in ui_resp.text
+
+        # 2. Register two devices via Cloudcell
+        mid1, _ = _cc_sync(
+            client,
+            member_id=0xFFFFFFFF,
+            subsyncs=[(SUBSYNC_FETCH_ADHOC_GIFTS, 5610, 0, b"\x00\x00\x00\x00")],
+            client_strings=ipad_strings,
+        )
+        mid2, _ = _cc_sync(
+            client,
+            member_id=0xFFFFFFFF,
+            subsyncs=[(SUBSYNC_FETCH_ADHOC_GIFTS, 5610, 0, b"\x00\x00\x00\x00")],
+            client_strings=iphone_strings,
+        )
+        assert mid1 == 100001 and mid2 == 100002
+
+        # 3. Edit Player #100001 nickname & notes via Admin API
+        r_upd = client.patch(
+            f"/admin/users/{mid1}",
+            json={"display_name": "Alice's iPad 4", "notes": "Main town"},
+        )
+        assert r_upd.status_code == 200
+        assert r_upd.json()["member"]["display_name"] == "Alice's iPad 4"
+        assert r_upd.json()["member"]["parsed"]["model"] == "iPad3,4"
+        assert r_upd.json()["member"]["parsed"]["os_version"] == "8.4.1"
+
+        users = client.get("/admin/users").json()["members"]
+        assert len(users) == 2
+
+        # 4. Queue an Ad-Hoc Gift for Player #100001
+        r_gift = client.post(
+            f"/admin/users/{mid1}/gifts",
+            json={
+                "simoleons": 50000,
+                "lifepoints": 100,
+                "socialpoints": 50,
+                "vippoints": 2500,
+                "title": "Welcome Gift",
+                "message": "Enjoy your starter rewards!",
+            },
+        )
+        assert r_gift.status_code == 200
+        gift = r_gift.json()["gift"]
+        gift_id = gift["id"]
+        assert gift["reward_spec"] == "simoleons:50000,lifepoints:100,socialpoints:50,vippoints:2500"
+        assert gift["status"] == "pending"
+
+        # 5. Player #100001 syncs FetchAdHocGifts (10480) -> receives exact binary gift payload
+        _, [blob_10480] = _cc_sync(
+            client,
+            member_id=mid1,
+            subsyncs=[(SUBSYNC_FETCH_ADHOC_GIFTS, 5610, 0, b"\x00\x00\x00\x00")],
+            client_strings=ipad_strings,
+        )
+        gr = BinaryReader(blob_10480)
+        assert gr.read_u32() == 1
+        assert gr.read_u32() == gift_id
+        assert gr.read_u32() == 1
+        assert gr.read_string() == "simoleons:50000,lifepoints:100,socialpoints:50,vippoints:2500"
+        assert gr.read_string() == "Welcome Gift"
+        assert gr.read_string() == "Enjoy your starter rewards!"
+        assert gr.eof()
+
+        # Subsequent 10480 does NOT double-deliver
+        _, [blob_empty] = _cc_sync(
+            client,
+            member_id=mid1,
+            subsyncs=[(SUBSYNC_FETCH_ADHOC_GIFTS, 5610, 0, b"\x00\x00\x00\x00")],
+            client_strings=ipad_strings,
+        )
+        assert BinaryReader(blob_empty).read_u32() == 0
+
+        # 6. Client sends AckAdHocGifts (10481) -> gift transitions delivered -> claimed
+        ack = BinaryWriter()
+        ack.write_u32(1)
+        ack.write_u32(gift_id)
+        ack.write_string("simoleons:50000,lifepoints:100,socialpoints:50,vippoints:2500")
+        ack.write_u32(1)  # accepted = true
+        _cc_sync(
+            client,
+            member_id=mid1,
+            subsyncs=[(SUBSYNC_ACK_ADHOC_GIFTS, 1, 0, ack.to_bytes())],
+            client_strings=ipad_strings,
+        )
+        gifts_after = client.get("/admin/gifts", params={"member_id": mid1}).json()["gifts"]
+        assert gifts_after[0]["status"] == "claimed"
+
+        # 7. Broadcast gift hits both members
+        r_bcast = client.post(
+            "/admin/gifts/broadcast",
+            json={"rainbowcakes": 5, "title": "Party", "message": "Free cakes!"},
+        )
+        assert r_bcast.status_code == 200
+        assert r_bcast.json()["count"] == 2
+
+        # 8. In-Game HTML Message (64) delivers once then resets to empty;
+        # SubSync 10641 (member token map) does NOT consume HTML messages.
+        r_msg = client.post(
+            "/admin/messages",
+            json={"member_id": mid2, "title": "Hello", "html_body": "<h1>Hi 3GS!</h1>"},
+        )
+        assert r_msg.status_code == 200
+
+        _, [token_blob] = _cc_sync(
+            client,
+            member_id=mid2,
+            subsyncs=[(SUBSYNC_CLOUDCELL_ID, 5557, 0, b"")],
+            client_strings=iphone_strings,
+        )
+        assert token_blob == b""
+
+        _, [msg_blob] = _cc_sync(
+            client,
+            member_id=mid2,
+            subsyncs=[(SUBSYNC_IN_GAME_MESSAGE, 969, 0, b"")],
+            client_strings=iphone_strings,
+        )
+        mr = BinaryReader(msg_blob)
+        assert mr.read_string() == "Hello"
+        assert mr.read_string().startswith("msg-")
+        assert mr.read_string() == "<h1>Hi 3GS!</h1>"
+        assert mr.eof()
+
+        _, [msg_blob_2] = _cc_sync(
+            client,
+            member_id=mid2,
+            subsyncs=[(SUBSYNC_IN_GAME_MESSAGE, 969, 0, b"")],
+            client_strings=iphone_strings,
+        )
+        assert msg_blob_2 == b""
+
+
+def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, routing_mode="multi_domain")
+    dev1 = ["com.ea.sims3deluxe.ipad.inc", "AA", "ID1", "iOS", "iPad3,4", "8.4.1", ""]
+    dev2 = ["com.ea.sims3deluxe.ipad.inc", "BB", "ID2", "iOS", "iPhone2,1", "6.1.6", ""]
+
+    with TestClient(create_app(cfg)) as client:
+        mid1, _ = _cc_sync(client, member_id=0xFFFFFFFF, subsyncs=[], client_strings=dev1)
+        mid2, _ = _cc_sync(client, member_id=0xFFFFFFFF, subsyncs=[], client_strings=dev2)
+
+        # 1. Request upload URL via SubSync 10509
+        req_up = BinaryWriter()
+        req_up.write_string("ios")
+        req_up.write_string("savegame.sav")
+        _, [up_blob] = _cc_sync(
+            client,
+            member_id=mid1,
+            subsyncs=[(SUBSYNC_GET_UPLOAD_URL, 1, 0, req_up.to_bytes())],
+            client_strings=dev1,
+        )
+        upload_url = BinaryReader(up_blob).read_string()
+        assert upload_url == f"http://cdn.skum.eamobile.com/cloudsave/upload/{mid1}/ios"
+
+        # 2. Client PUTs save payload with S3 metadata headers
+        save_payload = b"SIMS-FREEPLAY-SAVE-PAYLOAD-TEST-DATA" * 64
+        expected_md5 = hashlib.md5(save_payload).hexdigest()
+        up_path = urlparse(upload_url).path
+        r_put = client.put(
+            up_path,
+            content=save_payload,
+            headers={
+                "x-amz-meta-device-name": "Alice iPad 4",
+                "x-amz-meta-savegame-version-number": "5261",
+                "x-amz-meta-uploaded": "1482000000",
+            },
+        )
+        assert r_put.status_code == 200
+        assert r_put.headers["etag"] == f'"{expected_md5}"'
+
+        # 3. Request download URLs via SubSync 10508
+        req_dl = BinaryWriter()
+        req_dl.write_u32(0)  # self
+        _, [dl_blob] = _cc_sync(
+            client,
+            member_id=mid1,
+            subsyncs=[(SUBSYNC_GET_DOWNLOAD_URLS, 1, 0, req_dl.to_bytes())],
+            client_strings=dev1,
+        )
+        dr = BinaryReader(dl_blob)
+        assert dr.read_u32() == 1
+        assert dr.read_string() == "ios"
+        download_url = dr.read_string()
+        assert dr.eof()
+
+        # 4. Client HEAD + GET save payload and metadata headers
+        dl_path = urlparse(download_url).path
+        r_head = client.head(dl_path)
+        assert r_head.status_code == 200
+        assert r_head.headers["x-amz-meta-device-name"] == "Alice iPad 4"
+        assert r_head.headers["x-amz-meta-savegame-version-number"] == "5261"
+        assert r_head.headers["x-amz-meta-content-md5"] == expected_md5
+
+        r_get = client.get(dl_path)
+        assert r_get.status_code == 200
+        assert r_get.content == save_payload
+
+        # 5. Admin clones save from Device 1 (#100001) to Device 2 (#100002)
+        saves = client.get("/admin/saves").json()["saves"]
+        assert len(saves) == 1
+        save_id = saves[0]["id"]
+
+        r_clone = client.post(
+            f"/admin/saves/{save_id}/clone",
+            json={"target_member_id": mid2},
+        )
+        assert r_clone.status_code == 200
+
+        # Device 2 now gets its own download URL via SubSync 10508
+        _, [dl_blob_2] = _cc_sync(
+            client,
+            member_id=mid2,
+            subsyncs=[(SUBSYNC_GET_DOWNLOAD_URLS, 1, 0, req_dl.to_bytes())],
+            client_strings=dev2,
+        )
+        dr2 = BinaryReader(dl_blob_2)
+        assert dr2.read_u32() == 1
+        assert dr2.read_string() == "ios"
+        dl_url_2 = dr2.read_string()
+        assert client.get(urlparse(dl_url_2).path).content == save_payload
+
+        # Admin backup download works too
+        r_bak = client.get(f"/admin/saves/{save_id}/download")
+        assert r_bak.status_code == 200
+        assert r_bak.content == save_payload

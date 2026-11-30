@@ -1,0 +1,1891 @@
+/*
+ * SFPPrivate.m — Clean-room iOS 6.0+ / armv7 tweak for The Sims FreePlay v5.26.1 Private Server.
+ *
+ * Features:
+ *   1. Private Server Login (swizzles GKLocalPlayer & GKPlayer):
+ *      - Native username/password login & registration against /private/login & /private/register
+ *      - Unlocks Cloud Saves (10508/10509), Ad-Hoc Gifts (10480), and Party Boat neighbors (/private/friends)
+ *   2. Native Playtime Store (swizzles SKProductsRequest, SKPayment, SKPaymentQueue, NSNumberFormatter):
+ *      - Zero real money, zero Apple StoreKit requests
+ *      - Displays every in-game Store bundle priced in Playtime Points ("250 PT", "FREE")
+ *      - Earns Playtime Points automatically via /private/heartbeat while playing in foreground
+ *      - Purchases deduct PT on server and verify via Cloudcell SubSync 89 (STORE_RECEIPT)
+ *   3. Draggable In-Game "SFP" HUD Pill & Account/Playtime Control Panel
+ *
+ * Build: MRC (-fno-objc-arc) for universal iOS 6.1.6 + iOS 8.4.1 armv7 compatibility,
+ *        pure <objc/runtime.h> swizzling (works via Cydia Substrate .deb OR LC_LOAD_DYLIB IPA injection).
+ */
+
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <StoreKit/StoreKit.h>
+#import <GameKit/GameKit.h>
+#import <objc/runtime.h>
+#import <math.h>
+
+static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
+static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
+static NSString *const kSFPPrefAuthToken    = @"sfp_priv_auth_token";
+static NSString *const kSFPPrefAccountID    = @"sfp_priv_account_id";
+static NSString *const kSFPPrefGCPlayerID   = @"sfp_priv_gc_player_id";
+static NSString *const kSFPPrefUsername     = @"sfp_priv_username";
+static NSString *const kSFPPrefDisplayName  = @"sfp_priv_display_name";
+static NSString *const kSFPPrefPoints       = @"sfp_priv_playtime_points";
+static NSString *const kSFPPrefPlaySeconds  = @"sfp_priv_playtime_seconds";
+static NSString *const kSFPPrefPtsPerMin    = @"sfp_priv_pts_per_min";
+
+static char kSFPRequestedProductIDsKey;
+static NSBundle *sSFPMainBundle = nil;
+
+static void SFPSwizzleInstance(Class cls, SEL origSel, SEL swizSel) {
+    if (!cls) return;
+    Method orig = class_getInstanceMethod(cls, origSel);
+    Method swiz = class_getInstanceMethod(cls, swizSel);
+    if (!swiz) return;
+    if (orig) {
+        if (class_addMethod(cls, origSel, method_getImplementation(swiz), method_getTypeEncoding(swiz))) {
+            class_replaceMethod(cls, swizSel, method_getImplementation(orig), method_getTypeEncoding(orig));
+        } else {
+            method_exchangeImplementations(orig, swiz);
+        }
+    } else {
+        class_addMethod(cls, origSel, method_getImplementation(swiz), method_getTypeEncoding(swiz));
+    }
+}
+
+static void SFPSwizzleClass(Class cls, SEL origSel, SEL swizSel) {
+    if (!cls) return;
+    Class meta = object_getClass((id)cls);
+    SFPSwizzleInstance(meta, origSel, swizSel);
+}
+
+static UIViewController *SFPTopViewController(void) {
+    UIApplication *app = [UIApplication sharedApplication];
+    UIWindow *win = [app keyWindow];
+    if (!win && [[app windows] count] > 0) {
+        win = [[app windows] objectAtIndex:0];
+    }
+    UIViewController *vc = [win rootViewController];
+    while (vc && [vc presentedViewController]) {
+        vc = [vc presentedViewController];
+    }
+    return vc;
+}
+
+static void SFPShowAlert(NSString *title, NSString *message) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertView *av = [[UIAlertView alloc] initWithTitle:title
+                                                     message:message
+                                                    delegate:nil
+                                           cancelButtonTitle:@"OK"
+                                           otherButtonTitles:nil];
+        [av show];
+        [av release];
+    });
+}
+
+// ============================================================================
+// Forward declarations
+// ============================================================================
+@class SFPPrivateManager;
+@class SFPLoginViewController;
+@class SFPControlPanelViewController;
+
+// ============================================================================
+// Synthetic StoreKit & GameKit Objects (zero private _internal dereferences)
+// ============================================================================
+static NSLocale *SFPPlaytimePriceLocale(void) {
+    static NSLocale *loc = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // Genuine Apple NSCFLocale tagged with ISO-4217 test currency XTS (100% toll-free safe on iOS 6 & 8)
+        loc = [[NSLocale localeWithLocaleIdentifier:@"en_US@currency=XTS"] retain];
+    });
+    return loc;
+}
+
+static BOOL SFPIsPlaytimeLocale(NSLocale *loc) {
+    if (!loc) return NO;
+    NSString *code = [loc objectForKey:NSLocaleCurrencyCode];
+    if ([code isEqualToString:@"XTS"]) return YES;
+    NSString *ident = [loc localeIdentifier];
+    return (ident && [ident rangeOfString:@"XTS"].location != NSNotFound);
+}
+
+@interface SFPPlaytimeProduct : SKProduct {
+    NSString *_sfpProductId;
+    NSString *_sfpTitle;
+    NSString *_sfpDescription;
+    NSDecimalNumber *_sfpPrice;
+    NSLocale *_sfpLocale;
+}
+- (id)initWithProductId:(NSString *)pid title:(NSString *)title desc:(NSString *)desc points:(NSInteger)pts;
+@end
+
+@implementation SFPPlaytimeProduct
+- (id)initWithProductId:(NSString *)pid title:(NSString *)title desc:(NSString *)desc points:(NSInteger)pts {
+    self = [super init];
+    if (self) {
+        _sfpProductId = [pid copy];
+        _sfpTitle = [title copy];
+        _sfpDescription = [desc copy];
+        _sfpPrice = [[NSDecimalNumber decimalNumberWithString:[NSString stringWithFormat:@"%ld", (long)pts]] retain];
+        _sfpLocale = [SFPPlaytimePriceLocale() retain];
+    }
+    return self;
+}
+- (void)dealloc {
+    [_sfpProductId release];
+    [_sfpTitle release];
+    [_sfpDescription release];
+    [_sfpPrice release];
+    [_sfpLocale release];
+    [super dealloc];
+}
+- (NSString *)productIdentifier { return _sfpProductId; }
+- (NSString *)localizedTitle { return _sfpTitle; }
+- (NSString *)localizedDescription { return _sfpDescription; }
+- (NSDecimalNumber *)price { return _sfpPrice; }
+- (NSLocale *)priceLocale { return _sfpLocale; }
+- (BOOL)isDownloadable { return NO; }
+- (BOOL)downloadable { return NO; }
+@end
+
+@interface SFPPlaytimeProductsResponse : SKProductsResponse {
+    NSArray *_sfpProducts;
+    NSArray *_sfpInvalid;
+}
+- (id)initWithProducts:(NSArray *)products invalid:(NSArray *)invalid;
+@end
+
+@implementation SFPPlaytimeProductsResponse
+- (id)initWithProducts:(NSArray *)products invalid:(NSArray *)invalid {
+    self = [super init];
+    if (self) {
+        _sfpProducts = [products copy];
+        _sfpInvalid = [invalid copy];
+    }
+    return self;
+}
+- (void)dealloc {
+    [_sfpProducts release];
+    [_sfpInvalid release];
+    [super dealloc];
+}
+- (NSArray *)products { return _sfpProducts; }
+- (NSArray *)invalidProductIdentifiers { return _sfpInvalid; }
+@end
+
+@interface SFPPlaytimePayment : SKMutablePayment {
+    NSString *_sfpProductId;
+    NSInteger _sfpQuantity;
+    NSData *_sfpRequestData;
+    NSString *_sfpAppUser;
+}
+- (id)initWithProductId:(NSString *)pid;
+@end
+
+@implementation SFPPlaytimePayment
+- (id)initWithProductId:(NSString *)pid {
+    self = [super init];
+    if (self) {
+        _sfpProductId = [pid copy];
+        _sfpQuantity = 1;
+    }
+    return self;
+}
+- (void)dealloc {
+    [_sfpProductId release];
+    [_sfpRequestData release];
+    [_sfpAppUser release];
+    [super dealloc];
+}
+- (NSString *)productIdentifier { return _sfpProductId; }
+- (void)setProductIdentifier:(NSString *)pid {
+    if (_sfpProductId != pid) {
+        [_sfpProductId release];
+        _sfpProductId = [pid copy];
+    }
+}
+- (NSInteger)quantity { return _sfpQuantity > 0 ? _sfpQuantity : 1; }
+- (void)setQuantity:(NSInteger)q { _sfpQuantity = q > 0 ? q : 1; }
+- (NSData *)requestData { return _sfpRequestData; }
+- (void)setRequestData:(NSData *)d {
+    if (_sfpRequestData != d) {
+        [_sfpRequestData release];
+        _sfpRequestData = [d copy];
+    }
+}
+- (NSString *)applicationUsername { return _sfpAppUser; }
+- (void)setApplicationUsername:(NSString *)u {
+    if (_sfpAppUser != u) {
+        [_sfpAppUser release];
+        _sfpAppUser = [u copy];
+    }
+}
+- (id)copyWithZone:(NSZone *)zone {
+    SFPPlaytimePayment *cp = [[SFPPlaytimePayment allocWithZone:zone] initWithProductId:_sfpProductId];
+    [cp setQuantity:_sfpQuantity];
+    [cp setRequestData:_sfpRequestData];
+    [cp setApplicationUsername:_sfpAppUser];
+    return cp;
+}
+@end
+
+@interface SFPPlaytimeTransaction : SKPaymentTransaction {
+    SKPayment *_sfpPayment;
+    SKPaymentTransactionState _sfpState;
+    NSString *_sfpTxId;
+    NSDate *_sfpDate;
+    NSData *_sfpReceipt;
+    NSError *_sfpError;
+}
+- (id)initWithPayment:(SKPayment *)payment
+                state:(SKPaymentTransactionState)state
+                 txId:(NSString *)txId
+              receipt:(NSData *)receipt
+                error:(NSError *)error;
+- (void)updateState:(SKPaymentTransactionState)state
+               txId:(NSString *)txId
+            receipt:(NSData *)receipt
+              error:(NSError *)error;
+@end
+
+@implementation SFPPlaytimeTransaction
+- (id)initWithPayment:(SKPayment *)payment
+                state:(SKPaymentTransactionState)state
+                 txId:(NSString *)txId
+              receipt:(NSData *)receipt
+                error:(NSError *)error {
+    self = [super init];
+    if (self) {
+        _sfpPayment = [payment retain];
+        _sfpState = state;
+        _sfpTxId = [txId copy];
+        _sfpDate = [[NSDate date] retain];
+        _sfpReceipt = [receipt copy];
+        _sfpError = [error retain];
+    }
+    return self;
+}
+- (void)updateState:(SKPaymentTransactionState)state
+               txId:(NSString *)txId
+            receipt:(NSData *)receipt
+              error:(NSError *)error {
+    _sfpState = state;
+    if (_sfpTxId != txId) {
+        [_sfpTxId release];
+        _sfpTxId = [txId copy];
+    }
+    if (_sfpReceipt != receipt) {
+        [_sfpReceipt release];
+        _sfpReceipt = [receipt copy];
+    }
+    if (_sfpError != error) {
+        [_sfpError release];
+        _sfpError = [error retain];
+    }
+    [_sfpDate release];
+    _sfpDate = [[NSDate date] retain];
+}
+- (void)dealloc {
+    [_sfpPayment release];
+    [_sfpTxId release];
+    [_sfpDate release];
+    [_sfpReceipt release];
+    [_sfpError release];
+    [super dealloc];
+}
+- (SKPayment *)payment { return _sfpPayment; }
+- (SKPaymentTransactionState)transactionState { return _sfpState; }
+- (NSString *)transactionIdentifier { return _sfpTxId; }
+- (NSDate *)transactionDate { return _sfpDate; }
+- (NSData *)transactionReceipt { return _sfpReceipt; }
+- (NSError *)error { return _sfpError; }
+- (SKPaymentTransaction *)originalTransaction { return nil; }
+- (NSArray *)downloads { return [NSArray array]; }
+@end
+
+@interface SFPPrivatePlayer : GKPlayer {
+    NSString *_sfpPlayerId;
+    NSString *_sfpAlias;
+    NSString *_sfpDisplayName;
+}
+- (id)initWithPlayerId:(NSString *)pid alias:(NSString *)alias displayName:(NSString *)disp;
+@end
+
+@implementation SFPPrivatePlayer
+- (id)initWithPlayerId:(NSString *)pid alias:(NSString *)alias displayName:(NSString *)disp {
+    self = [super init];
+    if (self) {
+        _sfpPlayerId = [pid copy];
+        _sfpAlias = [alias copy];
+        _sfpDisplayName = [(disp.length ? disp : alias) copy];
+    }
+    return self;
+}
+- (void)dealloc {
+    [_sfpPlayerId release];
+    [_sfpAlias release];
+    [_sfpDisplayName release];
+    [super dealloc];
+}
+- (NSString *)playerID { return _sfpPlayerId; }
+- (NSString *)alias { return _sfpAlias; }
+- (NSString *)displayName { return _sfpDisplayName; }
+- (BOOL)isFriend { return YES; }
+@end
+
+// ============================================================================
+// Central Private Server Session, Playtime Heartbeat, Store & HUD Manager
+// ============================================================================
+typedef void (^SFPJSONCallback)(NSDictionary *json, NSError *error);
+typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
+
+@interface SFPPrivateManager : NSObject {
+    NSString *_serverURL;
+    NSString *_authToken;
+    NSInteger _accountID;
+    NSString *_gcPlayerID;
+    NSString *_username;
+    NSString *_displayName;
+    NSInteger _playtimePoints;
+    NSInteger _playtimeSeconds;
+    NSInteger _pointsPerMinute;
+
+    NSMutableArray *_storeObservers;
+    NSMutableArray *_activeTransactions;
+    NSMutableDictionary *_friendsById; // gc_player_id -> NSDictionary
+    NSOperationQueue *_netQueue;
+    NSTimer *_heartbeatTimer;
+    NSURL *_lastReceiptFileURL;
+
+    UIButton *_hudPill;
+    BOOL _pillHidden;
+    BOOL _panelVisible;
+    void (^_storedGCAuthHandler)(UIViewController *, NSError *);
+}
++ (instancetype)shared;
+
+- (NSString *)serverURL;
+- (void)setServerURL:(NSString *)url;
+- (BOOL)isLoggedIn;
+- (NSString *)authToken;
+- (NSInteger)accountID;
+- (NSString *)gcPlayerID;
+- (NSString *)username;
+- (NSString *)displayName;
+- (NSInteger)playtimePoints;
+- (NSInteger)playtimeSeconds;
+- (NSInteger)pointsPerMinute;
+- (NSArray *)cachedFriendIDs;
+- (NSArray *)cachedFriendPlayersForIDs:(NSArray *)ids;
+- (NSURL *)lastReceiptFileURL;
+
+- (void)saveAccountDict:(NSDictionary *)acct pointsPerMin:(NSInteger)ppm;
+- (void)logout;
+
+- (void)requestPath:(NSString *)path
+             method:(NSString *)method
+               body:(NSDictionary *)body
+         completion:(SFPJSONCallback)completion;
+
+- (void)refreshProfileWithCompletion:(void (^)(BOOL ok))completion;
+- (void)fetchFriendsWithCompletion:(void (^)(NSArray *friendIDs, NSError *err))completion;
+- (void)sendHeartbeat;
+- (void)redeemRewardKey:(NSString *)key completion:(void (^)(BOOL ok, NSString *msg))completion;
+
+- (void)addStoreObserver:(id<SKPaymentTransactionObserver>)obs;
+- (void)removeStoreObserver:(id<SKPaymentTransactionObserver>)obs;
+- (NSArray *)activeTransactions;
+- (void)finishStoreTransaction:(SKPaymentTransaction *)tx;
+- (void)handleStoreProductsRequest:(SKProductsRequest *)req productIDs:(NSSet *)pids;
+- (void)handleStoreAddPayment:(SKPayment *)payment queue:(SKPaymentQueue *)queue;
+- (void)handleStoreRestoreOnQueue:(SKPaymentQueue *)queue;
+
+- (void (^)(UIViewController *, NSError *))storedGCAuthHandler;
+- (void)setStoredGCAuthHandler:(void (^)(UIViewController *, NSError *))handler;
+- (void)notifyGCAuthStateChanged;
+- (void)presentLoginFrom:(UIViewController *)presenter completion:(SFPLoginDoneBlock)done;
+- (void)presentControlPanel;
+- (void)ensureHUDPill;
+- (void)updateHUDPill;
+- (void)hideHUDPill;
+@end
+
+// ============================================================================
+// Native iOS 6 / iOS 8 Login View Controller
+// ============================================================================
+@interface SFPLoginViewController : UIViewController <UITextFieldDelegate> {
+    UITextField *_serverField;
+    UITextField *_userField;
+    UITextField *_passField;
+    UILabel *_statusLabel;
+    UIButton *_loginBtn;
+    UIButton *_regBtn;
+    SFPLoginDoneBlock _completion;
+    BOOL _notifyGCOnSuccess;
+}
+@property (nonatomic, assign) BOOL notifyGCOnSuccess;
+- (id)initWithCompletion:(SFPLoginDoneBlock)completion;
+@end
+
+@implementation SFPLoginViewController
+@synthesize notifyGCOnSuccess = _notifyGCOnSuccess;
+- (id)initWithCompletion:(SFPLoginDoneBlock)completion {
+    self = [super init];
+    if (self) {
+        _completion = [completion copy];
+        _notifyGCOnSuccess = YES;
+        self.modalPresentationStyle = UIModalPresentationFormSheet;
+    }
+    return self;
+}
+- (void)dealloc {
+    [_serverField release];
+    [_userField release];
+    [_passField release];
+    [_statusLabel release];
+    [_loginBtn release];
+    [_regBtn release];
+    [_completion release];
+    [super dealloc];
+}
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+
+- (UITextField *)makeField:(NSString *)placeholder frame:(CGRect)f secure:(BOOL)sec text:(NSString *)val {
+    UITextField *tf = [[UITextField alloc] initWithFrame:f];
+    tf.placeholder = placeholder;
+    tf.text = val;
+    tf.secureTextEntry = sec;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.borderStyle = UITextBorderStyleRoundedRect;
+    tf.backgroundColor = [UIColor whiteColor];
+    tf.textColor = [UIColor blackColor];
+    tf.font = [UIFont systemFontOfSize:15.0f];
+    tf.delegate = self;
+    tf.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    return [tf autorelease];
+}
+
+- (UIButton *)makeButton:(NSString *)title frame:(CGRect)f bg:(UIColor *)bg action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = f;
+    b.backgroundColor = bg;
+    b.layer.cornerRadius = 8.0f;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    return b;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithRed:0.06f green:0.09f blue:0.16f alpha:0.97f];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:scroll];
+
+    CGFloat w = MIN(self.view.bounds.size.width - 40.0f, 360.0f);
+    CGFloat x = (self.view.bounds.size.width - w) * 0.5f;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, 24.0f, w, 330.0f)];
+    card.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
+    card.layer.cornerRadius = 12.0f;
+    card.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.5f].CGColor;
+    card.layer.borderWidth = 1.0f;
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    [scroll addSubview:card];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 14, w - 32, 26)];
+    title.backgroundColor = [UIColor clearColor];
+    title.textColor = [UIColor whiteColor];
+    title.font = [UIFont boldSystemFontOfSize:18.0f];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.text = @"Sims FreePlay Private Login";
+    [card addSubview:title];
+    [title release];
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 40, w - 32, 20)];
+    sub.backgroundColor = [UIColor clearColor];
+    sub.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.72f alpha:1.0f];
+    sub.font = [UIFont systemFontOfSize:12.0f];
+    sub.textAlignment = NSTextAlignmentCenter;
+    sub.text = @"Cloud Saves · Playtime Store · Neighbor Towns";
+    [card addSubview:sub];
+    [sub release];
+
+    _userField = [[self makeField:@"Username (2-32 chars)"
+                            frame:CGRectMake(16, 72, w - 32, 36)
+                           secure:NO
+                             text:[[SFPPrivateManager shared] username] ?: @""] retain];
+    [card addSubview:_userField];
+
+    _passField = [[self makeField:@"Password (4+ chars)"
+                            frame:CGRectMake(16, 116, w - 32, 36)
+                           secure:YES
+                             text:@""] retain];
+    [card addSubview:_passField];
+
+    _serverField = [[self makeField:@"Server URL"
+                              frame:CGRectMake(16, 160, w - 32, 32)
+                             secure:NO
+                               text:[[SFPPrivateManager shared] serverURL]] retain];
+    _serverField.font = [UIFont systemFontOfSize:12.0f];
+    [card addSubview:_serverField];
+
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 198, w - 32, 32)];
+    _statusLabel.backgroundColor = [UIColor clearColor];
+    _statusLabel.textColor = [UIColor colorWithRed:0.98f green:0.75f blue:0.15f alpha:1.0f];
+    _statusLabel.font = [UIFont systemFontOfSize:12.0f];
+    _statusLabel.numberOfLines = 2;
+    _statusLabel.textAlignment = NSTextAlignmentCenter;
+    _statusLabel.text = @"Sign in or create a free private server account.";
+    [card addSubview:_statusLabel];
+
+    CGFloat halfW = (w - 42.0f) * 0.5f;
+    _loginBtn = [[self makeButton:@"Log In"
+                            frame:CGRectMake(16, 236, halfW, 40)
+                               bg:[UIColor colorWithRed:0.01f green:0.52f blue:0.78f alpha:1.0f]
+                           action:@selector(onLogin)] retain];
+    [card addSubview:_loginBtn];
+
+    _regBtn = [[self makeButton:@"Create Account"
+                          frame:CGRectMake(26 + halfW, 236, halfW, 40)
+                             bg:[UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
+                         action:@selector(onRegister)] retain];
+    [card addSubview:_regBtn];
+
+    UIButton *cancelBtn = [self makeButton:@"Cancel"
+                                     frame:CGRectMake(16, 284, w - 32, 34)
+                                        bg:[UIColor colorWithRed:0.20f green:0.25f blue:0.33f alpha:1.0f]
+                                    action:@selector(onCancel)];
+    [card addSubview:cancelBtn];
+
+    scroll.contentSize = CGSizeMake(self.view.bounds.size.width, 380.0f);
+    [card release];
+    [scroll release];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+- (void)submitAuthPath:(NSString *)path {
+    [_userField resignFirstResponder];
+    [_passField resignFirstResponder];
+    [_serverField resignFirstResponder];
+
+    NSString *srv = [_serverField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (srv.length > 0) {
+        [[SFPPrivateManager shared] setServerURL:srv];
+    }
+    NSString *u = [_userField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *p = _passField.text ?: @"";
+    if (u.length < 2 || p.length < 4) {
+        _statusLabel.text = @"Enter username (2+ chars) and password (4+ chars).";
+        return;
+    }
+
+    _loginBtn.enabled = NO;
+    _regBtn.enabled = NO;
+    _statusLabel.text = @"Connecting to private server...";
+
+    NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
+                          u, @"username",
+                          p, @"password",
+                          u, @"display_name",
+                          nil];
+    [[SFPPrivateManager shared] requestPath:path method:@"POST" body:body completion:^(NSDictionary *json, NSError *err) {
+        _loginBtn.enabled = YES;
+        _regBtn.enabled = YES;
+        if (err || !json) {
+            _statusLabel.text = [NSString stringWithFormat:@"Connection failed: %@", err ? [err localizedDescription] : @"No response"];
+            return;
+        }
+        if (![[json objectForKey:@"ok"] boolValue]) {
+            _statusLabel.text = [json objectForKey:@"error"] ?: @"Authentication failed.";
+            return;
+        }
+        NSDictionary *acct = [json objectForKey:@"account"];
+        NSInteger ppm = [[json objectForKey:@"points_per_minute"] integerValue];
+        [[SFPPrivateManager shared] saveAccountDict:acct pointsPerMin:(ppm > 0 ? ppm : 10)];
+        [[SFPPrivateManager shared] fetchFriendsWithCompletion:nil];
+
+        SFPLoginDoneBlock done = [[_completion copy] autorelease];
+        BOOL shouldNotifyGC = _notifyGCOnSuccess;
+        [self dismissViewControllerAnimated:YES completion:^{
+            if (shouldNotifyGC) {
+                [[SFPPrivateManager shared] notifyGCAuthStateChanged];
+            }
+            if (done) {
+                done(YES);
+            }
+        }];
+    }];
+}
+
+- (void)onLogin { [self submitAuthPath:@"/private/login"]; }
+- (void)onRegister { [self submitAuthPath:@"/private/register"]; }
+- (void)onCancel {
+    SFPLoginDoneBlock done = [[_completion copy] autorelease];
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (done) {
+            done(NO);
+        }
+    }];
+}
+@end
+
+// ============================================================================
+// Native In-Game Control Panel (Opened by tapping floating SFP Pill)
+// ============================================================================
+@interface SFPControlPanelViewController : UIViewController {
+    UILabel *_infoLabel;
+    UILabel *_rewardStatusLabel;
+}
+@end
+
+@implementation SFPControlPanelViewController
+- (void)dealloc {
+    [_infoLabel release];
+    [_rewardStatusLabel release];
+    [super dealloc];
+}
+- (BOOL)shouldAutorotate { return YES; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+
+- (UIButton *)btn:(NSString *)title frame:(CGRect)f bg:(UIColor *)bg action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.frame = f;
+    b.backgroundColor = bg;
+    b.layer.cornerRadius = 8.0f;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)updateInfoText {
+    SFPPrivateManager *m = [SFPPrivateManager shared];
+    if ([m isLoggedIn]) {
+        NSInteger mins = [m playtimeSeconds] / 60;
+        NSInteger hrs = mins / 60;
+        NSInteger rem = mins % 60;
+        NSString *tStr = hrs > 0
+            ? [NSString stringWithFormat:@"%ldh %ldm", (long)hrs, (long)rem]
+            : [NSString stringWithFormat:@"%ldm", (long)mins];
+        _infoLabel.text = [NSString stringWithFormat:
+            @"Account: %@ (@%@)\nPlayer ID: %@\nPlaytime: %@  (+%ld PT/min)\nBalance: %ld PT\nServer: %@",
+            [m displayName], [m username], [m gcPlayerID], tStr,
+            (long)[m pointsPerMinute], (long)[m playtimePoints], [m serverURL]];
+    } else {
+        _infoLabel.text = [NSString stringWithFormat:
+            @"Status: Not Signed In\nSign in to unlock the Playtime Store,\nCloud Saves, Ad-Hoc Gifts & Party Boat!\nServer: %@",
+            [m serverURL]];
+    }
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.14f alpha:0.96f];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:scroll];
+
+    CGFloat w = MIN(self.view.bounds.size.width - 32.0f, 380.0f);
+    CGFloat x = (self.view.bounds.size.width - w) * 0.5f;
+    CGFloat halfW = (w - 40.0f) * 0.5f;
+
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, 16.0f, w, 488.0f)];
+    card.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
+    card.layer.cornerRadius = 12.0f;
+    card.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.55f].CGColor;
+    card.layer.borderWidth = 1.0f;
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    [scroll addSubview:card];
+
+    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, w - 32, 24)];
+    hdr.backgroundColor = [UIColor clearColor];
+    hdr.textColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
+    hdr.font = [UIFont boldSystemFontOfSize:17.0f];
+    hdr.textAlignment = NSTextAlignmentCenter;
+    hdr.text = @"SFP Private Server Hub";
+    [card addSubview:hdr];
+    [hdr release];
+
+    _infoLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 38, w - 32, 86)];
+    _infoLabel.backgroundColor = [UIColor clearColor];
+    _infoLabel.textColor = [UIColor whiteColor];
+    _infoLabel.font = [UIFont systemFontOfSize:12.5f];
+    _infoLabel.numberOfLines = 5;
+    _infoLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:_infoLabel];
+    [self updateInfoText];
+
+    UILabel *rwHdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 128, w - 32, 18)];
+    rwHdr.backgroundColor = [UIColor clearColor];
+    rwHdr.textColor = [UIColor colorWithRed:0.98f green:0.75f blue:0.15f alpha:1.0f];
+    rwHdr.font = [UIFont boldSystemFontOfSize:12.0f];
+    rwHdr.textAlignment = NSTextAlignmentCenter;
+    rwHdr.text = @"Redeem Playtime Points (Instant Town Gift)";
+    [card addSubview:rwHdr];
+    [rwHdr release];
+
+    [card addSubview:[self btn:@"+250K Simoleons (50 PT)"
+                         frame:CGRectMake(16, 150, halfW, 36)
+                            bg:[UIColor colorWithRed:0.13f green:0.55f blue:0.28f alpha:1.0f]
+                        action:@selector(onRedeemSimoleons)]];
+    [card addSubview:[self btn:@"+100 LP (50 PT)"
+                         frame:CGRectMake(24 + halfW, 150, halfW, 36)
+                            bg:[UIColor colorWithRed:0.72f green:0.46f blue:0.04f alpha:1.0f]
+                        action:@selector(onRedeemLP)]];
+    [card addSubview:[self btn:@"+100 SP (50 PT)"
+                         frame:CGRectMake(16, 192, halfW, 36)
+                            bg:[UIColor colorWithRed:0.49f green:0.23f blue:0.73f alpha:1.0f]
+                        action:@selector(onRedeemSP)]];
+    [card addSubview:[self btn:@"Mega Pack (150 PT)"
+                         frame:CGRectMake(24 + halfW, 192, halfW, 36)
+                            bg:[UIColor colorWithRed:0.06f green:0.46f blue:0.65f alpha:1.0f]
+                        action:@selector(onRedeemMega)]];
+
+    _rewardStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 232, w - 32, 32)];
+    _rewardStatusLabel.backgroundColor = [UIColor clearColor];
+    _rewardStatusLabel.textColor = [UIColor colorWithRed:0.68f green:0.86f blue:0.98f alpha:1.0f];
+    _rewardStatusLabel.font = [UIFont systemFontOfSize:11.5f];
+    _rewardStatusLabel.numberOfLines = 2;
+    _rewardStatusLabel.textAlignment = NSTextAlignmentCenter;
+    _rewardStatusLabel.text = @"Tap a reward pack above or open the in-game Store!";
+    [card addSubview:_rewardStatusLabel];
+
+    [card addSubview:[self btn:@"Log In / Switch Private Account"
+                         frame:CGRectMake(16, 270, w - 32, 38)
+                            bg:[UIColor colorWithRed:0.01f green:0.52f blue:0.78f alpha:1.0f]
+                        action:@selector(onSwitchAccount)]];
+    [card addSubview:[self btn:@"Sync Playtime & Balance Now"
+                         frame:CGRectMake(16, 316, w - 32, 38)
+                            bg:[UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
+                        action:@selector(onSyncNow)]];
+    [card addSubview:[self btn:@"Log Out"
+                         frame:CGRectMake(16, 362, w - 32, 36)
+                            bg:[UIColor colorWithRed:0.60f green:0.11f blue:0.11f alpha:1.0f]
+                        action:@selector(onLogout)]];
+
+    [card addSubview:[self btn:@"Hide Pill"
+                         frame:CGRectMake(16, 408, halfW, 36)
+                            bg:[UIColor colorWithRed:0.22f green:0.27f blue:0.35f alpha:1.0f]
+                        action:@selector(onHidePill)]];
+    [card addSubview:[self btn:@"Close"
+                         frame:CGRectMake(24 + halfW, 408, halfW, 36)
+                            bg:[UIColor colorWithRed:0.30f green:0.36f blue:0.45f alpha:1.0f]
+                        action:@selector(onClose)]];
+
+    scroll.contentSize = CGSizeMake(self.view.bounds.size.width, 520.0f);
+    [card release];
+    [scroll release];
+}
+
+- (void)redeemPack:(NSString *)key {
+    if (![[SFPPrivateManager shared] isLoggedIn]) {
+        _rewardStatusLabel.text = @"Sign in first to redeem Playtime Points!";
+        return;
+    }
+    _rewardStatusLabel.text = @"Redeeming Playtime reward...";
+    [[SFPPrivateManager shared] redeemRewardKey:key completion:^(BOOL ok, NSString *msg) {
+        [self updateInfoText];
+        _rewardStatusLabel.text = msg ?: (ok ? @"Gift queued! Reopen game to collect." : @"Redemption failed.");
+    }];
+}
+- (void)onRedeemSimoleons { [self redeemPack:@"simoleons_250k"]; }
+- (void)onRedeemLP { [self redeemPack:@"lp_100"]; }
+- (void)onRedeemSP { [self redeemPack:@"sp_100"]; }
+- (void)onRedeemMega { [self redeemPack:@"mega_pack"]; }
+
+- (void)onSwitchAccount {
+    [self dismissViewControllerAnimated:YES completion:^{
+        [[SFPPrivateManager shared] presentLoginFrom:SFPTopViewController() completion:nil];
+    }];
+}
+- (void)onSyncNow {
+    [[SFPPrivateManager shared] refreshProfileWithCompletion:^(BOOL ok) {
+        [self updateInfoText];
+        if (ok) {
+            [[SFPPrivateManager shared] sendHeartbeat];
+        }
+    }];
+}
+- (void)onLogout {
+    [[SFPPrivateManager shared] logout];
+    [self updateInfoText];
+}
+- (void)onHidePill {
+    [[SFPPrivateManager shared] hideHUDPill];
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)onClose {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+// ============================================================================
+// SFPPrivateManager Implementation
+// ============================================================================
+@implementation SFPPrivateManager
+
++ (instancetype)shared {
+    static SFPPrivateManager *inst = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inst = [[SFPPrivateManager alloc] init];
+    });
+    return inst;
+}
+
+- (id)init {
+    self = [super init];
+    if (self) {
+        _storeObservers = [[NSMutableArray alloc] init];
+        _activeTransactions = [[NSMutableArray alloc] init];
+        _friendsById = [[NSMutableDictionary alloc] init];
+        _netQueue = [[NSOperationQueue alloc] init];
+        _netQueue.maxConcurrentOperationCount = 4;
+        [self loadPrefs];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(onAppDidBecomeActive)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(onAppDidEnterBackground)
+                                                     name:UIApplicationDidEnterBackgroundNotification
+                                                   object:nil];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [_heartbeatTimer invalidate];
+    [_heartbeatTimer release];
+    [_serverURL release];
+    [_authToken release];
+    [_gcPlayerID release];
+    [_username release];
+    [_displayName release];
+    [_storeObservers release];
+    [_activeTransactions release];
+    [_friendsById release];
+    [_netQueue release];
+    [_lastReceiptFileURL release];
+    [_hudPill release];
+    [_storedGCAuthHandler release];
+    [super dealloc];
+}
+
+- (void)loadPrefs {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *savedURL = [ud stringForKey:kSFPPrefServerURL];
+    _serverURL = [(savedURL.length ? savedURL : kSFPDefaultServerURL) copy];
+    _authToken = [[ud stringForKey:kSFPPrefAuthToken] copy];
+    _accountID = [ud integerForKey:kSFPPrefAccountID];
+    _gcPlayerID = [[ud stringForKey:kSFPPrefGCPlayerID] copy];
+    _username = [[ud stringForKey:kSFPPrefUsername] copy];
+    _displayName = [[ud stringForKey:kSFPPrefDisplayName] copy];
+    _playtimePoints = [ud integerForKey:kSFPPrefPoints];
+    _playtimeSeconds = [ud integerForKey:kSFPPrefPlaySeconds];
+    _pointsPerMinute = [ud integerForKey:kSFPPrefPtsPerMin];
+    if (_pointsPerMinute <= 0) _pointsPerMinute = 10;
+}
+
+- (void)persistPrefs {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (_serverURL) [ud setObject:_serverURL forKey:kSFPPrefServerURL];
+    if (_authToken) [ud setObject:_authToken forKey:kSFPPrefAuthToken];
+    else [ud removeObjectForKey:kSFPPrefAuthToken];
+    [ud setInteger:_accountID forKey:kSFPPrefAccountID];
+    if (_gcPlayerID) [ud setObject:_gcPlayerID forKey:kSFPPrefGCPlayerID];
+    else [ud removeObjectForKey:kSFPPrefGCPlayerID];
+    if (_username) [ud setObject:_username forKey:kSFPPrefUsername];
+    if (_displayName) [ud setObject:_displayName forKey:kSFPPrefDisplayName];
+    [ud setInteger:_playtimePoints forKey:kSFPPrefPoints];
+    [ud setInteger:_playtimeSeconds forKey:kSFPPrefPlaySeconds];
+    [ud setInteger:_pointsPerMinute forKey:kSFPPrefPtsPerMin];
+    [ud synchronize];
+}
+
+- (NSString *)serverURL { return _serverURL ?: kSFPDefaultServerURL; }
+- (void)setServerURL:(NSString *)url {
+    NSString *clean = [url stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while ([clean hasSuffix:@"/"]) clean = [clean substringToIndex:clean.length - 1];
+    if (clean.length == 0) clean = kSFPDefaultServerURL;
+    if (![clean hasPrefix:@"http://"] && ![clean hasPrefix:@"https://"]) {
+        clean = [@"http://" stringByAppendingString:clean];
+    }
+    [_serverURL release];
+    _serverURL = [clean copy];
+    [self persistPrefs];
+}
+
+- (BOOL)isLoggedIn { return (_authToken.length > 0 && _gcPlayerID.length > 0); }
+- (NSString *)authToken { return _authToken; }
+- (NSInteger)accountID { return _accountID; }
+- (NSString *)gcPlayerID { return _gcPlayerID; }
+- (NSString *)username { return _username; }
+- (NSString *)displayName { return _displayName.length ? _displayName : (_username ?: @"Player"); }
+- (NSInteger)playtimePoints { return _playtimePoints; }
+- (NSInteger)playtimeSeconds { return _playtimeSeconds; }
+- (NSInteger)pointsPerMinute { return _pointsPerMinute; }
+- (NSURL *)lastReceiptFileURL { return _lastReceiptFileURL; }
+
+- (void)saveAccountDict:(NSDictionary *)acct pointsPerMin:(NSInteger)ppm {
+    if (![acct isKindOfClass:[NSDictionary class]]) return;
+    NSString *tok = [acct objectForKey:@"auth_token"];
+    if (tok.length > 0) {
+        [_authToken release];
+        _authToken = [tok copy];
+    }
+    NSNumber *aid = [acct objectForKey:@"account_id"];
+    if (aid) _accountID = [aid integerValue];
+    NSString *gcid = [acct objectForKey:@"gc_player_id"];
+    if (gcid.length > 0) {
+        [_gcPlayerID release];
+        _gcPlayerID = [gcid copy];
+    }
+    NSString *u = [acct objectForKey:@"username"];
+    if (u.length > 0) {
+        [_username release];
+        _username = [u copy];
+    }
+    NSString *d = [acct objectForKey:@"display_name"];
+    if (d.length > 0) {
+        [_displayName release];
+        _displayName = [d copy];
+    }
+    NSNumber *pts = [acct objectForKey:@"playtime_points"];
+    if (pts) _playtimePoints = [pts integerValue];
+    NSNumber *sec = [acct objectForKey:@"playtime_seconds"];
+    if (sec) _playtimeSeconds = [sec integerValue];
+    if (ppm > 0) _pointsPerMinute = ppm;
+
+    [self persistPrefs];
+    [self updateHUDPill];
+}
+
+- (void)logout {
+    [_authToken release]; _authToken = nil;
+    [_gcPlayerID release]; _gcPlayerID = nil;
+    _accountID = 0;
+    _playtimePoints = 0;
+    _playtimeSeconds = 0;
+    [self persistPrefs];
+    [self updateHUDPill];
+}
+
+- (void)requestPath:(NSString *)path
+             method:(NSString *)method
+               body:(NSDictionary *)body
+         completion:(SFPJSONCallback)completion {
+    NSString *fullURL = [NSString stringWithFormat:@"%@%@", [self serverURL], path];
+    NSURL *url = [NSURL URLWithString:fullURL];
+    if (!url) {
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(nil, [NSError errorWithDomain:@"SFPPrivate" code:-1 userInfo:nil]);
+            });
+        }
+        return;
+    }
+
+    // Runtime class lookup avoids iOS 6 (Foundation) vs iOS 8+ (CFNetwork) two-level symbol move
+    Class reqCls = objc_getClass("NSMutableURLRequest");
+    NSMutableURLRequest *req = [reqCls requestWithURL:url
+                                          cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                      timeoutInterval:12.0];
+    [req setHTTPMethod:method];
+    [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    if (_authToken.length > 0) {
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", _authToken] forHTTPHeaderField:@"Authorization"];
+    }
+    if (body) {
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+        [req setHTTPBody:jsonData];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    }
+
+    SFPJSONCallback cbCopy = [[completion copy] autorelease];
+    Class connCls = objc_getClass("NSURLConnection");
+    [connCls sendAsynchronousRequest:req queue:_netQueue completionHandler:^(NSURLResponse *resp, NSData *data, NSError *err) {
+        NSDictionary *parsed = nil;
+        NSError *parseErr = err;
+        if (!err && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseErr];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                parsed = (NSDictionary *)obj;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (cbCopy) {
+                cbCopy(parsed, parseErr);
+            }
+        });
+    }];
+}
+
+- (void)refreshProfileWithCompletion:(void (^)(BOOL ok))completion {
+    if (![self isLoggedIn]) {
+        if (completion) completion(NO);
+        return;
+    }
+    void (^cbCopy)(BOOL) = [[completion copy] autorelease];
+    NSString *path = [NSString stringWithFormat:@"/private/me?token=%@", _authToken];
+    [self requestPath:path method:@"GET" body:nil completion:^(NSDictionary *json, NSError *err) {
+        BOOL ok = (!err && [[json objectForKey:@"ok"] boolValue]);
+        if (ok) {
+            NSDictionary *acct = [json objectForKey:@"account"];
+            NSInteger ppm = [[json objectForKey:@"points_per_minute"] integerValue];
+            [self saveAccountDict:acct pointsPerMin:ppm];
+            NSArray *fr = [json objectForKey:@"friends"];
+            if ([fr isKindOfClass:[NSArray class]]) {
+                [self cacheFriendsArray:fr];
+            }
+        }
+        if (cbCopy) {
+            cbCopy(ok);
+        }
+    }];
+}
+
+- (void)cacheFriendsArray:(NSArray *)friends {
+    @synchronized (_friendsById) {
+        [_friendsById removeAllObjects];
+        for (NSDictionary *f in friends) {
+            if (![f isKindOfClass:[NSDictionary class]]) continue;
+            NSString *gid = [f objectForKey:@"gc_player_id"];
+            if (gid.length > 0) {
+                [_friendsById setObject:f forKey:gid];
+            }
+        }
+    }
+}
+
+- (NSArray *)cachedFriendIDs {
+    @synchronized (_friendsById) {
+        return [_friendsById allKeys];
+    }
+}
+
+- (NSArray *)cachedFriendPlayersForIDs:(NSArray *)ids {
+    NSMutableArray *out = [NSMutableArray array];
+    @synchronized (_friendsById) {
+        for (NSString *pid in ids) {
+            NSDictionary *f = [_friendsById objectForKey:pid];
+            NSString *alias = [f objectForKey:@"username"] ?: pid;
+            NSString *disp = [f objectForKey:@"display_name"] ?: alias;
+            SFPPrivatePlayer *p = [[SFPPrivatePlayer alloc] initWithPlayerId:pid alias:alias displayName:disp];
+            [out addObject:p];
+            [p release];
+        }
+    }
+    return out;
+}
+
+- (void)fetchFriendsWithCompletion:(void (^)(NSArray *friendIDs, NSError *err))completion {
+    void (^cbCopy)(NSArray *, NSError *) = [[completion copy] autorelease];
+    NSString *path = _authToken.length
+        ? [NSString stringWithFormat:@"/private/friends?token=%@", _authToken]
+        : @"/private/friends";
+    [self requestPath:path method:@"GET" body:nil completion:^(NSDictionary *json, NSError *err) {
+        NSArray *fr = [json objectForKey:@"friends"];
+        if ([fr isKindOfClass:[NSArray class]]) {
+            [self cacheFriendsArray:fr];
+        }
+        if (cbCopy) {
+            cbCopy([self cachedFriendIDs], nil);
+        }
+    }];
+}
+
+- (void)sendHeartbeat {
+    if (![self isLoggedIn]) return;
+    if ([[UIApplication sharedApplication] applicationState] != UIApplicationStateActive) return;
+
+    NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
+                          _authToken, @"token",
+                          [NSNumber numberWithInteger:60], @"elapsed_sec",
+                          nil];
+    [self requestPath:@"/private/heartbeat" method:@"POST" body:body completion:^(NSDictionary *json, NSError *err) {
+        if (!err && [[json objectForKey:@"ok"] boolValue]) {
+            _playtimeSeconds = [[json objectForKey:@"playtime_seconds"] integerValue];
+            _playtimePoints = [[json objectForKey:@"playtime_points"] integerValue];
+            NSInteger ppm = [[json objectForKey:@"points_per_minute"] integerValue];
+            if (ppm > 0) _pointsPerMinute = ppm;
+            [self persistPrefs];
+            [self updateHUDPill];
+        }
+    }];
+}
+
+- (void)redeemRewardKey:(NSString *)key completion:(void (^)(BOOL ok, NSString *msg))completion {
+    void (^cbCopy)(BOOL, NSString *) = [[completion copy] autorelease];
+    if (![self isLoggedIn]) {
+        if (cbCopy) cbCopy(NO, @"Please sign in first.");
+        return;
+    }
+    NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
+                          _authToken ?: @"", @"token",
+                          key ?: @"", @"reward_key",
+                          nil];
+    [self requestPath:@"/private/redeem-reward" method:@"POST" body:body completion:^(NSDictionary *json, NSError *err) {
+        if (!err && [[json objectForKey:@"ok"] boolValue]) {
+            NSNumber *bal = [json objectForKey:@"balance"];
+            if (bal) _playtimePoints = [bal integerValue];
+            [self persistPrefs];
+            [self updateHUDPill];
+            NSString *title = [json objectForKey:@"title"] ?: @"Reward";
+            NSString *msg = [NSString stringWithFormat:@"%@ queued! Reopen game to collect.", title];
+            if (cbCopy) cbCopy(YES, msg);
+        } else {
+            NSString *errCode = [json objectForKey:@"error"] ?: @"";
+            NSString *msg = nil;
+            if ([errCode isEqualToString:@"insufficient_points"]) {
+                NSInteger reqPts = [[json objectForKey:@"required"] integerValue];
+                NSInteger bal = [[json objectForKey:@"balance"] integerValue];
+                msg = [NSString stringWithFormat:@"Need %ld PT (you have %ld PT).", (long)reqPts, (long)bal];
+            } else {
+                msg = [json objectForKey:@"message"] ?: (err ? [err localizedDescription] : @"Could not redeem reward.");
+            }
+            if (cbCopy) cbCopy(NO, msg);
+        }
+    }];
+}
+
+// ============================================================================
+// Lifecycle & Floating HUD Pill
+// ============================================================================
+- (void)onAppDidBecomeActive {
+    if (!_heartbeatTimer) {
+        _heartbeatTimer = [[NSTimer scheduledTimerWithTimeInterval:60.0
+                                                            target:self
+                                                          selector:@selector(sendHeartbeat)
+                                                          userInfo:nil
+                                                           repeats:YES] retain];
+    }
+    if ([self isLoggedIn]) {
+        [self refreshProfileWithCompletion:nil];
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self ensureHUDPill];
+    });
+}
+
+- (void)onAppDidEnterBackground {
+    [_heartbeatTimer invalidate];
+    [_heartbeatTimer release];
+    _heartbeatTimer = nil;
+}
+
+- (void)ensureHUDPill {
+    if (_pillHidden) return;
+    UIWindow *win = [[UIApplication sharedApplication] keyWindow];
+    if (!win && [[[UIApplication sharedApplication] windows] count] > 0) {
+        win = [[[UIApplication sharedApplication] windows] objectAtIndex:0];
+    }
+    if (!win) return;
+
+    if (!_hudPill) {
+        CGFloat x = MAX(10.0f, win.bounds.size.width - 134.0f);
+        _hudPill = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+        _hudPill.frame = CGRectMake(x, 22.0f, 124.0f, 28.0f);
+        _hudPill.backgroundColor = [UIColor colorWithRed:0.06f green:0.12f blue:0.22f alpha:0.82f];
+        _hudPill.layer.cornerRadius = 14.0f;
+        _hudPill.layer.borderWidth = 1.0f;
+        _hudPill.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.85f].CGColor;
+        _hudPill.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        [_hudPill setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [_hudPill addTarget:self action:@selector(presentControlPanel) forControlEvents:UIControlEventTouchUpInside];
+
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPillDragged:)];
+        [_hudPill addGestureRecognizer:pan];
+        [pan release];
+    }
+    if ([_hudPill superview] != win) {
+        [win addSubview:_hudPill];
+    }
+    [win bringSubviewToFront:_hudPill];
+    [self updateHUDPill];
+}
+
+- (void)onPillDragged:(UIPanGestureRecognizer *)pan {
+    UIView *superv = [_hudPill superview];
+    if (!superv) return;
+    CGPoint delta = [pan translationInView:superv];
+    CGPoint c = _hudPill.center;
+    c.x = MAX(66.0f, MIN(superv.bounds.size.width - 66.0f, c.x + delta.x));
+    c.y = MAX(22.0f, MIN(superv.bounds.size.height - 22.0f, c.y + delta.y));
+    _hudPill.center = c;
+    [pan setTranslation:CGPointZero inView:superv];
+}
+
+- (void)updateHUDPill {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!_hudPill) return;
+        NSString *txt = [self isLoggedIn]
+            ? [NSString stringWithFormat:@"SFP · %ld PT", (long)_playtimePoints]
+            : @"SFP · Sign In";
+        [_hudPill setTitle:txt forState:UIControlStateNormal];
+    });
+}
+
+- (void)hideHUDPill {
+    _pillHidden = YES;
+    [_hudPill removeFromSuperview];
+}
+
+- (void)presentLoginFrom:(UIViewController *)presenter completion:(SFPLoginDoneBlock)done {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *host = presenter ?: SFPTopViewController();
+        if (!host) {
+            if (done) done(NO);
+            return;
+        }
+        SFPLoginViewController *vc = [[SFPLoginViewController alloc] initWithCompletion:done];
+        [host presentViewController:vc animated:YES completion:nil];
+        [vc release];
+    });
+}
+
+- (void)presentControlPanel {
+    if (_panelVisible) return;
+    UIViewController *host = SFPTopViewController();
+    if (!host || [host isKindOfClass:[SFPLoginViewController class]] || [host isKindOfClass:[SFPControlPanelViewController class]]) {
+        return;
+    }
+    _panelVisible = YES;
+    SFPControlPanelViewController *vc = [[SFPControlPanelViewController alloc] init];
+    vc.modalPresentationStyle = UIModalPresentationFormSheet;
+    [host presentViewController:vc animated:YES completion:^{
+        _panelVisible = NO;
+    }];
+    [vc release];
+}
+
+- (void (^)(UIViewController *, NSError *))storedGCAuthHandler {
+    return _storedGCAuthHandler;
+}
+
+- (void)setStoredGCAuthHandler:(void (^)(UIViewController *, NSError *))handler {
+    [_storedGCAuthHandler release];
+    _storedGCAuthHandler = [handler copy];
+}
+
+- (void)notifyGCAuthStateChanged {
+    if (_storedGCAuthHandler && [self isLoggedIn]) {
+        void (^h)(UIViewController *, NSError *) = [[_storedGCAuthHandler copy] autorelease];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            h(nil, nil);
+        });
+    }
+}
+
+// ============================================================================
+// Playtime Store Engine (replaces Apple StoreKit completely)
+// ============================================================================
+- (void)addStoreObserver:(id<SKPaymentTransactionObserver>)obs {
+    if (!obs) return;
+    @synchronized (_storeObservers) {
+        if (![_storeObservers containsObject:obs]) {
+            [_storeObservers addObject:obs];
+        }
+    }
+}
+
+- (void)removeStoreObserver:(id<SKPaymentTransactionObserver>)obs {
+    if (!obs) return;
+    @synchronized (_storeObservers) {
+        [_storeObservers removeObject:obs];
+    }
+}
+
+- (NSArray *)activeTransactions {
+    @synchronized (_activeTransactions) {
+        return [NSArray arrayWithArray:_activeTransactions];
+    }
+}
+
+- (void)finishStoreTransaction:(SKPaymentTransaction *)tx {
+    if (!tx) return;
+    @synchronized (_activeTransactions) {
+        [_activeTransactions removeObject:tx];
+    }
+    NSArray *obsCopy = nil;
+    @synchronized (_storeObservers) {
+        obsCopy = [[NSArray alloc] initWithArray:_storeObservers];
+    }
+    SKPaymentQueue *q = [SKPaymentQueue defaultQueue];
+    for (id<SKPaymentTransactionObserver> obs in obsCopy) {
+        if ([obs respondsToSelector:@selector(paymentQueue:removedTransactions:)]) {
+            [obs paymentQueue:q removedTransactions:[NSArray arrayWithObject:tx]];
+        }
+    }
+    [obsCopy release];
+}
+
+- (void)deliverTransaction:(SFPPlaytimeTransaction *)tx onQueue:(SKPaymentQueue *)queue {
+    if (!tx) return;
+    @synchronized (_activeTransactions) {
+        if (![_activeTransactions containsObject:tx]) {
+            [_activeTransactions addObject:tx];
+        }
+    }
+    NSArray *obsCopy = nil;
+    @synchronized (_storeObservers) {
+        obsCopy = [[NSArray alloc] initWithArray:_storeObservers];
+    }
+    NSArray *txList = [NSArray arrayWithObject:tx];
+    for (id<SKPaymentTransactionObserver> obs in obsCopy) {
+        if ([obs respondsToSelector:@selector(paymentQueue:updatedTransactions:)]) {
+            [obs paymentQueue:queue updatedTransactions:txList];
+        }
+    }
+    [obsCopy release];
+}
+
+- (void)writeLatestReceiptFile:(NSData *)receiptData {
+    if (!receiptData || receiptData.length == 0) return;
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"sfp_playtime_receipt.bin"];
+    if ([receiptData writeToFile:path atomically:YES]) {
+        [_lastReceiptFileURL release];
+        _lastReceiptFileURL = [[NSURL fileURLWithPath:path] retain];
+    }
+}
+
+- (void)handleStoreProductsRequest:(SKProductsRequest *)req productIDs:(NSSet *)pids {
+    NSArray *pidArray = pids ? [pids allObjects] : [NSArray array];
+    NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
+                          _authToken ?: @"", @"token",
+                          pidArray, @"product_ids",
+                          nil];
+    [self requestPath:@"/private/store/catalog" method:@"POST" body:body completion:^(NSDictionary *json, NSError *err) {
+        id<SKProductsRequestDelegate> del = [req delegate];
+        if (err || !json || ![[json objectForKey:@"ok"] boolValue]) {
+            if ([del respondsToSelector:@selector(request:didFailWithError:)]) {
+                NSError *outErr = err ?: [NSError errorWithDomain:@"SFPPlaytimeStore" code:-2 userInfo:nil];
+                [del request:req didFailWithError:outErr];
+            }
+            return;
+        }
+
+        NSNumber *bal = [json objectForKey:@"balance"];
+        if (bal && [self isLoggedIn]) {
+            _playtimePoints = [bal integerValue];
+            [self persistPrefs];
+            [self updateHUDPill];
+        }
+
+        NSArray *rawProds = [json objectForKey:@"products"];
+        NSMutableArray *skProds = [NSMutableArray arrayWithCapacity:[rawProds count]];
+        for (NSDictionary *d in rawProds) {
+            if (![d isKindOfClass:[NSDictionary class]]) continue;
+            SFPPlaytimeProduct *p = [[SFPPlaytimeProduct alloc]
+                initWithProductId:[d objectForKey:@"product_id"] ?: @""
+                            title:[d objectForKey:@"title"] ?: @"Playtime Item"
+                             desc:[d objectForKey:@"description"] ?: @""
+                           points:[[d objectForKey:@"points_cost"] integerValue]];
+            [skProds addObject:p];
+            [p release];
+        }
+
+        SFPPlaytimeProductsResponse *resp = [[SFPPlaytimeProductsResponse alloc]
+            initWithProducts:skProds invalid:[NSArray array]];
+        if ([del respondsToSelector:@selector(productsRequest:didReceiveResponse:)]) {
+            [del productsRequest:req didReceiveResponse:resp];
+        }
+        if ([del respondsToSelector:@selector(requestDidFinish:)]) {
+            [del requestDidFinish:req];
+        }
+        [resp release];
+    }];
+}
+
+- (void)executeStorePurchaseForPayment:(SKPayment *)payment queue:(SKPaymentQueue *)queue {
+    NSString *pid = [payment productIdentifier] ?: @"";
+    // Mirror Apple's real StoreKit lifecycle: deliver Purchasing first, then update same tx object
+    SFPPlaytimeTransaction *tx = [[[SFPPlaytimeTransaction alloc]
+        initWithPayment:payment
+                  state:SKPaymentTransactionStatePurchasing
+                   txId:@"sfp-tx-pending"
+                receipt:nil
+                  error:nil] autorelease];
+    [self deliverTransaction:tx onQueue:queue];
+
+    NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
+                          _authToken ?: @"", @"token",
+                          pid, @"product_id",
+                          nil];
+    [self requestPath:@"/private/store/purchase" method:@"POST" body:body completion:^(NSDictionary *json, NSError *err) {
+        if (!err && [[json objectForKey:@"ok"] boolValue]) {
+            NSInteger txNum = [[json objectForKey:@"tx_id"] integerValue];
+            NSString *receiptTok = [json objectForKey:@"receipt_token"] ?: @"sfp-pt-0";
+            NSInteger newBal = [[json objectForKey:@"balance"] integerValue];
+            NSInteger cost = [[json objectForKey:@"cost"] integerValue];
+            NSString *itemTitle = [json objectForKey:@"title"] ?: pid;
+
+            _playtimePoints = newBal;
+            [self persistPrefs];
+            [self updateHUDPill];
+
+            NSData *receiptData = [receiptTok dataUsingEncoding:NSUTF8StringEncoding];
+            [self writeLatestReceiptFile:receiptData];
+            NSString *txId = [NSString stringWithFormat:@"sfp-tx-%ld", (long)txNum];
+            [tx updateState:SKPaymentTransactionStatePurchased
+                       txId:txId
+                    receipt:receiptData
+                      error:nil];
+            [self deliverTransaction:tx onQueue:queue];
+
+            NSLog(@"[SFPPrivate] Redeemed %@ for %ld PT (remaining: %ld PT, tx=%@)",
+                  itemTitle, (long)cost, (long)newBal, txId);
+        } else {
+            NSString *errCode = [json objectForKey:@"error"] ?: @"";
+            if ([errCode isEqualToString:@"insufficient_points"]) {
+                NSInteger bal = [[json objectForKey:@"balance"] integerValue];
+                NSInteger reqPts = [[json objectForKey:@"required"] integerValue];
+                NSInteger ppm = [[json objectForKey:@"points_per_minute"] integerValue];
+                if (ppm <= 0) ppm = _pointsPerMinute;
+                NSString *msg = [NSString stringWithFormat:
+                    @"You need %ld PT for this item, but you have %ld PT.\n\nKeep playing to earn +%ld PT per minute!",
+                    (long)reqPts, (long)bal, (long)ppm];
+                SFPShowAlert(@"Not Enough Playtime Points", msg);
+            } else {
+                NSString *msg = [json objectForKey:@"message"]
+                    ?: (err ? [err localizedDescription] : @"Could not complete Playtime Store purchase.");
+                SFPShowAlert(@"Playtime Store", msg);
+            }
+            NSError *cancelErr = [NSError errorWithDomain:SKErrorDomain
+                                                     code:SKErrorPaymentCancelled
+                                                 userInfo:[NSDictionary dictionaryWithObject:@"Cancelled"
+                                                                                      forKey:NSLocalizedDescriptionKey]];
+            [tx updateState:SKPaymentTransactionStateFailed
+                       txId:@"sfp-tx-failed"
+                    receipt:nil
+                      error:cancelErr];
+            [self deliverTransaction:tx onQueue:queue];
+        }
+    }];
+}
+
+- (void)handleStoreAddPayment:(SKPayment *)payment queue:(SKPaymentQueue *)queue {
+    if (![self isLoggedIn]) {
+        [self presentLoginFrom:SFPTopViewController() completion:^(BOOL loggedIn) {
+            if (loggedIn) {
+                [self executeStorePurchaseForPayment:payment queue:queue];
+            } else {
+                NSError *cancelErr = [NSError errorWithDomain:SKErrorDomain
+                                                         code:SKErrorPaymentCancelled
+                                                     userInfo:nil];
+                SFPPlaytimeTransaction *tx = [[SFPPlaytimeTransaction alloc]
+                    initWithPayment:payment
+                              state:SKPaymentTransactionStateFailed
+                               txId:@"sfp-tx-cancelled"
+                            receipt:nil
+                              error:cancelErr];
+                [self deliverTransaction:tx onQueue:queue];
+                [tx release];
+            }
+        }];
+        return;
+    }
+    [self executeStorePurchaseForPayment:payment queue:queue];
+}
+
+- (void)handleStoreRestoreOnQueue:(SKPaymentQueue *)queue {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSArray *obsCopy = nil;
+        @synchronized (_storeObservers) {
+            obsCopy = [[NSArray alloc] initWithArray:_storeObservers];
+        }
+        for (id<SKPaymentTransactionObserver> obs in obsCopy) {
+            if ([obs respondsToSelector:@selector(paymentQueueRestoreCompletedTransactionsFinished:)]) {
+                [obs paymentQueueRestoreCompletedTransactionsFinished:queue];
+            }
+        }
+        [obsCopy release];
+    });
+}
+
+@end
+
+// ============================================================================
+// Category Swizzles — StoreKit & NSBundle (Playtime Store, Zero Real Money)
+// ============================================================================
+@implementation NSNumberFormatter (SFPPlaytimeFormat)
+- (NSString *)sfp_stringFromNumber:(NSNumber *)number {
+    if (SFPIsPlaytimeLocale([self locale])) {
+        double v = [number doubleValue];
+        if (v <= 0.001) return @"FREE";
+        return [NSString stringWithFormat:@"%ld PT", (long)llround(v)];
+    }
+    return [self sfp_stringFromNumber:number];
+}
+@end
+
+static BOOL SFPHasDownloadedDataPushDLC(void) {
+    static BOOL sCachedReady = NO;
+    if (sCachedReady) return YES;
+
+    NSString *home = NSHomeDirectory();
+    if (!home || [home length] == 0) return NO;
+
+    NSFileManager *fm = [[[NSFileManager alloc] init] autorelease];
+    NSArray *roots = [NSArray arrayWithObjects:
+        [home stringByAppendingPathComponent:@"Library/Caches"],
+        [home stringByAppendingPathComponent:@"Documents"],
+        [home stringByAppendingPathComponent:@"Library/Application Support"],
+        [home stringByAppendingPathComponent:@"Library"],
+        nil];
+
+    // 1. Direct check for extracted universal_dlc_streaming.sb in any DataPush mount root
+    NSArray *streamingRelPaths = [NSArray arrayWithObjects:
+        @"download_updates/published/texturepacks_universal/universal_dlc_streaming.sb",
+        @"download_updates/texturepacks_universal/universal_dlc_streaming.sb",
+        @"download_to/published.updates/published/texturepacks_universal/universal_dlc_streaming.sb",
+        @"download_to/published.updates/texturepacks_universal/universal_dlc_streaming.sb",
+        @"download_to/published/texturepacks_universal/universal_dlc_streaming.sb",
+        @"published.updates/published/texturepacks_universal/universal_dlc_streaming.sb",
+        @"published.updates/texturepacks_universal/universal_dlc_streaming.sb",
+        @"published/texturepacks_universal/universal_dlc_streaming.sb",
+        nil];
+
+    for (NSString *root in roots) {
+        for (NSString *rel in streamingRelPaths) {
+            if ([fm fileExistsAtPath:[root stringByAppendingPathComponent:rel]]) {
+                sCachedReady = YES;
+                return YES;
+            }
+        }
+    }
+
+    // 2. Check persisted DataPush manifest (updates/datapush_manifest.sb) written after all
+    //    manifest_400 packs finish downloading and staging. Verify it references
+    //    universal_dlc_streaming.sb so an old/empty manifest never triggers early unlock.
+    NSArray *manifestRelPaths = [NSArray arrayWithObjects:
+        @"updates/datapush_manifest.sb",
+        @"download_updates/updates/datapush_manifest.sb",
+        @"download_to/updates/datapush_manifest.sb",
+        @"download_to/published.updates/updates/datapush_manifest.sb",
+        nil];
+    NSData *needle = [@"universal_dlc_streaming.sb" dataUsingEncoding:NSASCIIStringEncoding];
+
+    for (NSString *root in roots) {
+        for (NSString *rel in manifestRelPaths) {
+            NSString *full = [root stringByAppendingPathComponent:rel];
+            if ([fm fileExistsAtPath:full]) {
+                NSData *blob = [NSData dataWithContentsOfFile:full];
+                if (blob && [blob length] > 1024 && needle) {
+                    NSRange hit = [blob rangeOfData:needle options:0 range:NSMakeRange(0, [blob length])];
+                    if (hit.location != NSNotFound) {
+                        sCachedReady = YES;
+                        return YES;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: scan one directory level inside download_updates / download_to mounts
+    for (NSString *root in roots) {
+        NSArray *mountBases = [NSArray arrayWithObjects:
+            [root stringByAppendingPathComponent:@"download_updates"],
+            [root stringByAppendingPathComponent:@"download_to"],
+            [root stringByAppendingPathComponent:@"download_to/published.updates"],
+            nil];
+        for (NSString *mb in mountBases) {
+            NSArray *subs = [fm contentsOfDirectoryAtPath:mb error:nil];
+            for (NSString *sub in subs) {
+                NSString *subDir = [mb stringByAppendingPathComponent:sub];
+                if ([fm fileExistsAtPath:[subDir stringByAppendingPathComponent:@"published/texturepacks_universal/universal_dlc_streaming.sb"]] ||
+                    [fm fileExistsAtPath:[subDir stringByAppendingPathComponent:@"texturepacks_universal/universal_dlc_streaming.sb"]]) {
+                    sCachedReady = YES;
+                    return YES;
+                }
+            }
+        }
+    }
+
+    return NO;
+}
+
+@implementation NSBundle (SFPPlaytimeReceipt)
+- (NSURL *)sfp_appStoreReceiptURL {
+    if (self == sSFPMainBundle) {
+        NSURL *u = [[SFPPrivateManager shared] lastReceiptFileURL];
+        if (u) return u;
+    }
+    return [self sfp_appStoreReceiptURL];
+}
+- (id)sfp_objectForInfoDictionaryKey:(NSString *)key {
+    if (self == sSFPMainBundle && key && [key isEqualToString:@"EnableDLC"]) {
+        // Post-Level-10 & Bridging DLC assets are delivered directly via DataPush (manifest_400)
+        // and mounted over /published. Only set EnableDLC = @"NO" (m_HasFullAssets = 1) once
+        // manifest_400 has actually been downloaded onto disk — otherwise a fresh device without
+        // universal_dlc_streaming.sb crashes on startup before DataPushProcess can download it!
+        if (SFPHasDownloadedDataPushDLC()) {
+            NSLog(@"[SFPPrivate] EnableDLC -> NO (DataPush DLC mounted on disk)");
+            return @"NO";
+        }
+        NSLog(@"[SFPPrivate] EnableDLC -> passthrough YES (waiting for DataPush manifest_400 download)");
+    }
+    return [self sfp_objectForInfoDictionaryKey:key];
+}
+@end
+
+@implementation SKProductsRequest (SFPPlaytimeStore)
+- (id)sfp_initWithProductIdentifiers:(NSSet *)productIdentifiers {
+    id res = [self sfp_initWithProductIdentifiers:productIdentifiers];
+    if (res && productIdentifiers) {
+        objc_setAssociatedObject(res, &kSFPRequestedProductIDsKey, productIdentifiers, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    return res;
+}
+- (void)sfp_start {
+    NSSet *pids = objc_getAssociatedObject(self, &kSFPRequestedProductIDsKey);
+    [[SFPPrivateManager shared] handleStoreProductsRequest:self productIDs:pids];
+}
+- (void)sfp_cancel {
+    // No-op: handled cleanly by private server request
+}
+@end
+
+@implementation SKPayment (SFPPlaytimeStore)
++ (id)sfp_paymentWithProduct:(SKProduct *)product {
+    NSString *pid = [product productIdentifier] ?: @"";
+    return [[[SFPPlaytimePayment alloc] initWithProductId:pid] autorelease];
+}
++ (id)sfp_paymentWithProductIdentifier:(NSString *)identifier {
+    return [[[SFPPlaytimePayment alloc] initWithProductId:(identifier ?: @"")] autorelease];
+}
+@end
+
+@implementation SKMutablePayment (SFPPlaytimeStore)
++ (id)sfp_mutablePaymentWithProduct:(SKProduct *)product {
+    NSString *pid = [product productIdentifier] ?: @"";
+    return [[[SFPPlaytimePayment alloc] initWithProductId:pid] autorelease];
+}
++ (id)sfp_mutablePaymentWithProductIdentifier:(NSString *)identifier {
+    return [[[SFPPlaytimePayment alloc] initWithProductId:(identifier ?: @"")] autorelease];
+}
+@end
+
+@implementation SKPaymentQueue (SFPPlaytimeStore)
++ (BOOL)sfp_canMakePayments { return YES; }
+- (void)sfp_addTransactionObserver:(id<SKPaymentTransactionObserver>)observer {
+    [[SFPPrivateManager shared] addStoreObserver:observer];
+}
+- (void)sfp_removeTransactionObserver:(id<SKPaymentTransactionObserver>)observer {
+    [[SFPPrivateManager shared] removeStoreObserver:observer];
+}
+- (NSArray *)sfp_transactions {
+    return [[SFPPrivateManager shared] activeTransactions];
+}
+- (void)sfp_addPayment:(SKPayment *)payment {
+    [[SFPPrivateManager shared] handleStoreAddPayment:payment queue:self];
+}
+- (void)sfp_finishTransaction:(SKPaymentTransaction *)transaction {
+    [[SFPPrivateManager shared] finishStoreTransaction:transaction];
+}
+- (void)sfp_restoreCompletedTransactions {
+    [[SFPPrivateManager shared] handleStoreRestoreOnQueue:self];
+}
+@end
+
+// ============================================================================
+// Category Swizzles — GameKit (Private Server Login & Party Boat Neighbors)
+// ============================================================================
+@implementation GKLocalPlayer (SFPPrivateLogin)
+- (BOOL)sfp_isAuthenticated {
+    return [[SFPPrivateManager shared] isLoggedIn];
+}
+- (BOOL)sfp_isUnderage {
+    return NO;
+}
+- (NSString *)sfp_playerID {
+    return [[SFPPrivateManager shared] gcPlayerID];
+}
+- (NSString *)sfp_alias {
+    return [[SFPPrivateManager shared] displayName];
+}
+- (NSString *)sfp_displayName {
+    return [[SFPPrivateManager shared] displayName];
+}
+- (NSArray *)sfp_friends {
+    return [[SFPPrivateManager shared] cachedFriendIDs];
+}
+- (void (^)(UIViewController *, NSError *))sfp_authenticateHandler {
+    return [[SFPPrivateManager shared] storedGCAuthHandler];
+}
+- (void)sfp_authenticateWithCompletionHandler:(void (^)(NSError *error))completionHandler {
+    void (^cbCopy)(NSError *) = [[completionHandler copy] autorelease];
+    if ([[SFPPrivateManager shared] isLoggedIn]) {
+        [[SFPPrivateManager shared] refreshProfileWithCompletion:^(BOOL ok) {
+            if (cbCopy) {
+                cbCopy(nil);
+            }
+        }];
+        return;
+    }
+    [[SFPPrivateManager shared] presentLoginFrom:SFPTopViewController() completion:^(BOOL loggedIn) {
+        if (cbCopy) {
+            NSError *err = loggedIn ? nil : [NSError errorWithDomain:GKErrorDomain code:GKErrorCancelled userInfo:nil];
+            cbCopy(err);
+        }
+    }];
+}
+- (void)sfp_setAuthenticateHandler:(void (^)(UIViewController *viewController, NSError *error))handler {
+    [[SFPPrivateManager shared] setStoredGCAuthHandler:handler];
+    if (!handler) return;
+    void (^hCopy)(UIViewController *, NSError *) = [[handler copy] autorelease];
+    if ([[SFPPrivateManager shared] isLoggedIn]) {
+        [[SFPPrivateManager shared] refreshProfileWithCompletion:^(BOOL ok) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                hCopy(nil, nil);
+            });
+        }];
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SFPLoginViewController *loginVC = [[SFPLoginViewController alloc] initWithCompletion:^(BOOL loggedIn) {
+            NSError *err = loggedIn ? nil : [NSError errorWithDomain:GKErrorDomain code:GKErrorCancelled userInfo:nil];
+            hCopy(nil, err);
+        }];
+        // Prevent double callback: done() above directly invokes hCopy(nil, err)
+        loginVC.notifyGCOnSuccess = NO;
+        hCopy(loginVC, nil);
+        [loginVC release];
+    });
+}
+- (void)sfp_loadFriendsWithCompletionHandler:(void (^)(NSArray *friends, NSError *error))completionHandler {
+    [[SFPPrivateManager shared] fetchFriendsWithCompletion:completionHandler];
+}
+- (void)sfp_loadFriendPlayersWithCompletionHandler:(void (^)(NSArray *friendPlayers, NSError *error))completionHandler {
+    void (^cbCopy)(NSArray *, NSError *) = [[completionHandler copy] autorelease];
+    [[SFPPrivateManager shared] fetchFriendsWithCompletion:^(NSArray *friendIDs, NSError *err) {
+        NSArray *players = [[SFPPrivateManager shared] cachedFriendPlayersForIDs:friendIDs];
+        if (cbCopy) {
+            cbCopy(players, nil);
+        }
+    }];
+}
+@end
+
+@implementation GKPlayer (SFPPrivateLogin)
++ (void)sfp_loadPlayersForIdentifiers:(NSArray *)identifiers
+                withCompletionHandler:(void (^)(NSArray *players, NSError *error))completionHandler {
+    void (^cbCopy)(NSArray *, NSError *) = [[completionHandler copy] autorelease];
+    NSArray *idsCopy = [[identifiers copy] autorelease];
+    [[SFPPrivateManager shared] fetchFriendsWithCompletion:^(NSArray *friendIDs, NSError *err) {
+        NSArray *players = [[SFPPrivateManager shared] cachedFriendPlayersForIDs:idsCopy];
+        if (cbCopy) {
+            cbCopy(players, nil);
+        }
+    }];
+}
+@end
+
+@implementation GKAchievement (SFPPrivateLogin)
+- (void)sfp_reportAchievementWithCompletionHandler:(void (^)(NSError *error))completionHandler {
+    if (completionHandler) {
+        void (^cbCopy)(NSError *) = [[completionHandler copy] autorelease];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cbCopy(nil);
+        });
+    }
+}
++ (void)sfp_loadAchievementsWithCompletionHandler:(void (^)(NSArray *achievements, NSError *error))completionHandler {
+    if (completionHandler) {
+        void (^cbCopy)(NSArray *, NSError *) = [[completionHandler copy] autorelease];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            cbCopy([NSArray array], nil);
+        });
+    }
+}
+@end
+
+// ============================================================================
+// Tweak Entry Point
+// ============================================================================
+__attribute__((constructor))
+static void SFPPrivateInitialize(void) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    NSLog(@"[SFPPrivate] Initializing Private Server Tweak inside %@", bid);
+
+    // 1. Price formatter, EnableDLC unlock, & iOS 7+ App Store receipt URL swizzles
+    sSFPMainBundle = [[NSBundle mainBundle] retain];
+    SFPSwizzleInstance([NSNumberFormatter class], @selector(stringFromNumber:), @selector(sfp_stringFromNumber:));
+    SFPSwizzleInstance([NSBundle class], @selector(objectForInfoDictionaryKey:), @selector(sfp_objectForInfoDictionaryKey:));
+    SEL receiptURLSel = NSSelectorFromString(@"appStoreReceiptURL");
+    if (receiptURLSel && [NSBundle instancesRespondToSelector:receiptURLSel]) {
+        SFPSwizzleInstance([NSBundle class], receiptURLSel, @selector(sfp_appStoreReceiptURL));
+    }
+
+    // 2. StoreKit swizzles (Playtime Store — zero Apple IAP)
+    SFPSwizzleInstance([SKProductsRequest class], @selector(initWithProductIdentifiers:), @selector(sfp_initWithProductIdentifiers:));
+    SFPSwizzleInstance([SKProductsRequest class], @selector(start), @selector(sfp_start));
+    SFPSwizzleInstance([SKProductsRequest class], @selector(cancel), @selector(sfp_cancel));
+
+    SFPSwizzleClass([SKPayment class], @selector(paymentWithProduct:), @selector(sfp_paymentWithProduct:));
+    SFPSwizzleClass([SKPayment class], @selector(paymentWithProductIdentifier:), @selector(sfp_paymentWithProductIdentifier:));
+    SFPSwizzleClass([SKMutablePayment class], @selector(paymentWithProduct:), @selector(sfp_mutablePaymentWithProduct:));
+    SFPSwizzleClass([SKMutablePayment class], @selector(paymentWithProductIdentifier:), @selector(sfp_mutablePaymentWithProductIdentifier:));
+
+    SFPSwizzleClass([SKPaymentQueue class], @selector(canMakePayments), @selector(sfp_canMakePayments));
+    SFPSwizzleInstance([SKPaymentQueue class], @selector(addTransactionObserver:), @selector(sfp_addTransactionObserver:));
+    SFPSwizzleInstance([SKPaymentQueue class], @selector(removeTransactionObserver:), @selector(sfp_removeTransactionObserver:));
+    SFPSwizzleInstance([SKPaymentQueue class], @selector(transactions), @selector(sfp_transactions));
+    SFPSwizzleInstance([SKPaymentQueue class], @selector(addPayment:), @selector(sfp_addPayment:));
+    SFPSwizzleInstance([SKPaymentQueue class], @selector(finishTransaction:), @selector(sfp_finishTransaction:));
+    SFPSwizzleInstance([SKPaymentQueue class], @selector(restoreCompletedTransactions), @selector(sfp_restoreCompletedTransactions));
+
+    // 3. GameKit swizzles (Private Server Login + Party Boat Friends)
+    Class gkLocal = objc_getClass("GKLocalPlayer");
+    if (gkLocal) {
+        SFPSwizzleInstance(gkLocal, @selector(isAuthenticated), @selector(sfp_isAuthenticated));
+        SFPSwizzleInstance(gkLocal, @selector(isUnderage), @selector(sfp_isUnderage));
+        SFPSwizzleInstance(gkLocal, @selector(playerID), @selector(sfp_playerID));
+        SFPSwizzleInstance(gkLocal, @selector(alias), @selector(sfp_alias));
+        SFPSwizzleInstance(gkLocal, @selector(displayName), @selector(sfp_displayName));
+        SFPSwizzleInstance(gkLocal, @selector(friends), @selector(sfp_friends));
+        SFPSwizzleInstance(gkLocal, @selector(authenticateWithCompletionHandler:), @selector(sfp_authenticateWithCompletionHandler:));
+        SFPSwizzleInstance(gkLocal, @selector(authenticateHandler), @selector(sfp_authenticateHandler));
+        SFPSwizzleInstance(gkLocal, @selector(setAuthenticateHandler:), @selector(sfp_setAuthenticateHandler:));
+        SFPSwizzleInstance(gkLocal, @selector(loadFriendsWithCompletionHandler:), @selector(sfp_loadFriendsWithCompletionHandler:));
+        SEL loadFriendPlayersSel = NSSelectorFromString(@"loadFriendPlayersWithCompletionHandler:");
+        if (loadFriendPlayersSel) {
+            SFPSwizzleInstance(gkLocal, loadFriendPlayersSel, @selector(sfp_loadFriendPlayersWithCompletionHandler:));
+        }
+    }
+
+    Class gkPlayer = objc_getClass("GKPlayer");
+    if (gkPlayer) {
+        SFPSwizzleClass(gkPlayer, @selector(loadPlayersForIdentifiers:withCompletionHandler:), @selector(sfp_loadPlayersForIdentifiers:withCompletionHandler:));
+    }
+
+    Class gkAch = objc_getClass("GKAchievement");
+    if (gkAch) {
+        SFPSwizzleInstance(gkAch, @selector(reportAchievementWithCompletionHandler:), @selector(sfp_reportAchievementWithCompletionHandler:));
+        SFPSwizzleClass(gkAch, @selector(loadAchievementsWithCompletionHandler:), @selector(sfp_loadAchievementsWithCompletionHandler:));
+    }
+
+    // Touch singleton so lifecycle notifications register immediately
+    [SFPPrivateManager shared];
+    NSLog(@"[SFPPrivate] Hooks installed cleanly.");
+    [pool drain];
+}
