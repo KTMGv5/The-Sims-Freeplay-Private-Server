@@ -338,6 +338,19 @@ static BOOL SFPIsPlaytimeLocale(NSLocale *loc) {
 @end
 
 // ============================================================================
+// Landscape-Aware Pass-Through HUD Overlay View (iOS 6 & iOS 8 compatible)
+// ============================================================================
+@interface SFPHUDOverlayView : UIView
+@end
+
+@implementation SFPHUDOverlayView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return (hit == self) ? nil : hit;
+}
+@end
+
+// ============================================================================
 // Central Private Server Session, Playtime Heartbeat, Store & HUD Manager
 // ============================================================================
 typedef void (^SFPJSONCallback)(NSDictionary *json, NSError *error);
@@ -361,6 +374,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     NSTimer *_heartbeatTimer;
     NSURL *_lastReceiptFileURL;
 
+    SFPHUDOverlayView *_hudOverlay;
     UIButton *_hudPill;
     BOOL _pillHidden;
     BOOL _panelVisible;
@@ -418,6 +432,8 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 // Native iOS 6 / iOS 8 Login View Controller
 // ============================================================================
 @interface SFPLoginViewController : UIViewController <UITextFieldDelegate> {
+    UIScrollView *_scrollView;
+    UIView *_cardView;
     UITextField *_serverField;
     UITextField *_userField;
     UITextField *_passField;
@@ -443,6 +459,8 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     return self;
 }
 - (void)dealloc {
+    [_scrollView release];
+    [_cardView release];
     [_serverField release];
     [_userField release];
     [_passField release];
@@ -453,7 +471,14 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [super dealloc];
 }
 - (BOOL)shouldAutorotate { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation {
+    return UIInterfaceOrientationIsLandscape(orientation);
+}
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    UIInterfaceOrientation cur = [[UIApplication sharedApplication] statusBarOrientation];
+    return UIInterfaceOrientationIsLandscape(cur) ? cur : UIInterfaceOrientationLandscapeRight;
+}
 
 - (UITextField *)makeField:(NSString *)placeholder frame:(CGRect)f secure:(BOOL)sec text:(NSString *)val {
     UITextField *tf = [[UITextField alloc] initWithFrame:f];
@@ -488,19 +513,21 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.06f green:0.09f blue:0.16f alpha:0.97f];
 
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
-    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:scroll];
+    _scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    _scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_scrollView];
 
-    CGFloat w = MIN(self.view.bounds.size.width - 40.0f, 360.0f);
-    CGFloat x = (self.view.bounds.size.width - w) * 0.5f;
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, 24.0f, w, 330.0f)];
-    card.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
-    card.layer.cornerRadius = 12.0f;
-    card.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.5f].CGColor;
-    card.layer.borderWidth = 1.0f;
-    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    [scroll addSubview:card];
+    CGFloat landscapeW = MAX(self.view.bounds.size.width, self.view.bounds.size.height);
+    CGFloat w = MIN(landscapeW - 40.0f, 360.0f);
+    CGFloat x = MAX(12.0f, (self.view.bounds.size.width - w) * 0.5f);
+    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 20.0f, w, 330.0f)];
+    _cardView.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
+    _cardView.layer.cornerRadius = 12.0f;
+    _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.5f].CGColor;
+    _cardView.layer.borderWidth = 1.0f;
+    _cardView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    [_scrollView addSubview:_cardView];
+    UIView *card = _cardView;
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 14, w - 32, 26)];
     title.backgroundColor = [UIColor clearColor];
@@ -567,9 +594,19 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
                                     action:@selector(onCancel)];
     [card addSubview:cancelBtn];
 
-    scroll.contentSize = CGSizeMake(self.view.bounds.size.width, 380.0f);
-    [card release];
-    [scroll release];
+    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 376.0f);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (_scrollView && _cardView) {
+        CGFloat bw = self.view.bounds.size.width;
+        _scrollView.frame = self.view.bounds;
+        CGRect f = _cardView.frame;
+        f.origin.x = MAX(12.0f, (bw - f.size.width) * 0.5f);
+        _cardView.frame = f;
+        _scrollView.contentSize = CGSizeMake(bw, f.origin.y + f.size.height + 24.0f);
+    }
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -647,6 +684,8 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 // Native In-Game Control Panel (Opened by tapping floating SFP Pill)
 // ============================================================================
 @interface SFPControlPanelViewController : UIViewController {
+    UIScrollView *_scrollView;
+    UIView *_cardView;
     UILabel *_infoLabel;
     UILabel *_rewardStatusLabel;
 }
@@ -654,12 +693,21 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
 @implementation SFPControlPanelViewController
 - (void)dealloc {
+    [_scrollView release];
+    [_cardView release];
     [_infoLabel release];
     [_rewardStatusLabel release];
     [super dealloc];
 }
 - (BOOL)shouldAutorotate { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation {
+    return UIInterfaceOrientationIsLandscape(orientation);
+}
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    UIInterfaceOrientation cur = [[UIApplication sharedApplication] statusBarOrientation];
+    return UIInterfaceOrientationIsLandscape(cur) ? cur : UIInterfaceOrientationLandscapeRight;
+}
 
 - (UIButton *)btn:(NSString *)title frame:(CGRect)f bg:(UIColor *)bg action:(SEL)sel {
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -697,21 +745,23 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.14f alpha:0.96f];
 
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
-    scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:scroll];
+    _scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    _scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_scrollView];
 
-    CGFloat w = MIN(self.view.bounds.size.width - 32.0f, 380.0f);
-    CGFloat x = (self.view.bounds.size.width - w) * 0.5f;
+    CGFloat landscapeW = MAX(self.view.bounds.size.width, self.view.bounds.size.height);
+    CGFloat w = MIN(landscapeW - 32.0f, 380.0f);
+    CGFloat x = MAX(12.0f, (self.view.bounds.size.width - w) * 0.5f);
     CGFloat halfW = (w - 40.0f) * 0.5f;
 
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(x, 16.0f, w, 488.0f)];
-    card.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
-    card.layer.cornerRadius = 12.0f;
-    card.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.55f].CGColor;
-    card.layer.borderWidth = 1.0f;
-    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
-    [scroll addSubview:card];
+    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 16.0f, w, 464.0f)];
+    _cardView.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
+    _cardView.layer.cornerRadius = 12.0f;
+    _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.55f].CGColor;
+    _cardView.layer.borderWidth = 1.0f;
+    _cardView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
+    [_scrollView addSubview:_cardView];
+    UIView *card = _cardView;
 
     UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, w - 32, 24)];
     hdr.backgroundColor = [UIColor clearColor];
@@ -788,9 +838,19 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
                             bg:[UIColor colorWithRed:0.30f green:0.36f blue:0.45f alpha:1.0f]
                         action:@selector(onClose)]];
 
-    scroll.contentSize = CGSizeMake(self.view.bounds.size.width, 520.0f);
-    [card release];
-    [scroll release];
+    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 504.0f);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (_scrollView && _cardView) {
+        CGFloat bw = self.view.bounds.size.width;
+        _scrollView.frame = self.view.bounds;
+        CGRect f = _cardView.frame;
+        f.origin.x = MAX(12.0f, (bw - f.size.width) * 0.5f);
+        _cardView.frame = f;
+        _scrollView.contentSize = CGSizeMake(bw, f.origin.y + f.size.height + 24.0f);
+    }
 }
 
 - (void)redeemPack:(NSString *)key {
@@ -867,6 +927,14 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
                                                  selector:@selector(onAppDidEnterBackground)
                                                      name:UIApplicationDidEnterBackgroundNotification
                                                    object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(onOrientationChanged)
+                                                     name:UIApplicationDidChangeStatusBarOrientationNotification
+                                                   object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(onOrientationChanged)
+                                                     name:UIDeviceOrientationDidChangeNotification
+                                                   object:nil];
     }
     return self;
 }
@@ -885,6 +953,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [_friendsById release];
     [_netQueue release];
     [_lastReceiptFileURL release];
+    [_hudOverlay release];
     [_hudPill release];
     [_storedGCAuthHandler release];
     [super dealloc];
@@ -1192,6 +1261,67 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     _heartbeatTimer = nil;
 }
 
+- (void)onOrientationChanged {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self syncHUDOverlayLayout];
+    });
+    // Re-check briefly after rotation finishes so iOS 6 statusBarOrientation has settled
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self syncHUDOverlayLayout];
+    });
+}
+
+- (void)syncHUDOverlayLayout {
+    if (_pillHidden || !_hudOverlay) return;
+    UIWindow *win = [_hudOverlay window];
+    if (!win) {
+        win = [[UIApplication sharedApplication] keyWindow];
+        if (!win && [[[UIApplication sharedApplication] windows] count] > 0) {
+            win = [[[UIApplication sharedApplication] windows] objectAtIndex:0];
+        }
+    }
+    if (!win) return;
+
+    CGSize ws = win.bounds.size;
+    if (ws.width >= ws.height) {
+        // iOS 8+: UIWindow already rotates natively into landscape coordinate space
+        _hudOverlay.transform = CGAffineTransformIdentity;
+        _hudOverlay.frame = win.bounds;
+        _hudOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    } else {
+        // iOS 6 / iOS 7: UIWindow stays permanently in portrait (e.g. 320x480 on iPhone 3GS).
+        // Rotate our transparent pass-through overlay into the active landscape orientation.
+        _hudOverlay.autoresizingMask = UIViewAutoresizingNone;
+        CGFloat angle = (CGFloat)M_PI_2; // Default matches Info.plist UIInterfaceOrientationLandscapeRight
+        UIInterfaceOrientation orient = [[UIApplication sharedApplication] statusBarOrientation];
+        if (orient == UIInterfaceOrientationLandscapeLeft) {
+            angle = -(CGFloat)M_PI_2;
+        } else if (orient == UIInterfaceOrientationLandscapeRight) {
+            angle = (CGFloat)M_PI_2;
+        } else if (win.rootViewController && win.rootViewController.view) {
+            CGAffineTransform rt = win.rootViewController.view.transform;
+            CGFloat rvAngle = (CGFloat)atan2((double)rt.b, (double)rt.a);
+            if (fabs((double)rvAngle) > 0.5) {
+                angle = rvAngle;
+            }
+        }
+        _hudOverlay.transform = CGAffineTransformIdentity;
+        _hudOverlay.bounds = CGRectMake(0.0f, 0.0f, ws.height, ws.width);
+        _hudOverlay.center = CGPointMake(ws.width * 0.5f, ws.height * 0.5f);
+        _hudOverlay.transform = CGAffineTransformMakeRotation(angle);
+    }
+
+    if (_hudPill) {
+        CGSize os = _hudOverlay.bounds.size;
+        CGFloat halfW = _hudPill.bounds.size.width * 0.5f + 4.0f;
+        CGFloat halfH = _hudPill.bounds.size.height * 0.5f + 4.0f;
+        CGPoint c = _hudPill.center;
+        c.x = MAX(halfW, MIN(os.width - halfW, c.x));
+        c.y = MAX(halfH, MIN(os.height - halfH, c.y));
+        _hudPill.center = c;
+    }
+}
+
 - (void)ensureHUDPill {
     if (_pillHidden) return;
     UIWindow *win = [[UIApplication sharedApplication] keyWindow];
@@ -1200,10 +1330,25 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     }
     if (!win) return;
 
+    if (!_hudOverlay) {
+        _hudOverlay = [[SFPHUDOverlayView alloc] initWithFrame:win.bounds];
+        _hudOverlay.backgroundColor = [UIColor clearColor];
+        _hudOverlay.opaque = NO;
+        _hudOverlay.userInteractionEnabled = YES;
+    }
+    if ([_hudOverlay superview] != win) {
+        [win addSubview:_hudOverlay];
+    }
+    [self syncHUDOverlayLayout];
+
     if (!_hudPill) {
-        CGFloat x = MAX(10.0f, win.bounds.size.width - 134.0f);
+        CGSize os = _hudOverlay.bounds.size;
+        CGFloat pillW = 124.0f;
+        CGFloat pillH = 28.0f;
+        CGFloat x = MAX(10.0f, os.width - pillW - 10.0f);
+        CGFloat y = (os.height <= 400.0f) ? 10.0f : 22.0f;
         _hudPill = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
-        _hudPill.frame = CGRectMake(x, 22.0f, 124.0f, 28.0f);
+        _hudPill.frame = CGRectMake(x, y, pillW, pillH);
         _hudPill.backgroundColor = [UIColor colorWithRed:0.06f green:0.12f blue:0.22f alpha:0.82f];
         _hudPill.layer.cornerRadius = 14.0f;
         _hudPill.layer.borderWidth = 1.0f;
@@ -1216,10 +1361,11 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         [_hudPill addGestureRecognizer:pan];
         [pan release];
     }
-    if ([_hudPill superview] != win) {
-        [win addSubview:_hudPill];
+    if ([_hudPill superview] != _hudOverlay) {
+        [_hudOverlay addSubview:_hudPill];
     }
-    [win bringSubviewToFront:_hudPill];
+    [win bringSubviewToFront:_hudOverlay];
+    [_hudOverlay bringSubviewToFront:_hudPill];
     [self updateHUDPill];
 }
 
@@ -1228,8 +1374,10 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     if (!superv) return;
     CGPoint delta = [pan translationInView:superv];
     CGPoint c = _hudPill.center;
-    c.x = MAX(66.0f, MIN(superv.bounds.size.width - 66.0f, c.x + delta.x));
-    c.y = MAX(22.0f, MIN(superv.bounds.size.height - 22.0f, c.y + delta.y));
+    CGFloat halfW = _hudPill.bounds.size.width * 0.5f + 4.0f;
+    CGFloat halfH = _hudPill.bounds.size.height * 0.5f + 4.0f;
+    c.x = MAX(halfW, MIN(superv.bounds.size.width - halfW, c.x + delta.x));
+    c.y = MAX(halfH, MIN(superv.bounds.size.height - halfH, c.y + delta.y));
     _hudPill.center = c;
     [pan setTranslation:CGPointZero inView:superv];
 }
@@ -1247,6 +1395,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)hideHUDPill {
     _pillHidden = YES;
     [_hudPill removeFromSuperview];
+    [_hudOverlay removeFromSuperview];
 }
 
 - (void)presentLoginFrom:(UIViewController *)presenter completion:(SFPLoginDoneBlock)done {
