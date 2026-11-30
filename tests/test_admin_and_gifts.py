@@ -3,6 +3,7 @@ In-Game HTML Popups (64), and Cloud Saves (10508/10509 + PUT/GET/Clone)."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 from pathlib import Path
 from urllib.parse import urlparse
@@ -235,10 +236,14 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         mid1, _ = _cc_sync(client, member_id=0xFFFFFFFF, subsyncs=[], client_strings=dev1)
         mid2, _ = _cc_sync(client, member_id=0xFFFFFFFF, subsyncs=[], client_strings=dev2)
 
-        # 1. Request upload URL via SubSync 10509
+        # 1. Request upload URL via SubSync 10509 (client sends Base64 MD5 + meta_db)
+        save_payload = b"SIMS-FREEPLAY-SAVE-PAYLOAD-TEST-DATA" * 64
+        expected_md5 = hashlib.md5(save_payload).hexdigest()
+        expected_md5_b64 = base64.b64encode(hashlib.md5(save_payload).digest()).decode("ascii")
+
         req_up = BinaryWriter()
-        req_up.write_string("ios")
-        req_up.write_string("savegame.sav")
+        req_up.write_string(expected_md5_b64)
+        req_up.write_string("U0JJTg==")
         _, [up_blob] = _cc_sync(
             client,
             member_id=mid1,
@@ -249,8 +254,6 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         assert upload_url == f"http://cdn.skum.eamobile.com/cloudsave/upload/{mid1}/ios"
 
         # 2. Client PUTs save payload with S3 metadata headers
-        save_payload = b"SIMS-FREEPLAY-SAVE-PAYLOAD-TEST-DATA" * 64
-        expected_md5 = hashlib.md5(save_payload).hexdigest()
         up_path = urlparse(upload_url).path
         r_put = client.put(
             up_path,
@@ -264,7 +267,8 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         assert r_put.status_code == 200
         assert r_put.headers["etag"] == f'"{expected_md5}"'
 
-        # 3. Request download URLs via SubSync 10508
+        # 3. Request download URLs via SubSync 10508 -> always 4 platform (head_url, get_url) pairs;
+        # index 2 is the unified cross-platform save slot, indices 0/1/3 return 404 (empty).
         req_dl = BinaryWriter()
         req_dl.write_u32(0)  # self
         _, [dl_blob] = _cc_sync(
@@ -274,10 +278,14 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
             client_strings=dev1,
         )
         dr = BinaryReader(dl_blob)
-        assert dr.read_u32() == 1
-        assert dr.read_string() == "ios"
-        download_url = dr.read_string()
+        assert dr.read_u32() == 4
+        pairs = [(dr.read_string(), dr.read_string()) for _ in range(4)]
         assert dr.eof()
+        head_url, download_url = pairs[2]
+        assert head_url == f"http://cdn.skum.eamobile.com/cloudsave/download/{mid1}/ios"
+        assert download_url == head_url
+        assert client.head(urlparse(pairs[0][0]).path).status_code == 404
+        assert client.head(urlparse(pairs[1][0]).path).status_code == 404
 
         # 4. Client HEAD + GET save payload and metadata headers
         dl_path = urlparse(download_url).path
@@ -285,7 +293,7 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         assert r_head.status_code == 200
         assert r_head.headers["x-amz-meta-device-name"] == "Alice iPad 4"
         assert r_head.headers["x-amz-meta-savegame-version-number"] == "5261"
-        assert r_head.headers["x-amz-meta-content-md5"] == expected_md5
+        assert r_head.headers["x-amz-meta-content-md5"] == expected_md5_b64
 
         r_get = client.get(dl_path)
         assert r_get.status_code == 200
@@ -302,7 +310,7 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         )
         assert r_clone.status_code == 200
 
-        # Device 2 now gets its own download URL via SubSync 10508
+        # Device 2 now gets its own download URL at platform index 2 via SubSync 10508
         _, [dl_blob_2] = _cc_sync(
             client,
             member_id=mid2,
@@ -310,12 +318,28 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
             client_strings=dev2,
         )
         dr2 = BinaryReader(dl_blob_2)
-        assert dr2.read_u32() == 1
-        assert dr2.read_string() == "ios"
-        dl_url_2 = dr2.read_string()
+        assert dr2.read_u32() == 4
+        pairs2 = [(dr2.read_string(), dr2.read_string()) for _ in range(4)]
+        assert dr2.eof()
+        dl_url_2 = pairs2[2][1]
         assert client.get(urlparse(dl_url_2).path).content == save_payload
 
         # Admin backup download works too
         r_bak = client.get(f"/admin/saves/{save_id}/download")
         assert r_bak.status_code == 200
         assert r_bak.content == save_payload
+
+        # 6. Native v5.26.1 upload with x-amz-meta-db echoes x-amz-meta-db verbatim
+        # without injecting a conflicting hex x-amz-meta-content-md5 header
+        fake_sbin = base64.b64encode(b"SBIN\x03\x00\x00\x00device-name\x00iPad 4\x00").decode("ascii")
+        r_put_db = client.put(
+            f"/cloudsave/upload/{mid1}/ios",
+            content=save_payload,
+            headers={"x-amz-meta-db": fake_sbin},
+        )
+        assert r_put_db.status_code == 200
+        r_head_db = client.head(f"/cloudsave/download/{mid1}/ios")
+        assert r_head_db.status_code == 200
+        assert r_head_db.headers["x-amz-meta-db"] == fake_sbin
+        assert "x-amz-meta-content-md5" not in r_head_db.headers
+        assert r_head_db.headers["content-md5"] == expected_md5_b64

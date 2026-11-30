@@ -415,18 +415,12 @@ class CloudcellSyncHandler:
             return b""
 
         # 9d. Cloud Save: SubSyncGetUploadUrl (10509 / 0x290d)
-        # Verified at 0x607bd8 (req: str field1, str field2) & 0x607c40 (resp: str upload_url)
+        # Verified at 0x607bd8 (req: str content_md5_b64, str x_amz_meta_db_b64)
+        # & 0x607c40 (resp: str upload_url).
+        # Every upload overwrites the member's canonical "ios" cloud-save slot rather
+        # than spawning a new slot per Content-MD5 hash.
         if sid == SUBSYNC_GET_UPLOAD_URL:
             slot_key = "ios"
-            if sub.payload:
-                try:
-                    pr = BinaryReader(sub.payload)
-                    s1 = pr.read_string() if pr.remaining >= 4 else ""
-                    s2 = pr.read_string() if pr.remaining >= 4 else ""
-                    candidate = (s1 or s2 or "ios").strip()
-                    slot_key = _SAFE_SLOT_RE.sub("_", candidate)[:64] or "ios"
-                except BinaryBlobError:
-                    slot_key = "ios"
             base = (
                 self.settings.public_base_url.rstrip("/")
                 if self.settings.routing_mode == "single_host"
@@ -438,8 +432,17 @@ class CloudcellSyncHandler:
             return w.to_bytes()
 
         # 9e. Cloud Save: SubSyncGetDownloadUrls (10508 / 0x290c)
-        # Verified at 0x606814 (req: u32 has_target, [u32 target_id])
-        # & 0x6068c4 (resp: u32 count, count * (str slot_key, str url))
+        # Verified from ARM disassembly at 0x606814 (req: u32 has_target, [u32 target_id]),
+        # 0x6068c4 (resp: u32 count, count * (str head_url, str get_url)),
+        # 0x610f50 (SavegameHelper::OnGetDownloadUrls indexes vector[2].first unconditionally!),
+        # 0x6116cc (loops legacy platforms 0..1 via vector[p].first), and
+        # 0x611dd4 (GetDownloadUrlForPlatform returns vector[p].second for HTTP GET).
+        #
+        # Always return 4 platform slots (0..3) so vector[2] is always in bounds:
+        #   - Slot 2 (unified cross-platform save): points to the target member's latest
+        #     save (or "ios" -> 404 when no save exists yet, which 0x4df038 treats as empty).
+        #   - Slots 0, 1, 3 (legacy platform fallbacks): point to non-existent legacy slots
+        #     (404 -> valid=false, zero error popups and no duplicate entries).
         if sid == SUBSYNC_GET_DOWNLOAD_URLS:
             target_member_id = member_id
             if len(sub.payload) >= 4:
@@ -453,22 +456,24 @@ class CloudcellSyncHandler:
                 except BinaryBlobError:
                     pass
             saves = self.storage.list_cloud_saves(member_id=target_member_id)
+            active_slot = str(saves[0]["slot_key"]) if saves else "ios"
             base = (
                 self.settings.public_base_url.rstrip("/")
                 if self.settings.routing_mode == "single_host"
                 else "http://cdn.skum.eamobile.com"
             )
-            w.write_u32(len(saves))
-            for sv in saves:
-                slot = str(sv["slot_key"])
+            w.write_u32(4)
+            for platform_idx in range(4):
+                slot = active_slot if platform_idx == 2 else f"legacy_p{platform_idx}"
                 url = f"{base}/cloudsave/download/{target_member_id}/{slot}"
-                w.write_string(slot)
-                w.write_string(url)
+                w.write_string(url)  # first: HEAD metadata check URL
+                w.write_string(url)  # second: GET savegame download URL
             logger.info(
-                "SubSyncGetDownloadUrls (10508) member=%d target=%d -> %d save(s)",
+                "SubSyncGetDownloadUrls (10508) member=%d target=%d -> slot=%s (has_save=%s)",
                 member_id,
                 target_member_id,
-                len(saves),
+                active_slot,
+                bool(saves),
             )
             return w.to_bytes()
 

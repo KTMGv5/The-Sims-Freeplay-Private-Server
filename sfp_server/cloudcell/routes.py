@@ -103,12 +103,27 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
             for k, v in request.headers.items()
             if k.lower().startswith("x-amz-meta-")
         }
-        extra_meta.setdefault("x-amz-meta-content-md5", md5_hex)
+        has_meta_db = bool(extra_meta.get("x-amz-meta-db"))
+        if not has_meta_db:
+            extra_meta.setdefault("x-amz-meta-content-md5", md5_b64)
         device_name = extra_meta.get("x-amz-meta-device-name", "")
         uploaded_hdr = extra_meta.get(
             "x-amz-meta-uploaded", str(int(sync_handler.settings.current_server_time()))
         )
         save_ver = extra_meta.get("x-amz-meta-savegame-version-number", "")
+        # Extract friendly device-name from SBIN x-amz-meta-db if present (for Admin UI)
+        if has_meta_db and not device_name:
+            try:
+                raw_db = base64.b64decode(extra_meta["x-amz-meta-db"])
+                marker = b"device-name\x00"
+                pos = raw_db.find(marker)
+                if pos != -1:
+                    start = pos + len(marker)
+                    end = raw_db.find(b"\x00", start)
+                    if end > start:
+                        device_name = raw_db[start:end].decode("utf-8", errors="ignore")[:64]
+            except Exception:
+                pass
 
         sync_handler.storage.upsert_cloud_save(
             member_id=member_id,
@@ -151,21 +166,37 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
             "Content-Length": str(len(raw)),
             "ETag": f'"{md5_hex}"',
             "Content-MD5": md5_b64,
-            "x-amz-meta-content-md5": md5_hex,
         }
+        stored_meta: dict[str, Any] = {}
         try:
-            stored_meta = json.loads(save.get("meta_json") or "{}")
-            for k, v in stored_meta.items():
-                if isinstance(k, str) and isinstance(v, str) and k.lower().startswith("x-amz-meta-"):
-                    headers[k] = v
+            parsed_meta = json.loads(save.get("meta_json") or "{}")
+            if isinstance(parsed_meta, dict):
+                stored_meta = parsed_meta
         except (TypeError, ValueError):
             pass
-        if save.get("device_name"):
-            headers.setdefault("x-amz-meta-device-name", str(save["device_name"]))
-        if save.get("uploaded_header"):
-            headers.setdefault("x-amz-meta-uploaded", str(save["uploaded_header"]))
-        if save.get("savegame_version"):
-            headers.setdefault("x-amz-meta-savegame-version-number", str(save["savegame_version"]))
+
+        if stored_meta.get("x-amz-meta-db"):
+            # Echo the exact SBIN metadata blob uploaded by v5.26.1 (contains Base64
+            # content-md5, device-name, uploaded timestamp, version, platform, tiny-build).
+            # Do NOT inject a synthetic hex x-amz-meta-content-md5 header, which would
+            # overwrite the Base64 MD5 and trigger "MD5 mismatch in downloaded file."
+            headers["x-amz-meta-db"] = str(stored_meta["x-amz-meta-db"])
+        else:
+            headers["x-amz-meta-content-md5"] = md5_b64
+            for k, v in stored_meta.items():
+                if (
+                    isinstance(k, str)
+                    and isinstance(v, str)
+                    and k.lower().startswith("x-amz-meta-")
+                    and k.lower() != "x-amz-meta-content-md5"
+                ):
+                    headers[k] = v
+            if save.get("device_name"):
+                headers.setdefault("x-amz-meta-device-name", str(save["device_name"]))
+            if save.get("uploaded_header"):
+                headers.setdefault("x-amz-meta-uploaded", str(save["uploaded_header"]))
+            if save.get("savegame_version"):
+                headers.setdefault("x-amz-meta-savegame-version-number", str(save["savegame_version"]))
 
         request.state.capture_note = (
             f"CloudSave {request.method} member={member_id} slot={safe_slot} bytes={len(raw)}"
