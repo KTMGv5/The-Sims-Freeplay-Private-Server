@@ -26,6 +26,8 @@
 #import <dlfcn.h>
 #import <math.h>
 #import <stdio.h>
+#import <stdlib.h>
+#import <string.h>
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -1398,21 +1400,20 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 }
 
 - (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError {
-    NSString *textCopy = [[text copy] autorelease];
+    NSString *textCopy = text ? [[NSString alloc] initWithString:text] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (_pillHidden) return;
+        if (_pillHidden) {
+            [textCopy release];
+            return;
+        }
         [_hudStatusText release];
-        _hudStatusText = [textCopy copy];
+        _hudStatusText = textCopy;
         _hudStatusExpiry = CFAbsoluteTimeGetCurrent() + duration;
         _hudStatusIsError = isError;
         _hudStatusSeq += 1;
         NSUInteger seq = _hudStatusSeq;
 
-        if (!_hudPill) {
-            [self ensureHUDPill];
-        } else {
-            [self updateHUDPill];
-        }
+        [self updateHUDPill];
 
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (_hudStatusSeq == seq) {
@@ -2068,6 +2069,20 @@ static SFPCFHTTPMessageGetResponseStatusCodeFn sOrigCFHTTPMessageGetResponseStat
 static volatile CFAbsoluteTime sLastDLCHitTime = 0.0;
 static volatile CFAbsoluteTime sLastProgressUpdate = 0.0;
 
+static void SFPPostHUDStatusC(const char *cstr, double duration, BOOL isError) {
+    if (!cstr || !cstr[0]) return;
+    char *copy = strdup(cstr);
+    if (!copy) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *msg = [[NSString alloc] initWithUTF8String:copy];
+        free(copy);
+        if (msg) {
+            [[SFPPrivateManager shared] setHUDStatus:msg duration:duration isError:isError];
+            [msg release];
+        }
+    });
+}
+
 static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc, CFHTTPMessageRef request) {
     CFReadStreamRef stream = sOrigCFReadStreamCreateForHTTPRequest
         ? sOrigCFReadStreamCreateForHTTPRequest(alloc, request)
@@ -2075,27 +2090,37 @@ static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc
     if (request) {
         CFURLRef url = CFHTTPMessageCopyRequestURL(request);
         if (url) {
-            NSString *path = [(NSURL *)url path];
-            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-            if (path.length > 0) {
-                if ([path rangeOfString:@"/fm-0036/manifest"].location != NSNotFound) {
-                    sLastDLCHitTime = now;
-                    [[SFPPrivateManager shared] setHUDStatus:@"DLC Check..." duration:4.0 isError:NO];
-                } else if ([path rangeOfString:@"/fm-0036/"].location != NSNotFound && [path hasSuffix:@".bin"]) {
-                    sLastDLCHitTime = now;
-                    if ((now - sLastProgressUpdate) > 0.6) {
-                        [[SFPPrivateManager shared] setHUDStatus:@"DLC Fetching..." duration:4.0 isError:NO];
+            CFStringRef pathCF = CFURLCopyPath(url);
+            if (pathCF) {
+                char pathBuf[512];
+                if (CFStringGetCString(pathCF, pathBuf, sizeof(pathBuf), kCFStringEncodingUTF8)) {
+                    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                    size_t plen = strlen(pathBuf);
+                    if (strstr(pathBuf, "/fm-0036/manifest") != NULL) {
+                        sLastDLCHitTime = now;
+                        SFPPostHUDStatusC("DLC Check...", 4.0, NO);
+                    } else if (strstr(pathBuf, "/fm-0036/") != NULL &&
+                               plen >= 4 &&
+                               pathBuf[plen - 4] == '.' &&
+                               pathBuf[plen - 3] == 'b' &&
+                               pathBuf[plen - 2] == 'i' &&
+                               pathBuf[plen - 1] == 'n') {
+                        sLastDLCHitTime = now;
+                        if ((now - sLastProgressUpdate) > 0.6) {
+                            SFPPostHUDStatusC("DLC Fetching...", 4.0, NO);
+                        }
+                    } else if (strstr(pathBuf, "/cloudsave/upload/") != NULL) {
+                        SFPPostHUDStatusC("Cloud Saving...", 4.0, NO);
+                    } else if (strstr(pathBuf, "/cloudsave/download/") != NULL &&
+                               strstr(pathBuf, "legacy_p") == NULL) {
+                        SFPPostHUDStatusC("Cloud Loading...", 3.0, NO);
+                    } else if (strstr(pathBuf, "/CC_Sync.php") != NULL &&
+                               (now - sSFPLaunchTime) < 20.0 &&
+                               (now - sLastDLCHitTime) > 3.0) {
+                        SFPPostHUDStatusC("Syncing...", 3.0, NO);
                     }
-                } else if ([path rangeOfString:@"/cloudsave/upload/"].location != NSNotFound) {
-                    [[SFPPrivateManager shared] setHUDStatus:@"Cloud Saving..." duration:4.0 isError:NO];
-                } else if ([path rangeOfString:@"/cloudsave/download/"].location != NSNotFound &&
-                           [path rangeOfString:@"legacy_p"].location == NSNotFound) {
-                    [[SFPPrivateManager shared] setHUDStatus:@"Cloud Loading..." duration:3.0 isError:NO];
-                } else if ([path rangeOfString:@"/CC_Sync.php"].location != NSNotFound &&
-                           (now - sSFPLaunchTime) < 20.0 &&
-                           (now - sLastDLCHitTime) > 3.0) {
-                    [[SFPPrivateManager shared] setHUDStatus:@"Syncing..." duration:3.0 isError:NO];
                 }
+                CFRelease(pathCF);
             }
             CFRelease(url);
         }
@@ -2126,17 +2151,21 @@ static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response)
                             sLastProgressUpdate = now;
                             double doneMB = (double)done / 1048576.0;
                             double totalMB = (double)total / 1048576.0;
-                            NSString *msg = (totalMB >= 2.0)
-                                ? [NSString stringWithFormat:@"DL %d%% (%.0f/%.0fM) %ld", pct, doneMB, totalMB, (long)code]
-                                : [NSString stringWithFormat:@"DL %d%% (%.1fM) %ld", pct, totalMB, (long)code];
-                            [[SFPPrivateManager shared] setHUDStatus:msg duration:3.0 isError:NO];
+                            char msgBuf[96];
+                            if (totalMB >= 2.0) {
+                                snprintf(msgBuf, sizeof(msgBuf), "DL %d%% (%.0f/%.0fM) %ld", pct, doneMB, totalMB, (long)code);
+                            } else {
+                                snprintf(msgBuf, sizeof(msgBuf), "DL %d%% (%.1fM) %ld", pct, totalMB, (long)code);
+                            }
+                            SFPPostHUDStatusC(msgBuf, 3.0, NO);
                         }
                     }
                 }
                 CFRelease(cr);
             } else if (code >= 400 && code != 404 && (now - sLastDLCHitTime) < 5.0) {
-                NSString *msg = [NSString stringWithFormat:@"DLC HTTP %ld", (long)code];
-                [[SFPPrivateManager shared] setHUDStatus:msg duration:4.0 isError:YES];
+                char msgBuf[64];
+                snprintf(msgBuf, sizeof(msgBuf), "DLC HTTP %ld", (long)code);
+                SFPPostHUDStatusC(msgBuf, 4.0, YES);
             }
         }
     }
@@ -2221,16 +2250,18 @@ static void SFPPrivateInitialize(void) {
         SFPSwizzleClass(gkAch, @selector(loadAchievementsWithCompletionHandler:), @selector(sfp_loadAchievementsWithCompletionHandler:));
     }
 
-    // 4. Read-only CFNetwork download progress hooks for HUD status display
-    SFPMSHookFunctionFn hookFn = (SFPMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
-    if (hookFn) {
-        void *createSym = dlsym(RTLD_DEFAULT, "CFReadStreamCreateForHTTPRequest");
-        if (createSym) {
-            hookFn(createSym, (void *)sfp_CFReadStreamCreateForHTTPRequest, (void **)&sOrigCFReadStreamCreateForHTTPRequest);
-        }
-        void *statusSym = dlsym(RTLD_DEFAULT, "CFHTTPMessageGetResponseStatusCode");
-        if (statusSym) {
-            hookFn(statusSym, (void *)sfp_CFHTTPMessageGetResponseStatusCode, (void **)&sOrigCFHTTPMessageGetResponseStatusCode);
+    // 4. Read-only CFNetwork download progress hooks for HUD status display (iOS 7+)
+    if (!sSFPIsLegacyIOS6) {
+        SFPMSHookFunctionFn hookFn = (SFPMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+        if (hookFn) {
+            void *createSym = dlsym(RTLD_DEFAULT, "CFReadStreamCreateForHTTPRequest");
+            if (createSym) {
+                hookFn(createSym, (void *)sfp_CFReadStreamCreateForHTTPRequest, (void **)&sOrigCFReadStreamCreateForHTTPRequest);
+            }
+            void *statusSym = dlsym(RTLD_DEFAULT, "CFHTTPMessageGetResponseStatusCode");
+            if (statusSym) {
+                hookFn(statusSym, (void *)sfp_CFHTTPMessageGetResponseStatusCode, (void **)&sOrigCFHTTPMessageGetResponseStatusCode);
+            }
         }
     }
 
