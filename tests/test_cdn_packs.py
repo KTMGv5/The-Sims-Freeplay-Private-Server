@@ -17,7 +17,14 @@ from sfp_server.cdn.pack import (
     verify_pack_file,
 )
 from sfp_server.cdn.routes import _safe_join
-from sfp_server.cdn.sbin import build_empty_manifest_sb, fnv1_32
+from sfp_server.cdn.sbin import (
+    build_empty_manifest_sb,
+    convert_sbin_event_buildable_costs_to_simoleons,
+    fnv1_32,
+    parse_sbin_chunks,
+    patch_sbin_community_event_buildables,
+    serialize_sbin,
+)
 from sfp_server.config import ServerSettings
 
 
@@ -203,4 +210,134 @@ def test_sbin_v3_empty_manifest_structure() -> None:
     assert struct.unpack_from("<II", chunks["DATA"], 28) == (0x0000000F, 0)
     assert chunks["CDAT"] == b"\x00version\x00files\x00\x00"
     assert len(chunks["CDAT"]) % 4 == 0
+
+
+def _build_string_chunks(strs: list[str]) -> tuple[bytes, bytes]:
+    chdr = bytearray()
+    cdat = bytearray()
+    for s in strs:
+        enc = s.encode("utf-8")
+        off = len(cdat)
+        cdat.extend(enc)
+        cdat.append(0)
+        chdr.extend(off.to_bytes(4, "little") + len(enc).to_bytes(4, "little"))
+    while len(cdat) % 4:
+        cdat.append(0)
+    return bytes(chdr), bytes(cdat)
+
+
+def test_patch_sbin_community_event_buildables_in_place() -> None:
+    import struct
+
+    strs = [
+        "",
+        "community_event_resources",
+        "only_build_during_community_event",
+        "construction_layout",
+        "EVENT_TROPICAL_ISLAND",
+        "_hud_construct_monument_build_ces",
+        "_hud_construct_building_build",
+    ]
+    chdr, cdat = _build_string_chunks(strs)
+
+    # Synthetic ot=1 dict with 3 entries using exact SBIN v3 <HHHH header layout:
+    # entry 0 @4:  (k=1 community_event_resources, ft=0x0d, voff=12, fe=0) -> u16 4 (len 2, next @14)
+    # entry 1 @14: (k=2 only_build_during_community_event, ft=0x09, voff=22, fe=0) -> u8 1 + pad (next @24)
+    # entry 2 @24: (k=3 construction_layout, ft=0x0d, voff=32, fe=0) -> u16 5 (next @34, pad to 36)
+    dict_bytes = bytearray()
+    dict_bytes.extend(struct.pack("<HH", 3, 34))
+    dict_bytes.extend(struct.pack("<HHHHH", 1, 0x0D, 12, 0, 4))
+    dict_bytes.extend(struct.pack("<HHHHBB", 2, 0x09, 22, 0, 1, 0))
+    dict_bytes.extend(struct.pack("<HHHHH", 3, 0x0D, 32, 0, 5))
+    dict_bytes.extend(b"\x00\x00")
+
+    raw = serialize_sbin(
+        3,
+        [
+            (b"ENUM", b""),
+            (b"STRU", b""),
+            (b"FIEL", b""),
+            (b"OHDR", struct.pack("<I", (0 << 3) | 1)),
+            (b"DATA", bytes(dict_bytes)),
+            (b"CHDR", chdr),
+            (b"CDAT", cdat),
+        ],
+    )
+    patched, count = patch_sbin_community_event_buildables(raw)
+    assert count == 3
+    assert len(patched) == len(raw)
+
+    _ver, chunks = parse_sbin_chunks(patched)
+    ch = {c.tag: c.payload for c in chunks}
+    data = ch[b"DATA"]
+    assert struct.unpack_from("<H", data, 12)[0] == 0
+    assert data[22] == 0
+    assert struct.unpack_from("<H", data, 32)[0] == 6  # _hud_construct_building_build
+
+
+def test_convert_sbin_event_buildable_costs_to_simoleons_in_place() -> None:
+    import struct
+
+    strs = [
+        "",
+        "BuildableLot",
+        "requirements",
+        "town_value",
+        "Requirement",
+        "req_type",
+        "count",
+        "resourceid",
+        "EVENT_RESOURCE_1",
+        "EVENT_RESOURCE_2",
+    ]
+    chdr, cdat = _build_string_chunks(strs)
+
+    stru = struct.pack("<HHH", 1, 0, 2) + struct.pack("<HHH", 4, 2, 3)
+    fiel = b"".join(
+        [
+            struct.pack("<HHHH", 2, 0x11, 0, 0),  # BuildableLot.requirements @0
+            struct.pack("<HHHH", 3, 0x05, 4, 0),  # BuildableLot.town_value @4
+            struct.pack("<HHHH", 5, 0x12, 0, 0),  # Requirement.req_type @0
+            struct.pack("<HHHH", 6, 0x05, 4, 0),  # Requirement.count @4
+            struct.pack("<HHHH", 7, 0x14, 8, 0),  # Requirement.resourceid @8
+        ]
+    )
+
+    # obj#0 (ot=0): BuildableLot referencing arr#1, town_value=25000 (len=12 padded)
+    obj0 = struct.pack("<H", 0) + struct.pack("<Ii", 1, 25000) + b"\x00\x00"
+    # obj#1 (ot=2): array of 2 Requirement structs (elem_type = (1<<16)|0x10)
+    elem_type = (1 << 16) | 0x10
+    obj1 = (
+        struct.pack("<II", elem_type, 2)
+        + struct.pack("<IiHH", 5, 8000, 8, 0)
+        + struct.pack("<IiH", 5, 2000, 9)
+    )
+    data = obj0 + obj1
+    ohdr = struct.pack("<II", (0 << 3) | 0, (len(obj0) << 3) | 2)
+
+    raw = serialize_sbin(
+        3,
+        [
+            (b"ENUM", b""),
+            (b"STRU", stru),
+            (b"FIEL", fiel),
+            (b"OHDR", ohdr),
+            (b"DATA", data),
+            (b"CHDR", chdr),
+            (b"CDAT", cdat),
+        ],
+    )
+    patched, converted = convert_sbin_event_buildable_costs_to_simoleons(raw)
+    assert converted == 1
+    assert len(patched) == len(raw)
+
+    _ver, chunks = parse_sbin_chunks(patched)
+    ch = {c.tag: c.payload for c in chunks}
+    new_data = ch[b"DATA"]
+    off1 = len(obj0)
+    et_after, cnt_after = struct.unpack_from("<II", new_data, off1)
+    assert et_after == elem_type
+    assert cnt_after == 1
+    rt, amt, rid = struct.unpack_from("<IiH", new_data, off1 + 8)
+    assert (rt, amt, rid) == (1, 25000, 0)
 

@@ -576,6 +576,9 @@ def clear_sbin_unlock_symbols(
         "UNLOCK_COM_EVENT_DAY_SPA",
         "UNLOCK_COM_EVENT_TROPICAL",
         "UNLOCK_COM_EVENT_COMMUNITY_TROPICAL",
+        "UNLOCK_EVENT_ISLAND_COM_PRIZE_PACK_2",
+        "UNLOCK_MAGIC_RAINFOREST_TICKET",
+        "UNLOCK_COM_EVENT_THUMBELINA",
     ),
 ) -> tuple[bytes, int]:
     """Clear specified `0x14` Symbol unlock fields (setting them to string index 0 `""`) in-place.
@@ -725,3 +728,189 @@ def disable_sbin_killswitches(
     if disabled == 0:
         return raw, 0
     return _rebuild_sbin_with_patched_data(raw, bytes(data)), disabled
+
+
+# Fixed byte sizes for SBIN dynamic dictionary (ot == 1) field types.
+_OT1_FIELD_SIZES: dict[int, int] = {
+    0x01: 1,
+    0x03: 1,
+    0x05: 4,
+    0x09: 1,
+    0x0A: 4,
+    0x0B: 4,
+    0x0D: 2,
+    0x0F: 4,
+    0x11: 4,
+    0x12: 4,
+    0x13: 4,
+    0x14: 2,
+    0x15: 2,
+}
+
+
+def patch_sbin_community_event_buildables(raw: bytes) -> tuple[bytes, int]:
+    """Patch `ot == 1` dynamic extra dicts in `published/data/objects.sb` in-place.
+
+    Clears `only_build_during_community_event` (`0`) and `community_event_resources` (`""`),
+    and switches `construction_layout` from `_hud_construct_monument_build_ces` (which opens
+    the retired live-event overlay) to `_hud_construct_building_build` so island buildables
+    (Tropical Romance & Magical Rainforest) show the standard construction confirmation screen.
+    Returns `(patched_bytes, count_of_entries_patched)`.
+    """
+    _ver, chunks = parse_sbin_chunks(raw)
+    ch = {c.tag: c.payload for c in chunks}
+    if b"OHDR" not in ch or b"DATA" not in ch or b"CHDR" not in ch or b"CDAT" not in ch:
+        return raw, 0
+
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    str_to_idx = {s: idx for idx, s in enumerate(strs)}
+    standard_layout_idx = str_to_idx.get("_hud_construct_building_build")
+    ces_layout_idx = str_to_idx.get("_hud_construct_monument_build_ces")
+
+    ohdr = ch[b"OHDR"]
+    data = bytearray(ch[b"DATA"])
+    objs = [
+        (struct.unpack_from("<I", ohdr, i * 4)[0] >> 3, struct.unpack_from("<I", ohdr, i * 4)[0] & 7)
+        for i in range(len(ohdr) // 4)
+    ]
+
+    patched = 0
+    for oid, (off, ot) in enumerate(objs):
+        if ot != 1:
+            continue
+        nxt = objs[oid + 1][0] if oid + 1 < len(objs) else len(data)
+        obj_len = nxt - off
+        if obj_len < 4:
+            continue
+        cnt, _total_sz = struct.unpack_from("<HH", data, off)
+        pos = 4
+        for _ in range(cnt):
+            if pos + 8 > obj_len:
+                break
+            k_idx, ftype, voff, _fe = struct.unpack_from("<HHHH", data, off + pos)
+            val_size = _OT1_FIELD_SIZES.get(ftype, 0)
+            if val_size == 0 or voff < pos + 8 or voff + val_size > obj_len:
+                break
+            key = strs[k_idx] if k_idx < len(strs) else ""
+            val_abs = off + voff
+            if key == "only_build_during_community_event" and ftype == 0x09:
+                if data[val_abs] != 0:
+                    data[val_abs] = 0
+                    patched += 1
+            elif key == "community_event_resources" and ftype in (0x0D, 0x14, 0x15):
+                if struct.unpack_from("<H", data, val_abs)[0] != 0:
+                    struct.pack_into("<H", data, val_abs, 0)
+                    patched += 1
+            elif (
+                key == "construction_layout"
+                and ftype in (0x0D, 0x14, 0x15)
+                and ces_layout_idx is not None
+                and standard_layout_idx is not None
+            ):
+                if struct.unpack_from("<H", data, val_abs)[0] == ces_layout_idx:
+                    struct.pack_into("<H", data, val_abs, standard_layout_idx)
+                    patched += 1
+            pos = (voff + val_size + 1) & ~1
+
+    if patched == 0:
+        return raw, 0
+    return _rebuild_sbin_with_patched_data(raw, bytes(data)), patched
+
+
+def convert_sbin_event_buildable_costs_to_simoleons(raw: bytes) -> tuple[bytes, int]:
+    """Convert `EVENT_RESOURCE_*` requirements in `published/data/buildable_lots.sb` to Simoleons.
+
+    Each `BuildableLot` whose `requirements` array begins with `req_type == 5` and a
+    `resourceid` starting with `EVENT_RESOURCE_` is updated in-place to a single
+    `req_type == 1` (Simoleons) requirement costing `max(1000, town_value)` with count=1.
+    Returns `(patched_bytes, count_of_lots_converted)`.
+    """
+    _ver, chunks = parse_sbin_chunks(raw)
+    ch = {c.tag: c.payload for c in chunks}
+    if b"STRU" not in ch or b"OHDR" not in ch or b"DATA" not in ch:
+        return raw, 0
+
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    stru, fiel, ohdr = ch[b"STRU"], ch[b"FIEL"], ch[b"OHDR"]
+    data = bytearray(ch[b"DATA"])
+
+    lot_layouts: dict[int, tuple[int, int]] = {}
+    req_layouts: dict[int, tuple[int, int, int]] = {}
+    for si in range(len(stru) // 6):
+        ni, fs, fc = struct.unpack_from("<HHH", stru, si * 6)
+        sname = strs[ni]
+        fields = {
+            strs[struct.unpack_from("<H", fiel, j * 8)[0]]: (
+                struct.unpack_from("<H", fiel, j * 8 + 2)[0],
+                struct.unpack_from("<H", fiel, j * 8 + 4)[0],
+            )
+            for j in range(fs, fs + fc)
+        }
+        if sname == "BuildableLot" and "requirements" in fields and "town_value" in fields:
+            lot_layouts[si] = (fields["requirements"][1], fields["town_value"][1])
+        elif sname == "Requirement" and {"req_type", "count", "resourceid"} <= fields.keys():
+            req_layouts[si] = (fields["req_type"][1], fields["count"][1], fields["resourceid"][1])
+
+    if not lot_layouts or not req_layouts:
+        return raw, 0
+
+    objs = [
+        (struct.unpack_from("<I", ohdr, i * 4)[0] >> 3, struct.unpack_from("<I", ohdr, i * 4)[0] & 7)
+        for i in range(len(ohdr) // 4)
+    ]
+
+    converted = 0
+    for oid, (off, ot) in enumerate(objs):
+        if ot != 0:
+            continue
+        nxt = objs[oid + 1][0] if oid + 1 < len(objs) else len(data)
+        if off + 2 > nxt:
+            continue
+        si = struct.unpack_from("<H", data, off)[0]
+        layout = lot_layouts.get(si)
+        if layout is None:
+            continue
+        req_off, tv_off = layout
+        if off + 2 + max(req_off, tv_off) + 4 > nxt:
+            continue
+        req_arr_id = struct.unpack_from("<I", data, off + 2 + req_off)[0]
+        town_value = struct.unpack_from("<i", data, off + 2 + tv_off)[0]
+        if req_arr_id >= len(objs):
+            continue
+
+        roff, rot = objs[req_arr_id]
+        rnxt = objs[req_arr_id + 1][0] if req_arr_id + 1 < len(objs) else len(data)
+        if rot != 2 or roff + 8 > rnxt:
+            continue
+        et, cnt = struct.unpack_from("<II", data, roff)
+        if (et & 0xFFFF) != 0x10 or cnt == 0:
+            continue
+        rsi = et >> 16
+        rlayout = req_layouts.get(rsi)
+        if rlayout is None:
+            continue
+        rt_fo, cnt_fo, res_fo = rlayout
+        r0 = roff + 8
+        if r0 + max(rt_fo + 4, cnt_fo + 4, res_fo + 2) > rnxt:
+            continue
+
+        req_type = struct.unpack_from("<I", data, r0 + rt_fo)[0]
+        res_idx = struct.unpack_from("<H", data, r0 + res_fo)[0]
+        res_name = strs[res_idx] if res_idx < len(strs) else ""
+        if req_type == 5 and res_name.startswith("EVENT_RESOURCE_"):
+            simoleon_cost = max(1000, town_value)
+            struct.pack_into("<I", data, roff + 4, 1)
+            struct.pack_into("<I", data, r0 + rt_fo, 1)
+            struct.pack_into("<i", data, r0 + cnt_fo, simoleon_cost)
+            struct.pack_into("<H", data, r0 + res_fo, 0)
+            converted += 1
+
+    if converted == 0:
+        return raw, 0
+    return _rebuild_sbin_with_patched_data(raw, bytes(data)), converted

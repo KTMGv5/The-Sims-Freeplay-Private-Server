@@ -25,7 +25,9 @@ from sfp_server.cdn.pack import build_datapush_pack, parse_asset_list_bytes, ver
 from sfp_server.cdn.sbin import (
     build_datapush_manifest_sb,
     clear_sbin_unlock_symbols,
+    convert_sbin_event_buildable_costs_to_simoleons,
     disable_sbin_killswitches,
+    patch_sbin_community_event_buildables,
     shift_sbin_event_dates,
 )
 from tools.convert_dlc_assets import (
@@ -57,8 +59,11 @@ UNLOCK_CLEAR_FILES = (
     "published/data/surfaces.sb",
     "published/data/cas_economy.sb",
     "published/data/cas_outfits.sb",
+    "published/data/actions.sb",
 )
 
+COMMUNITY_BUILDABLE_OBJECT_FILES = ("published/data/objects.sb",)
+COMMUNITY_BUILDABLE_LOT_FILES = ("published/data/buildable_lots.sb",)
 KILLSWITCH_DISABLE_FILES = ("published/data/killswitch.sb",)
 
 
@@ -105,33 +110,54 @@ def main() -> int:
         )
         print(f"      Reused {pf.name} ({len(al.assets):,} assets)")
 
-    print("[2/5] Patching SBIN event schedules (+10y), Day Spa / Island unlocks, & Draper ad killswitches...")
-    all_patch_rels = sorted(set(DATE_SHIFT_FILES) | set(UNLOCK_CLEAR_FILES) | set(KILLSWITCH_DISABLE_FILES))
+    print("[2/5] Patching SBIN event schedules (+10y), Day Spa / Island / Rainforest unlocks, buildables, & Draper killswitches...")
+    all_patch_rels = sorted(
+        set(DATE_SHIFT_FILES)
+        | set(UNLOCK_CLEAR_FILES)
+        | set(COMMUNITY_BUILDABLE_OBJECT_FILES)
+        | set(COMMUNITY_BUILDABLE_LOT_FILES)
+        | set(KILLSWITCH_DISABLE_FILES)
+    )
     event_entries: list[tuple[str, bytes]] = []
     patch_log: dict[str, dict] = {}
     for rel in all_patch_rels:
         raw = (ipa_root / rel).read_bytes()
         dates_shifted = 0
         unlocks_cleared = 0
+        buildables_patched = 0
+        event_costs_converted = 0
         killswitches_disabled = 0
         cur = raw
         if rel in DATE_SHIFT_FILES:
             cur, dates_shifted = shift_sbin_event_dates(cur, year_delta=args.year_delta)
         if rel in UNLOCK_CLEAR_FILES:
             cur, unlocks_cleared = clear_sbin_unlock_symbols(cur)
+        if rel in COMMUNITY_BUILDABLE_OBJECT_FILES:
+            cur, buildables_patched = patch_sbin_community_event_buildables(cur)
+        if rel in COMMUNITY_BUILDABLE_LOT_FILES:
+            cur, event_costs_converted = convert_sbin_event_buildable_costs_to_simoleons(cur)
         if rel in KILLSWITCH_DISABLE_FILES:
             cur, killswitches_disabled = disable_sbin_killswitches(cur)
-        assert dates_shifted > 0 or unlocks_cleared > 0 or killswitches_disabled > 0, f"No changes applied to {rel}"
+        assert (
+            dates_shifted > 0
+            or unlocks_cleared > 0
+            or buildables_patched > 0
+            or event_costs_converted > 0
+            or killswitches_disabled > 0
+        ), f"No changes applied to {rel}"
         dp_path = "/" + rel
         event_entries.append((dp_path, cur))
         patch_log[dp_path] = {
             "dates_shifted": dates_shifted,
             "unlocks_cleared": unlocks_cleared,
+            "buildables_patched": buildables_patched,
+            "event_costs_converted": event_costs_converted,
             "killswitches_disabled": killswitches_disabled,
         }
         print(
             f"      Patched {dp_path}: dates_shifted={dates_shifted}, "
-            f"unlocks_cleared={unlocks_cleared}, killswitches_disabled={killswitches_disabled}"
+            f"unlocks_cleared={unlocks_cleared}, buildables_patched={buildables_patched}, "
+            f"event_costs_converted={event_costs_converted}, killswitches_disabled={killswitches_disabled}"
         )
 
     print("[3/5] Scanning converted .m3g models for any extra unbundled textures in data-rip...")

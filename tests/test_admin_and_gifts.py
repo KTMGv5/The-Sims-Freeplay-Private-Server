@@ -15,7 +15,10 @@ from sfp_server.cloudcell.blob import BinaryReader, BinaryWriter, double_box, do
 from sfp_server.cloudcell.sync import (
     SUBSYNC_ACK_ADHOC_GIFTS,
     SUBSYNC_CLOUDCELL_ID,
+    SUBSYNC_EVENT_COUNTERS,
     SUBSYNC_FETCH_ADHOC_GIFTS,
+    SUBSYNC_FILE_REFRESH,
+    SUBSYNC_GAME_CONFIG,
     SUBSYNC_GET_DOWNLOAD_URLS,
     SUBSYNC_GET_UPLOAD_URL,
     SUBSYNC_IN_GAME_MESSAGE,
@@ -215,7 +218,9 @@ def test_admin_ui_users_gifts_and_messages(tmp_path: Path) -> None:
         mr = BinaryReader(msg_blob)
         assert mr.read_string() == "Hello"
         assert mr.read_string().startswith("msg-")
-        assert mr.read_string() == "<h1>Hi 3GS!</h1>"
+        body_3gs = mr.read_string()
+        assert body_3gs.lower().startswith("<!doctype html>")
+        assert "<h1>Hi 3GS!</h1>" in body_3gs
         assert mr.eof()
 
         _, [msg_blob_2] = _cc_sync(
@@ -343,3 +348,49 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         assert r_head_db.headers["x-amz-meta-db"] == fake_sbin
         assert "x-amz-meta-content-md5" not in r_head_db.headers
         assert r_head_db.headers["content-md5"] == expected_md5_b64
+
+
+def test_in_game_message_deferred_past_boot_batch(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, routing_mode="multi_domain")
+    dev = ["com.ea.sims3deluxe.ipad.inc", "CC", "ID-MSG", "iOS", "iPad3,4", "8.4.1", ""]
+
+    with TestClient(create_app(cfg)) as client:
+        mid, _ = _cc_sync(client, member_id=0xFFFFFFFF, subsyncs=[], client_strings=dev)
+
+        r_queue = client.post(
+            "/admin/messages",
+            json={"member_id": mid, "title": "Welcome", "html_body": "<h2>Hello Neighbor</h2>"},
+        )
+        assert r_queue.status_code == 200
+
+        # Early-boot sync batch containing 10663 (EVENT_COUNTERS) and 10631 (GAME_CONFIG)
+        # must defer delivery so the splash->town scene transition doesn't dismiss it.
+        _, boot_blobs = _cc_sync(
+            client,
+            member_id=mid,
+            subsyncs=[
+                (SUBSYNC_EVENT_COUNTERS, 1, 0, b""),
+                (SUBSYNC_IN_GAME_MESSAGE, 1, 0, b""),
+                (SUBSYNC_GAME_CONFIG, 1, 0, b""),
+            ],
+            client_strings=dev,
+        )
+        assert boot_blobs[1] == b""
+
+        # Subsequent in-game sync (without 10631/10663) delivers and wraps in HTML5 doc.
+        _, game_blobs = _cc_sync(
+            client,
+            member_id=mid,
+            subsyncs=[
+                (SUBSYNC_FILE_REFRESH, 1, 0, b""),
+                (SUBSYNC_IN_GAME_MESSAGE, 1, 0, b""),
+            ],
+            client_strings=dev,
+        )
+        mr = BinaryReader(game_blobs[1])
+        assert mr.read_string() == "Welcome"
+        assert mr.read_string().startswith("msg-")
+        body = mr.read_string()
+        assert body.lower().startswith("<!doctype html>")
+        assert "<h2>Hello Neighbor</h2>" in body
+        assert mr.eof()
