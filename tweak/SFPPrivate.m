@@ -18,11 +18,14 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <CFNetwork/CFNetwork.h>
 #import <QuartzCore/QuartzCore.h>
 #import <StoreKit/StoreKit.h>
 #import <GameKit/GameKit.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
 #import <math.h>
+#import <stdio.h>
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -378,6 +381,10 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
     SFPHUDOverlayView *_hudOverlay;
     UIButton *_hudPill;
+    NSString *_hudStatusText;
+    CFAbsoluteTime _hudStatusExpiry;
+    BOOL _hudStatusIsError;
+    NSUInteger _hudStatusSeq;
     BOOL _pillHidden;
     BOOL _panelVisible;
     void (^_storedGCAuthHandler)(UIViewController *, NSError *);
@@ -427,6 +434,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)presentControlPanel;
 - (void)ensureHUDPill;
 - (void)updateHUDPill;
+- (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError;
 - (void)hideHUDPill;
 @end
 
@@ -957,6 +965,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [_lastReceiptFileURL release];
     [_hudOverlay release];
     [_hudPill release];
+    [_hudStatusText release];
     [_storedGCAuthHandler release];
     [super dealloc];
 }
@@ -1356,6 +1365,10 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         _hudPill.layer.borderWidth = 1.0f;
         _hudPill.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.85f].CGColor;
         _hudPill.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        _hudPill.titleLabel.adjustsFontSizeToFitWidth = YES;
+        if ([_hudPill.titleLabel respondsToSelector:@selector(setMinimumScaleFactor:)]) {
+            _hudPill.titleLabel.minimumScaleFactor = 0.78f;
+        }
         [_hudPill setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         [_hudPill addTarget:self action:@selector(presentControlPanel) forControlEvents:UIControlEventTouchUpInside];
 
@@ -1384,13 +1397,65 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [pan setTranslation:CGPointZero inView:superv];
 }
 
+- (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError {
+    NSString *textCopy = [[text copy] autorelease];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (_pillHidden) return;
+        [_hudStatusText release];
+        _hudStatusText = [textCopy copy];
+        _hudStatusExpiry = CFAbsoluteTimeGetCurrent() + duration;
+        _hudStatusIsError = isError;
+        _hudStatusSeq += 1;
+        NSUInteger seq = _hudStatusSeq;
+
+        if (!_hudPill) {
+            [self ensureHUDPill];
+        } else {
+            [self updateHUDPill];
+        }
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (_hudStatusSeq == seq) {
+                [_hudStatusText release];
+                _hudStatusText = nil;
+                _hudStatusExpiry = 0.0;
+                _hudStatusIsError = NO;
+                [self updateHUDPill];
+            }
+        });
+    });
+}
+
 - (void)updateHUDPill {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!_hudPill) return;
-        NSString *txt = [self isLoggedIn]
-            ? [NSString stringWithFormat:@"SFP · %ld PT", (long)_playtimePoints]
-            : @"SFP · Sign In";
+        BOOL hasStatus = (_hudStatusText.length > 0 && CFAbsoluteTimeGetCurrent() < _hudStatusExpiry);
+        NSString *txt = hasStatus
+            ? _hudStatusText
+            : ([self isLoggedIn]
+                ? [NSString stringWithFormat:@"SFP · %ld PT", (long)_playtimePoints]
+                : @"SFP · Sign In");
         [_hudPill setTitle:txt forState:UIControlStateNormal];
+
+        if (hasStatus && _hudStatusIsError) {
+            _hudPill.layer.borderColor = [UIColor colorWithRed:0.97f green:0.35f blue:0.35f alpha:0.95f].CGColor;
+        } else if (hasStatus) {
+            _hudPill.layer.borderColor = [UIColor colorWithRed:0.98f green:0.75f blue:0.20f alpha:0.95f].CGColor;
+        } else {
+            _hudPill.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.85f].CGColor;
+        }
+
+        CGFloat targetW = hasStatus ? 178.0f : 124.0f;
+        CGRect f = _hudPill.frame;
+        if (fabs((double)(f.size.width - targetW)) > 0.5 && _hudOverlay) {
+            CGSize os = _hudOverlay.bounds.size;
+            CGFloat rightEdge = CGRectGetMaxX(f);
+            CGFloat newX = rightEdge - targetW;
+            if (os.width > 0.0f) {
+                newX = MAX(6.0f, MIN(os.width - targetW - 6.0f, newX));
+            }
+            _hudPill.frame = CGRectMake(newX, f.origin.y, targetW, f.size.height);
+        }
     });
 }
 
@@ -1992,6 +2057,93 @@ static void sfp_applicationWillResignActive(id self, SEL _cmd, UIApplication *ap
 }
 
 // ============================================================================
+// CFNetwork Live DLC / Sync Progress Observer (read-only HUD feedback)
+// ============================================================================
+typedef void (*SFPMSHookFunctionFn)(void *symbol, void *replace, void **result);
+typedef CFReadStreamRef (*SFPCFReadStreamCreateForHTTPRequestFn)(CFAllocatorRef alloc, CFHTTPMessageRef request);
+typedef CFIndex (*SFPCFHTTPMessageGetResponseStatusCodeFn)(CFHTTPMessageRef response);
+
+static SFPCFReadStreamCreateForHTTPRequestFn sOrigCFReadStreamCreateForHTTPRequest = NULL;
+static SFPCFHTTPMessageGetResponseStatusCodeFn sOrigCFHTTPMessageGetResponseStatusCode = NULL;
+static volatile CFAbsoluteTime sLastDLCHitTime = 0.0;
+static volatile CFAbsoluteTime sLastProgressUpdate = 0.0;
+
+static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc, CFHTTPMessageRef request) {
+    CFReadStreamRef stream = sOrigCFReadStreamCreateForHTTPRequest
+        ? sOrigCFReadStreamCreateForHTTPRequest(alloc, request)
+        : NULL;
+    if (request) {
+        CFURLRef url = CFHTTPMessageCopyRequestURL(request);
+        if (url) {
+            NSString *path = [(NSURL *)url path];
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (path.length > 0) {
+                if ([path rangeOfString:@"/fm-0036/manifest"].location != NSNotFound) {
+                    sLastDLCHitTime = now;
+                    [[SFPPrivateManager shared] setHUDStatus:@"DLC Check..." duration:4.0 isError:NO];
+                } else if ([path rangeOfString:@"/fm-0036/"].location != NSNotFound && [path hasSuffix:@".bin"]) {
+                    sLastDLCHitTime = now;
+                    if ((now - sLastProgressUpdate) > 0.6) {
+                        [[SFPPrivateManager shared] setHUDStatus:@"DLC Fetching..." duration:4.0 isError:NO];
+                    }
+                } else if ([path rangeOfString:@"/cloudsave/upload/"].location != NSNotFound) {
+                    [[SFPPrivateManager shared] setHUDStatus:@"Cloud Saving..." duration:4.0 isError:NO];
+                } else if ([path rangeOfString:@"/cloudsave/download/"].location != NSNotFound &&
+                           [path rangeOfString:@"legacy_p"].location == NSNotFound) {
+                    [[SFPPrivateManager shared] setHUDStatus:@"Cloud Loading..." duration:3.0 isError:NO];
+                } else if ([path rangeOfString:@"/CC_Sync.php"].location != NSNotFound &&
+                           (now - sSFPLaunchTime) < 20.0 &&
+                           (now - sLastDLCHitTime) > 3.0) {
+                    [[SFPPrivateManager shared] setHUDStatus:@"Syncing..." duration:3.0 isError:NO];
+                }
+            }
+            CFRelease(url);
+        }
+    }
+    return stream;
+}
+
+static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response) {
+    CFIndex code = sOrigCFHTTPMessageGetResponseStatusCode
+        ? sOrigCFHTTPMessageGetResponseStatusCode(response)
+        : 0;
+    if (response) {
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if ((now - sLastDLCHitTime) < 15.0) {
+            CFStringRef cr = CFHTTPMessageCopyHeaderFieldValue(response, CFSTR("Content-Range"));
+            if (cr) {
+                char buf[128];
+                if (CFStringGetCString(cr, buf, sizeof(buf), kCFStringEncodingUTF8)) {
+                    long long start = 0, end = 0, total = 0;
+                    if (sscanf(buf, "bytes %lld-%lld/%lld", &start, &end, &total) == 3 && total > 0) {
+                        long long done = end + 1;
+                        if (done < 0) done = 0;
+                        if (done > total) done = total;
+                        int pct = (int)((done * 100LL) / total);
+                        if (pct < 0) pct = 0;
+                        if (pct > 100) pct = 100;
+                        if (pct >= 100 || (now - sLastProgressUpdate) >= 0.25) {
+                            sLastProgressUpdate = now;
+                            double doneMB = (double)done / 1048576.0;
+                            double totalMB = (double)total / 1048576.0;
+                            NSString *msg = (totalMB >= 2.0)
+                                ? [NSString stringWithFormat:@"DL %d%% (%.0f/%.0fM) %ld", pct, doneMB, totalMB, (long)code]
+                                : [NSString stringWithFormat:@"DL %d%% (%.1fM) %ld", pct, totalMB, (long)code];
+                            [[SFPPrivateManager shared] setHUDStatus:msg duration:3.0 isError:NO];
+                        }
+                    }
+                }
+                CFRelease(cr);
+            } else if (code >= 400 && code != 404 && (now - sLastDLCHitTime) < 5.0) {
+                NSString *msg = [NSString stringWithFormat:@"DLC HTTP %ld", (long)code];
+                [[SFPPrivateManager shared] setHUDStatus:msg duration:4.0 isError:YES];
+            }
+        }
+    }
+    return code;
+}
+
+// ============================================================================
 // Tweak Entry Point
 // ============================================================================
 __attribute__((constructor))
@@ -2067,6 +2219,19 @@ static void SFPPrivateInitialize(void) {
     if (gkAch) {
         SFPSwizzleInstance(gkAch, @selector(reportAchievementWithCompletionHandler:), @selector(sfp_reportAchievementWithCompletionHandler:));
         SFPSwizzleClass(gkAch, @selector(loadAchievementsWithCompletionHandler:), @selector(sfp_loadAchievementsWithCompletionHandler:));
+    }
+
+    // 4. Read-only CFNetwork download progress hooks for HUD status display
+    SFPMSHookFunctionFn hookFn = (SFPMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (hookFn) {
+        void *createSym = dlsym(RTLD_DEFAULT, "CFReadStreamCreateForHTTPRequest");
+        if (createSym) {
+            hookFn(createSym, (void *)sfp_CFReadStreamCreateForHTTPRequest, (void **)&sOrigCFReadStreamCreateForHTTPRequest);
+        }
+        void *statusSym = dlsym(RTLD_DEFAULT, "CFHTTPMessageGetResponseStatusCode");
+        if (statusSym) {
+            hookFn(statusSym, (void *)sfp_CFHTTPMessageGetResponseStatusCode, (void **)&sOrigCFHTTPMessageGetResponseStatusCode);
+        }
     }
 
     // Touch singleton so lifecycle notifications register immediately
