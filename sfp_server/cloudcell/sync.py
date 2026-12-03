@@ -55,6 +55,11 @@ SUBSYNC_PURCHASE_LOG = 10704  # 0x29d0 (post-purchase transaction receipt teleme
 
 _SAFE_SLOT_RE = re.compile(r"[^a-zA-Z0-9._-]")
 
+
+def _cloud_save_slot_for_version(game_version: int) -> str:
+    """Isolate Cloud Save slots between v5.26.1 (`<= 2000` -> `ios`) and v119+ (`v119`)."""
+    return "ios" if game_version <= 2000 else "v119"
+
 SUBSYNC_NAMES: dict[int, str] = {
     SUBSYNC_ACHIEVEMENT_REFRESH: "ACHIEVEMENT_REFRESH",
     SUBSYNC_TEXT_REFRESH: "TEXT_REFRESH",
@@ -218,19 +223,24 @@ class CloudcellSyncHandler:
         self.settings = settings
         self.storage = storage
 
-    def handle_sync(self, raw_body: bytes) -> tuple[bytes, SyncRequest, int]:
+    def handle_sync(
+        self,
+        raw_body: bytes,
+        *,
+        request_base_url: str | None = None,
+    ) -> tuple[bytes, SyncRequest, int]:
         req = decode_sync_request(raw_body)
         client_key = "|".join(s for s in req.client_strings if s) or f"g{req.game_id}"
 
-        # If the client logged into our Private Server Login (GKLocalPlayer hook),
-        # its Game Center playerID (`G:sfp_<account_id>`) appears in auth_records.
+        # If the client logged into our Private Server Login (GKLocalPlayer / Android hook),
+        # its player ID (`G:sfp_<account_id>` or `sfp_<account_id>`) appears in auth_records.
         # Map the session to that Private Account's linked Cloudcell member_id so
         # Cloud Saves and Gifts roam seamlessly across all of the player's devices.
         account_member_id: int | None = None
         linked_account_id: int | None = None
         for rec in req.auth_records:
             for field_val in rec.fields:
-                if field_val.startswith("G:sfp_"):
+                if field_val.startswith("G:sfp_") or field_val.startswith("sfp_"):
                     acct = self.storage.get_private_account_by_gc_id(field_val)
                     if acct is not None:
                         linked_account_id = int(acct["account_id"])
@@ -257,6 +267,8 @@ class CloudcellSyncHandler:
                 sub,
                 member_id=member_id,
                 batch_subsync_ids=batch_subsync_ids,
+                game_version=req.game_version,
+                request_base_url=request_base_url,
             )
             responses.append(resp_blob)
 
@@ -273,6 +285,8 @@ class CloudcellSyncHandler:
         *,
         member_id: int,
         batch_subsync_ids: set[int] | None = None,
+        game_version: int = 1665,
+        request_base_url: str | None = None,
     ) -> bytes:
         sid = sub.subsync_type
         w = BinaryWriter()
@@ -448,18 +462,19 @@ class CloudcellSyncHandler:
         # 9d. Cloud Save: SubSyncGetUploadUrl (10509 / 0x290d)
         # Verified at 0x607bd8 (req: str content_md5_b64, str x_amz_meta_db_b64)
         # & 0x607c40 (resp: str upload_url).
-        # Every upload overwrites the member's canonical "ios" cloud-save slot rather
-        # than spawning a new slot per Content-MD5 hash.
+        # Version-isolated (`ios` for <= 2000 / v5.26.1, `v119` for > 2000) so newer saves
+        # cannot accidentally overwrite or downgrade-corrupt legacy iOS towns.
         if sid == SUBSYNC_GET_UPLOAD_URL:
-            slot_key = "ios"
-            base = (
-                self.settings.public_base_url.rstrip("/")
-                if self.settings.routing_mode == "single_host"
-                else "http://cdn.skum.eamobile.com"
-            )
+            slot_key = _cloud_save_slot_for_version(game_version)
+            if request_base_url:
+                base = request_base_url.rstrip("/")
+            elif self.settings.routing_mode == "single_host":
+                base = self.settings.public_base_url.rstrip("/")
+            else:
+                base = "http://cdn.skum.eamobile.com"
             upload_url = f"{base}/cloudsave/upload/{member_id}/{slot_key}"
             w.write_string(upload_url)
-            logger.info("SubSyncGetUploadUrl (10509) member=%d -> %s", member_id, upload_url)
+            logger.info("SubSyncGetUploadUrl (10509) member=%d ver=%d -> %s", member_id, game_version, upload_url)
             return w.to_bytes()
 
         # 9e. Cloud Save: SubSyncGetDownloadUrls (10508 / 0x290c)
@@ -471,7 +486,7 @@ class CloudcellSyncHandler:
         #
         # Always return 4 platform slots (0..3) so vector[2] is always in bounds:
         #   - Slot 2 (unified cross-platform save): points to the target member's latest
-        #     save (or "ios" -> 404 when no save exists yet, which 0x4df038 treats as empty).
+        #     version-compatible save (or slot -> 404 when none exists yet).
         #   - Slots 0, 1, 3 (legacy platform fallbacks): point to non-existent legacy slots
         #     (404 -> valid=false, zero error popups and no duplicate entries).
         if sid == SUBSYNC_GET_DOWNLOAD_URLS:
@@ -486,13 +501,15 @@ class CloudcellSyncHandler:
                             target_member_id = tid
                 except BinaryBlobError:
                     pass
-            saves = self.storage.list_cloud_saves(member_id=target_member_id)
-            active_slot = str(saves[0]["slot_key"]) if saves else "ios"
-            base = (
-                self.settings.public_base_url.rstrip("/")
-                if self.settings.routing_mode == "single_host"
-                else "http://cdn.skum.eamobile.com"
-            )
+            slot_key = _cloud_save_slot_for_version(game_version)
+            saves = self.storage.list_cloud_saves(member_id=target_member_id, slot_key=slot_key)
+            active_slot = str(saves[0]["slot_key"]) if saves else slot_key
+            if request_base_url:
+                base = request_base_url.rstrip("/")
+            elif self.settings.routing_mode == "single_host":
+                base = self.settings.public_base_url.rstrip("/")
+            else:
+                base = "http://cdn.skum.eamobile.com"
             w.write_u32(4)
             for platform_idx in range(4):
                 slot = active_slot if platform_idx == 2 else f"legacy_p{platform_idx}"
@@ -500,9 +517,10 @@ class CloudcellSyncHandler:
                 w.write_string(url)  # first: HEAD metadata check URL
                 w.write_string(url)  # second: GET savegame download URL
             logger.info(
-                "SubSyncGetDownloadUrls (10508) member=%d target=%d -> slot=%s (has_save=%s)",
+                "SubSyncGetDownloadUrls (10508) member=%d target=%d ver=%d -> slot=%s (has_save=%s)",
                 member_id,
                 target_member_id,
+                game_version,
                 active_slot,
                 bool(saves),
             )

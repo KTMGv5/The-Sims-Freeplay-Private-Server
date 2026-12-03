@@ -753,12 +753,26 @@ class ServerStorage:
             ).fetchone()
             return dict(row) if row is not None else None
 
-    def list_cloud_saves(self, member_id: int | None = None) -> list[dict[str, Any]]:
+    def list_cloud_saves(
+        self,
+        member_id: int | None = None,
+        slot_key: str | None = None,
+    ) -> list[dict[str, Any]]:
         with self._lock:
-            if member_id is not None:
+            if member_id is not None and slot_key is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM cloud_saves WHERE member_id = ? AND slot_key = ? ORDER BY updated_at DESC",
+                    (member_id, slot_key),
+                ).fetchall()
+            elif member_id is not None:
                 rows = self._conn.execute(
                     "SELECT * FROM cloud_saves WHERE member_id = ? ORDER BY updated_at DESC",
                     (member_id,),
+                ).fetchall()
+            elif slot_key is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM cloud_saves WHERE slot_key = ? ORDER BY updated_at DESC",
+                    (slot_key,),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
@@ -928,9 +942,12 @@ class ServerStorage:
 
     def get_private_account_by_gc_id(self, gc_player_id: str) -> dict[str, Any] | None:
         clean = (gc_player_id or "").strip()
-        if not clean.startswith("G:sfp_"):
+        if clean.startswith("G:sfp_"):
+            suffix = clean[6:]
+        elif clean.startswith("sfp_"):
+            suffix = clean[4:]
+        else:
             return None
-        suffix = clean[6:]
         if not suffix.isdigit():
             return None
         return self.get_private_account_by_id(int(suffix))

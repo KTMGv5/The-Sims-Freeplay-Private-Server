@@ -140,6 +140,22 @@ def create_cdn_router(settings: ServerSettings) -> APIRouter:
     def _adc_root() -> Path:
         return settings.assets_dir / "adc"
 
+    def _sfp_live_root() -> Path:
+        return settings.assets_dir / "sfp-live"
+
+    @router.api_route("/sfp/live/{asset_path:path}", methods=["GET", "HEAD"])
+    @router.api_route("/sfp/stage/{asset_path:path}", methods=["GET", "HEAD"])
+    async def serve_sfp_live(request: Request, asset_path: str) -> Response:
+        # Modern DataPush CDN endpoint used by v119+ (firemonkeys.akamaized.net/sfp/live).
+        target = _safe_join(_sfp_live_root(), asset_path)
+        if target is None:
+            return Response(status_code=400, content=b"Invalid path")
+        if target.is_file():
+            request.state.capture_note = f"CDN sfp-live HIT {asset_path}"
+            return _serve_file_with_range(request, target)
+        request.state.capture_note = f"CDN sfp-live MISS {asset_path}"
+        return Response(status_code=404, content=b"Not Found")
+
     @router.api_route("/fm-0036/{asset_path:path}", methods=["GET", "HEAD"])
     @router.api_route("/stage/fm-0036/{asset_path:path}", methods=["GET", "HEAD"])
     async def serve_fm0036(request: Request, asset_path: str) -> Response:

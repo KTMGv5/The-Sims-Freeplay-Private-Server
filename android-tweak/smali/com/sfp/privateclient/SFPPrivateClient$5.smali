@@ -1,0 +1,166 @@
+.class Lcom/sfp/privateclient/SFPPrivateClient$5;
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field final mAction:I
+.field final mJson:Lorg/json/JSONObject;
+.field final mStatusView:Landroid/widget/TextView;
+.field final mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+.field final mCallback:J
+
+.method constructor <init>(ILorg/json/JSONObject;Landroid/widget/TextView;Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;J)V
+    .locals 0
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mAction:I
+    iput-object p2, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mJson:Lorg/json/JSONObject;
+    iput-object p3, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mStatusView:Landroid/widget/TextView;
+    iput-object p4, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    iput-wide p5, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
+    return-void
+.end method
+
+.method public run()V
+    .locals 9
+
+    iget v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mAction:I
+    iget-object v1, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mJson:Lorg/json/JSONObject;
+
+    # Action 6: GooglePlayWorker.LoadFriendVector callback
+    const/4 v2, 0x6
+    if-ne v0, v2, :cond_not_friends
+
+    iget-object v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    if-eqz v2, :cond_ret_early
+    const/4 v3, 0x0
+    if-eqz v1, :cond_empty_friends
+    const-string v4, "friends"
+    invoke-virtual {v1, v4}, Lorg/json/JSONObject;->optJSONArray(Ljava/lang/String;)Lorg/json/JSONArray;
+    move-result-object v4
+    if-eqz v4, :cond_empty_friends
+
+    invoke-virtual {v4}, Lorg/json/JSONArray;->length()I
+    move-result v5
+    sput v5, Lcom/sfp/privateclient/SFPPrivateClient;->sFriendCount:I
+    new-array v6, v5, [Ljava/lang/String;
+    new-array v7, v5, [Ljava/lang/String;
+    const/4 v8, 0x0
+
+    :goto_loop
+    if-ge v8, v5, :cond_loop_done
+    invoke-virtual {v4, v8}, Lorg/json/JSONArray;->optJSONObject(I)Lorg/json/JSONObject;
+    move-result-object v3
+    if-eqz v3, :cond_next_f
+    const-string v0, "gc_player_id"
+    invoke-virtual {v3, v0}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    aput-object v0, v6, v8
+    const-string v0, "display_name"
+    invoke-virtual {v3, v0}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v0
+    aput-object v0, v7, v8
+
+    :cond_next_f
+    add-int/lit8 v8, v8, 0x1
+    goto :goto_loop
+
+    :cond_loop_done
+    const/4 v3, 0x1
+    iget-wide v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
+    move-object v4, v6
+    move-object v5, v7
+    move-wide v6, v0
+    invoke-virtual/range {v2 .. v7}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->sfpInvokeLoadFriendVector(Z[Ljava/lang/String;[Ljava/lang/String;J)V
+    return-void
+
+    :cond_empty_friends
+    const/4 v3, 0x0
+    new-array v4, v3, [Ljava/lang/String;
+    new-array v5, v3, [Ljava/lang/String;
+    const/4 v3, 0x1
+    iget-wide v6, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
+    invoke-virtual/range {v2 .. v7}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->sfpInvokeLoadFriendVector(Z[Ljava/lang/String;[Ljava/lang/String;J)V
+
+    :cond_ret_early
+    return-void
+
+    :cond_not_friends
+    const/4 v2, 0x0
+    if-eqz v1, :cond_no_json
+    const-string v3, "ok"
+    invoke-virtual {v1, v3, v2}, Lorg/json/JSONObject;->optBoolean(Ljava/lang/String;Z)Z
+    move-result v2
+
+    :cond_no_json
+    if-eqz v2, :cond_err_msg
+
+    invoke-static {v1}, Lcom/sfp/privateclient/SFPPrivateClient;->applyAccountJson(Lorg/json/JSONObject;)V
+
+    const/4 v3, 0x1
+    if-eq v0, v3, :cond_login_ok
+    const/4 v3, 0x2
+    if-ne v0, v3, :cond_chk_other
+
+    :cond_login_ok
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->notifyPendingLoginSuccess()V
+
+    :cond_chk_other
+    iget-object v3, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mStatusView:Landroid/widget/TextView;
+    if-eqz v3, :cond_done
+    const-string v4, "message"
+    invoke-virtual {v1, v4}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v4
+    if-eqz v4, :cond_summary
+    invoke-virtual {v4}, Ljava/lang/String;->length()I
+    move-result v5
+    if-lez v5, :cond_summary
+    new-instance v5, Ljava/lang/StringBuilder;
+    invoke-direct {v5}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v5, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v4, "\n"
+    invoke-virtual {v5, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->buildSummaryText()Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v5, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v5}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    return-void
+
+    :cond_summary
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->buildSummaryText()Ljava/lang/String;
+    move-result-object v4
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    return-void
+
+    :cond_err_msg
+    iget-object v3, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mStatusView:Landroid/widget/TextView;
+    if-eqz v3, :cond_done
+    const-string v4, "Request failed — check Server URL"
+    if-eqz v1, :cond_set_err
+    const-string v5, "detail"
+    invoke-virtual {v1, v5}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    if-eqz v5, :cond_try_err
+    invoke-virtual {v5}, Ljava/lang/String;->length()I
+    move-result v6
+    if-lez v6, :cond_try_err
+    move-object v4, v5
+    goto :cond_set_err
+
+    :cond_try_err
+    const-string v5, "error"
+    invoke-virtual {v1, v5}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v5
+    if-eqz v5, :cond_set_err
+    invoke-virtual {v5}, Ljava/lang/String;->length()I
+    move-result v6
+    if-lez v6, :cond_set_err
+    move-object v4, v5
+
+    :cond_set_err
+    invoke-virtual {v3, v4}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+
+    :cond_done
+    return-void
+.end method

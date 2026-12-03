@@ -16,6 +16,28 @@ from sfp_server.cloudcell.sync import CloudcellSyncHandler
 
 logger = logging.getLogger("sfp.cloudcell.routes")
 _SAFE_SLOT_RE = re.compile(r"[^a-zA-Z0-9._-]")
+_LEGACY_EA_HOST_SUFFIXES = (
+    "cloudcell.com",
+    "eamobile.com",
+    "ea.com",
+    "akamaized.net",
+    "akamaihd.net",
+    "tnt-ea.com",
+)
+
+
+def _direct_request_base_url(request: Request) -> str | None:
+    """Return `scheme://host` if the client connected directly (IP/custom domain), else None."""
+    raw_host = request.headers.get("host", "").strip()
+    if not raw_host:
+        return None
+    hostname = raw_host.split(":", 1)[0].lower()
+    if hostname == "testserver" or any(
+        hostname == s or hostname.endswith("." + s) for s in _LEGACY_EA_HOST_SUFFIXES
+    ):
+        return None
+    scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    return f"{scheme}://{raw_host}"
 
 # Valid 1x1 transparent GIF for http://www.firemonkeys.com.au/_.gif
 TRANSPARENT_GIF_1X1 = (
@@ -34,7 +56,10 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
         if not body:
             return Response(status_code=400, content=b"empty sync payload")
         try:
-            resp_bytes, parsed_req, member_id = sync_handler.handle_sync(body)
+            resp_bytes, parsed_req, member_id = sync_handler.handle_sync(
+                body,
+                request_base_url=_direct_request_base_url(request),
+            )
         except BinaryBlobError as exc:
             logger.warning("Invalid CC_Sync.php payload (%d bytes): %s", len(body), exc)
             return Response(status_code=400, content=f"invalid blob: {exc}".encode("utf-8"))

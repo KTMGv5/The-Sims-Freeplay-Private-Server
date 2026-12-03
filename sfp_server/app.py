@@ -176,9 +176,28 @@ def create_app(settings: ServerSettings | None = None) -> FastAPI:
             ).encode("utf-8"),
         )
 
+    @app.get("/android/sfp-private.apk", tags=["android"])
+    async def download_android_apk() -> Response:
+        apk_path = cfg.data_dir / "android" / "sfp-v119-private.apk"
+        if not apk_path.is_file():
+            return Response(status_code=404, content=b"Patched Android APK not built yet")
+        return Response(
+            content=apk_path.read_bytes(),
+            media_type="application/vnd.android.package-archive",
+            headers={"Content-Disposition": 'attachment; filename="sfp-v119-private.apk"'},
+        )
+
     @app.api_route("/{fallback_path:path}", methods=["GET", "HEAD", "POST"])
     async def host_aware_asset_fallback(request: Request, fallback_path: str) -> Response:
         host = request.headers.get("host", "").split(":")[0].lower()
+        # Modern Glu/EA telemetry & identity endpoints (v119+)
+        if host.endswith(".glulive.com") or host.endswith(".ea-mct-live.com"):
+            request.state.capture_note = f"Glu/EA stub ({request.method} /{fallback_path})"
+            return Response(
+                status_code=200,
+                content=b"" if request.method == "HEAD" else b"{}",
+                media_type="application/json",
+            )
         # Block PopCap/EA Draper interstitial ad servers so retired VIP upsell popups never appear
         if "draper." in host or host.endswith(".popcap.com"):
             request.state.capture_note = f"Draper ad server blocked ({request.method} /{fallback_path})"

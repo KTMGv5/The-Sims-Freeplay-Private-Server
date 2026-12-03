@@ -1,0 +1,237 @@
+"""Tests for v119.0.286149 Cloud Save isolation, direct-host URLs, CDN routes, smali, & APK v1/v2 signer."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from sfp_server.app import create_app
+from sfp_server.cloudcell.blob import BinaryReader, BinaryWriter, double_box, double_unbox
+from sfp_server.cloudcell.sync import (
+    SUBSYNC_BULK_REQUEST,
+    SUBSYNC_GET_DOWNLOAD_URLS,
+    SUBSYNC_GET_UPLOAD_URL,
+)
+from sfp_server.config import ServerSettings
+from tools.apk_signer import (
+    ensure_signing_keypair,
+    sign_apk_v1_v2,
+    verify_apk_v2_signature,
+)
+
+
+def _cc_sync(
+    client: TestClient,
+    *,
+    member_id: int,
+    game_version: int,
+    subsyncs: list[tuple[int, int, int, bytes]],
+    auth_records: list[tuple[int, list[str]]] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, list[bytes]]:
+    w = BinaryWriter()
+    w.write_u32(31)
+    w.write_u32(36)
+    w.write_u32(game_version)
+    w.write_u32(1)
+    for s in ["com.ea.games.simsfreeplay_na", "AA", "ID-AND", "Android", "Pixel", "14", ""]:
+        w.write_string(s)
+    w.write_u32(0)
+    recs = auth_records or []
+    w.write_u32(len(recs))
+    for atype, flds in recs:
+        w.write_u32(atype)
+        for idx in range(4):
+            w.write_string(flds[idx] if idx < len(flds) else "")
+    w.write_u32(member_id)
+    for sid, ver, flag, payload in subsyncs:
+        w.write_u32(sid)
+        w.write_u32(ver)
+        w.write_u32(flag)
+        w.write_sub_blob(payload)
+
+    resp = client.post("/CC_Sync.php", content=double_box(w.to_bytes(), xor_seed=0x21), headers=headers or {})
+    assert resp.status_code == 200
+    r = BinaryReader(double_unbox(resp.content))
+    assert r.read_u32() == 1
+    _cfg_ver = r.read_u32()
+    out_mid = r.read_u32()
+    _b1 = r.read_bool()
+    _b2 = r.read_bool()
+    blobs = [r.read_sub_blob() for _ in subsyncs]
+    assert r.read_u32() == 0
+    assert r.eof()
+    return out_mid, blobs
+
+
+def test_cloud_save_version_isolation_and_direct_host_urls(tmp_path: Path) -> None:
+    cfg = ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        routing_mode="multi_domain",
+    )
+
+    with TestClient(create_app(cfg)) as client:
+        # Register a private account so Android & iOS share the same Cloudcell member_id
+        r_reg = client.post(
+            "/private/register",
+            json={"username": "playerone", "password": "secret-password-123"},
+        )
+        assert r_reg.status_code == 200
+        gc_id = r_reg.json()["account"]["gc_player_id"]  # "G:sfp_1"
+
+        # 1. Legacy v5.26.1 (ver=1665) over multi_domain Host -> uses "ios" slot & cdn.skum.eamobile.com
+        req_up = BinaryWriter()
+        req_up.write_string("AAAA")
+        req_up.write_string("U0JJTg==")
+        mid_ios, [up_ios] = _cc_sync(
+            client,
+            member_id=0xFFFFFFFF,
+            game_version=1665,
+            subsyncs=[(SUBSYNC_GET_UPLOAD_URL, 1, 0, req_up.to_bytes())],
+            auth_records=[(1, [gc_id, "", "", ""])],
+            headers={"Host": "0036-connect.cloudcell.com"},
+        )
+        url_ios = BinaryReader(up_ios).read_string()
+        assert url_ios == f"http://cdn.skum.eamobile.com/cloudsave/upload/{mid_ios}/ios"
+        assert client.put(
+            f"/cloudsave/upload/{mid_ios}/ios",
+            content=b"SAVE_V5261_TOWN",
+        ).status_code == 200
+
+        # 2. Modern v119 (ver=11900) connecting directly via LAN IP Host -> uses "v119" slot & LAN Host
+        mid_119, [up_119] = _cc_sync(
+            client,
+            member_id=0xFFFFFFFF,
+            game_version=11900,
+            subsyncs=[(SUBSYNC_GET_UPLOAD_URL, 1, 0, req_up.to_bytes())],
+            auth_records=[(2, [gc_id.removeprefix("G:"), "", "", ""])],
+            headers={"Host": "198.51.100.42:8080"},
+        )
+        assert mid_119 == mid_ios  # same player account
+        url_119 = BinaryReader(up_119).read_string()
+        assert url_119 == f"http://198.51.100.42:8080/cloudsave/upload/{mid_119}/v119"
+        assert client.put(
+            f"/cloudsave/upload/{mid_119}/v119",
+            content=b"SAVE_V119_TOWN",
+        ).status_code == 200
+
+        # 3. Downloading from v5.26.1 NEVER sees the v119 save, and v119 sees its own v119 save
+        req_dl = BinaryWriter()
+        req_dl.write_u32(0)
+        _, [dl_ios] = _cc_sync(
+            client,
+            member_id=mid_ios,
+            game_version=1665,
+            subsyncs=[(SUBSYNC_GET_DOWNLOAD_URLS, 1, 0, req_dl.to_bytes())],
+            headers={"Host": "0036-connect.cloudcell.com"},
+        )
+        r_ios = BinaryReader(dl_ios)
+        assert r_ios.read_u32() == 4
+        ios_pairs = [(r_ios.read_string(), r_ios.read_string()) for _ in range(4)]
+        assert ios_pairs[2][1] == f"http://cdn.skum.eamobile.com/cloudsave/download/{mid_ios}/ios"
+
+        _, [dl_119] = _cc_sync(
+            client,
+            member_id=mid_119,
+            game_version=11900,
+            subsyncs=[(SUBSYNC_GET_DOWNLOAD_URLS, 1, 0, req_dl.to_bytes())],
+            headers={"Host": "198.51.100.42:8080"},
+        )
+        r_119 = BinaryReader(dl_119)
+        assert r_119.read_u32() == 4
+        v119_pairs = [(r_119.read_string(), r_119.read_string()) for _ in range(4)]
+        assert v119_pairs[2][1] == f"http://198.51.100.42:8080/cloudsave/download/{mid_119}/v119"
+
+        # Verify BulkRequest friend lookup works with GooglePlay lookup class too
+        sub_req = BinaryWriter()
+        sub_req.write_string("SFP_LookUpFriendsByGooglePlusId_Class")
+        sub_req.write_u32(1)
+        sub_req.write_string(gc_id)
+        sub_bytes = sub_req.to_bytes()
+        bulk = BinaryWriter()
+        bulk.write_u32(1)
+        bulk.write_u32(len(sub_bytes))
+        bulk.write_bytes(sub_bytes)
+        _, [bulk_resp] = _cc_sync(
+            client,
+            member_id=mid_119,
+            game_version=11900,
+            subsyncs=[(SUBSYNC_BULK_REQUEST, 1, 0, bulk.to_bytes())],
+        )
+        br = BinaryReader(bulk_resp)
+        assert br.read_u32() == 0
+        assert br.read_u32() == 0
+        blob = br.read_sub_blob()
+        assert int.from_bytes(blob, "little") == mid_119
+
+
+def test_sfp_live_cdn_routes_and_glu_stub(tmp_path: Path) -> None:
+    cfg = ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        routing_mode="multi_domain",
+    )
+    cfg.ensure_dirs()
+    live_file = cfg.assets_dir / "sfp-live" / "updates" / "datapush_manifest.sb"
+    live_file.parent.mkdir(parents=True, exist_ok=True)
+    live_file.write_bytes(b"SBIN\x04\x00\x00\x00testpayload")
+
+    with TestClient(create_app(cfg)) as client:
+        assert client.get("/sfp/live/updates/missing.sb").status_code == 404
+        r = client.get("/sfp/live/updates/datapush_manifest.sb", headers={"Range": "bytes=0-7"})
+        assert r.status_code == 206
+        assert r.content == b"SBIN\x04\x00\x00\x00"
+
+        r_glu = client.post("/v1/ping", headers={"Host": "prd1.gevs.glulive.com"})
+        assert r_glu.status_code == 200
+        assert r_glu.json() == {}
+
+        # Missing APK cleanly returns 404 until patched APK exists
+        assert client.get("/android/sfp-private.apk").status_code == 404
+
+
+def test_android_smali_assembles_and_apk_signer_roundtrip(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    smali_dir = repo_root / "android-tweak" / "smali"
+    out_dex = tmp_path / "classes_test.dex"
+    proc = subprocess.run(
+        ["smali", "assemble", str(smali_dir), "-o", str(out_dex)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"smali assemble failed:\n{proc.stderr}"
+    assert out_dex.stat().st_size > 1000
+
+    in_apk = tmp_path / "unsigned.apk"
+    out_apk = tmp_path / "signed.apk"
+    with zipfile.ZipFile(in_apk, "w") as zf:
+        zf.writestr("AndroidManifest.xml", b"manifest-xml", compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("classes.dex", out_dex.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr("resources.arsc", b"ARSC1234", compress_type=zipfile.ZIP_STORED)
+        zf.writestr("lib/arm64-v8a/libapprunner.so", b"\x7fELF" + b"\x00" * 64, compress_type=zipfile.ZIP_STORED)
+
+    key, cert = ensure_signing_keypair(tmp_path / "certs")
+    sign_apk_v1_v2(in_apk, out_apk, key, cert)
+    assert verify_apk_v2_signature(out_apk)
+
+    raw = out_apk.read_bytes()
+    with zipfile.ZipFile(out_apk, "r") as zf:
+        assert "META-INF/CERT.RSA" in zf.namelist()
+        for zi in zf.infolist():
+            if zi.compress_type == zipfile.ZIP_STORED:
+                nl = int.from_bytes(raw[zi.header_offset + 26 : zi.header_offset + 28], "little")
+                xl = int.from_bytes(raw[zi.header_offset + 28 : zi.header_offset + 30], "little")
+                data_off = zi.header_offset + 30 + nl + xl
+                if zi.filename.endswith(".so"):
+                    assert data_off % 4096 == 0
+                elif zi.filename == "resources.arsc":
+                    assert data_off % 4 == 0
