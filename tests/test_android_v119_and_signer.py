@@ -321,12 +321,17 @@ def test_cloudcell_proto40_and_android_synergy_endpoints(tmp_path: Path) -> None
         w.write_u32(3)
         w.write_string("")
         w.write_string("")
-        w.write_u32(0)  # member_id unassigned
+        w.write_string("")  # ea_token
         # SubSyncGetTime (10503), ver=3, flag=0, payload=4 zero bytes
-        w.write_u32(SUBSYNC_GET_TIME := 10503)
+        w.write_u32(10503)
         w.write_u32(3)
         w.write_u32(0)
         w.write_sub_blob(b"\x00\x00\x00\x00")
+        # TELEMETRY_68 (68), ver=0, flag=0, payload=dummy bytes
+        w.write_u32(68)
+        w.write_u32(0)
+        w.write_u32(0)
+        w.write_sub_blob(b"\x01\x00\x00\x00")
 
         sync_resp = client.post(
             "/CC_Sync.php",
@@ -337,14 +342,51 @@ def test_cloudcell_proto40_and_android_synergy_endpoints(tmp_path: Path) -> None
         sr = BinaryReader(double_unbox(sync_resp.content))
         assert sr.read_u32() == 1
         _cfg_ver = sr.read_u32()
-        assigned_mid = sr.read_u32()
+        assigned_mid = sr.read_u64()
         assert assigned_mid >= 100001
-        sr.read_bool()
-        sr.read_bool()
+        assert sr.read_u64() == 0
+        assert sr.read_u32() == 0
+        assert sr.read_bool() is False
         time_blob = sr.read_sub_blob()
         tr = BinaryReader(time_blob)
         assert tr.read_u32() == 0
         assert tr.read_u32() > 1_600_000_000
+        telem_blob = sr.read_sub_blob()
+        assert BinaryReader(telem_blob).read_u32() == 1
+        assert sr.read_u32() == 0  # disabled_subsyncs count
+        assert sr.eof()
+
+        # Also verify non-empty ea_token in proto 40 request parses cleanly
+        w2 = BinaryWriter()
+        w2.write_u32(40)
+        w2.write_u32(36)
+        w2.write_u32(2190)
+        w2.write_u32(0)
+        w2.write_string("com.ea.games.simsfreeplay_na")
+        w2.write_u32(0)
+        w2.write_string("Android")
+        w2.write_u32(0)
+        w2.write_string("ea-jwt-token-xyz")
+        w2.write_u32(10503)
+        w2.write_u32(3)
+        w2.write_u32(0)
+        w2.write_sub_blob(b"\x00\x00\x00\x00")
+        sync_resp2 = client.post(
+            "/CC_Sync.php",
+            content=double_box(w2.to_bytes(), xor_seed=0x22),
+            headers={"Host": "198.51.100.42:8080"},
+        )
+        assert sync_resp2.status_code == 200
+        sr2 = BinaryReader(double_unbox(sync_resp2.content))
+        assert sr2.read_u32() == 1
+        sr2.read_u32()
+        assert sr2.read_u64() >= 100001
+        assert sr2.read_u64() == 0
+        assert sr2.read_u32() == 0
+        assert sr2.read_bool() is False
+        assert len(sr2.read_sub_blob()) == 8
+        assert sr2.read_u32() == 0
+        assert sr2.eof()
 
         # Android Synergy / Nimble routes with direct-host serverData
         dir_resp = client.get(

@@ -161,6 +161,8 @@ def decode_sync_request(raw_body: bytes) -> SyncRequest:
             auth_type = r.read_u32()
             fields = [r.read_string(), r.read_string()]
             auth_records.append(AuthRecord(auth_type=auth_type, fields=fields))
+        _ea_token = r.read_string()
+        member_id = 0
     else:
         # Exact 7 header strings packed in CC_SyncManager (0xc3f164 .. 0xc3f212)
         client_strings = [r.read_string() for _ in range(7)]
@@ -173,8 +175,7 @@ def decode_sync_request(raw_body: bytes) -> SyncRequest:
             auth_type = r.read_u32()
             fields = [r.read_string() for _ in range(4)]
             auth_records.append(AuthRecord(auth_type=auth_type, fields=fields))
-
-    member_id = r.read_u32()
+        member_id = r.read_u32()
 
     # Queued subsync entries (0xc3f5bc .. 0xc3f630)
     subsyncs: list[SubSyncRequest] = []
@@ -216,14 +217,22 @@ def build_sync_response(
     bool_flag_2: bool = False,
     disabled_subsyncs: list[int] | None = None,
     xor_seed: int | None = None,
+    protocol_version: int = 31,
 ) -> bytes:
-    """Encode and double-box a `CC_Sync.php` response body (verified at 0xc3f978)."""
+    """Encode and double-box a `CC_Sync.php` response body (v31 @ 0xc3f978, v40+ @ 0x1fcfbd4)."""
     w = BinaryWriter()
     w.write_u32(success)
     w.write_u32(config_version)
-    w.write_u32(member_id)
-    w.write_bool(bool_flag_1)
-    w.write_bool(bool_flag_2)
+    if protocol_version >= 40:
+        # AuthManager::UnpackSyncAuthResponse reads 24 bytes: u64 member_id, u64 reserved, u32 reserved, bool flag
+        w.write_u64(member_id)
+        w.write_u64(0)
+        w.write_u32(0)
+        w.write_bool(bool_flag_1)
+    else:
+        w.write_u32(member_id)
+        w.write_bool(bool_flag_1)
+        w.write_bool(bool_flag_2)
 
     for sub_blob in subsync_blobs:
         w.write_sub_blob(sub_blob)
@@ -288,6 +297,7 @@ class CloudcellSyncHandler:
                 member_id=member_id,
                 batch_subsync_ids=batch_subsync_ids,
                 game_version=req.game_version,
+                protocol_version=req.protocol_version,
                 request_base_url=request_base_url,
             )
             responses.append(resp_blob)
@@ -296,6 +306,7 @@ class CloudcellSyncHandler:
             member_id=member_id,
             config_version=self.settings.cloudcell_config_version,
             subsync_blobs=responses,
+            protocol_version=req.protocol_version,
         )
         return wire, req, member_id
 
@@ -306,6 +317,7 @@ class CloudcellSyncHandler:
         member_id: int,
         batch_subsync_ids: set[int] | None = None,
         game_version: int = 1665,
+        protocol_version: int = 31,
         request_base_url: str | None = None,
     ) -> bytes:
         sid = sub.subsync_type
@@ -619,8 +631,13 @@ class CloudcellSyncHandler:
                     logger.warning("Failed decoding BulkRequest (10499): %s", exc)
             return w.to_bytes()
 
-        # 10. Cloudcell member token (10641), telemetry upload (68), client version report (80),
-        #     event counters (10663), and post-purchase receipt log (10704)
+        # 10. Telemetry upload (68): v40+ expects u32(1) ack to clear queued telemetry events
+        if sid == SUBSYNC_TELEMETRY_68 and protocol_version >= 40:
+            w.write_u32(1)
+            return w.to_bytes()
+
+        # 10b. Cloudcell member token (10641), legacy telemetry (68), client version report (80),
+        #      event counters (10663), and post-purchase receipt log (10704)
         if sid in (
             SUBSYNC_CLOUDCELL_ID,
             SUBSYNC_TELEMETRY_68,
