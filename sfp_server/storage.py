@@ -656,14 +656,30 @@ class ServerStorage:
             ).fetchone()
             return dict(row)
 
-    def fetch_and_mark_pending_gifts(self, member_id: int) -> list[dict[str, Any]]:
-        """Atomically fetch all pending Ad-Hoc gifts for `member_id` and mark them delivered."""
+    def fetch_and_mark_pending_gifts(
+        self,
+        member_id: int,
+        *,
+        gift_type: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Atomically fetch pending Ad-Hoc gifts for `member_id` and mark them delivered.
+
+        When `gift_type` is positive (e.g. v119 Offerwall filter `u32(2)`), only
+        matching `gift_type` rows are claimed so Offerwall polls do not consume
+        `gift_type=1` Playtime rewards before the general `u32(0)` fetch arrives.
+        """
         now = time.time()
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM adhoc_gifts WHERE member_id = ? AND status = 'pending' ORDER BY id ASC",
-                (member_id,),
-            ).fetchall()
+            if gift_type is not None and gift_type > 0:
+                rows = self._conn.execute(
+                    "SELECT * FROM adhoc_gifts WHERE member_id = ? AND status = 'pending' AND gift_type = ? ORDER BY id ASC",
+                    (member_id, gift_type),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM adhoc_gifts WHERE member_id = ? AND status = 'pending' ORDER BY id ASC",
+                    (member_id,),
+                ).fetchall()
             if rows:
                 ids = [int(r["id"]) for r in rows]
                 placeholders = ",".join("?" for _ in ids)

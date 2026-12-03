@@ -27,6 +27,7 @@ from sfp_server.storage import ServerStorage, extract_playtime_receipt_token
 
 
 _EXTRA_MTX_SKU_RE = re.compile(rb"com\.ea\.mtx\.[0-9A-Za-z_.-]+")
+_ANDROID_GP_SKU_RE = re.compile(rb"(?<=\x00)(\d{5,9})(?=\x00)")
 
 
 @lru_cache(maxsize=8)
@@ -42,6 +43,25 @@ def _load_extra_mtx_skus(assets_dir_str: str) -> tuple[str, ...]:
         except OSError:
             continue
         for match in _EXTRA_MTX_SKU_RE.findall(raw):
+            sku = match.decode("ascii", errors="ignore")
+            if sku:
+                found.add(sku)
+    return tuple(sorted(found))
+
+
+@lru_cache(maxsize=8)
+def _load_android_gp_skus(assets_dir_str: str) -> tuple[str, ...]:
+    """Scan any unpacked v119 `mtx.sb` under `assets_dir` for bare Google Play numeric SKUs."""
+    assets_dir = Path(assets_dir_str)
+    if not assets_dir.is_dir():
+        return ()
+    found: set[str] = set()
+    for mtx_sb in assets_dir.glob("*/cache/published/data/mtx.sb"):
+        try:
+            raw = mtx_sb.read_bytes()
+        except OSError:
+            continue
+        for match in _ANDROID_GP_SKU_RE.findall(raw):
             sku = match.decode("ascii", errors="ignore")
             if sku:
                 found.add(sku)
@@ -276,43 +296,95 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
 
     @router.get("/product/api/core/getAvailableItems")
     async def get_available_items(request: Request) -> dict:
-        # Verified from NimbleMTXCatalogSynergy (0x8e40..0x906c & 0xb2d8..0xb550):
-        # Nimble reads `productData`, prepends "com.ea.mtx." to each `sellId`, then queries
-        # StoreKit (intercepted by SFPPrivate.dylib -> /private/store/catalog for Playtime Points).
+        # Verified from NimbleMTXCatalogSynergy (iOS) & SynergyCatalog.smali (Android v119):
+        # - iOS (`StoreKit`): `m_itemSkuPrefix = "com.ea.mtx."`, prepends it to `sellId`.
+        # - Android (`GooglePlay`): `m_itemSkuPrefix = ""`, uses `sellId` verbatim (bare numeric SKUs)
+        #   and calls `((Boolean) map.get("free")).booleanValue()`, so `"free"` must be a JSON bool.
         overrides = {
             row["product_id"]: row for row in storage.list_store_price_overrides()
         }
-        all_skus = list(SKU_TIERS.keys())
-        seen_skus = set(all_skus)
-        for custom_sku in overrides:
-            if custom_sku not in seen_skus and custom_sku.startswith("com.ea.mtx."):
-                seen_skus.add(custom_sku)
-                all_skus.append(custom_sku)
-        for extra_sku in _load_extra_mtx_skus(str(settings.assets_dir.resolve())):
-            if extra_sku not in seen_skus:
-                seen_skus.add(extra_sku)
-                all_skus.append(extra_sku)
+        is_android = (
+            (request.query_params.get("includeOfferType") or "").strip().lower() == "true"
+            or "android" in (request.headers.get("user-agent") or "").lower()
+        )
+        assets_root = str(settings.assets_dir.resolve())
+        extra_mtx = _load_extra_mtx_skus(assets_root)
 
         product_data: list[dict] = []
-        for sku in all_skus:
-            if not sku.startswith("com.ea.mtx."):
-                continue
-            sell_id_str = sku[len("com.ea.mtx.") :]
-            item = resolve_product(
-                sku,
-                points_per_usd=settings.playtime_points_per_usd,
-                override=overrides.get(sku),
-            )
-            product_data.append(
-                {
-                    "sellId": sell_id_str,
-                    "title": item["title"],
-                    "desc": item["description"],
-                    "consumable": True,
-                    "packUrl": "",
-                }
-            )
-        request.state.capture_note = f"Synergy getAvailableItems count={len(product_data)}"
+        if is_android:
+            gp_skus = _load_android_gp_skus(assets_root)
+            all_ids: list[str] = []
+            seen_ids: set[str] = set()
+
+            def _add_android_id(raw_id: str) -> None:
+                clean = raw_id.strip()
+                if clean and clean not in seen_ids:
+                    seen_ids.add(clean)
+                    all_ids.append(clean)
+
+            for gp_id in gp_skus:
+                _add_android_id(gp_id)
+            for custom_pid in overrides:
+                if not custom_pid.startswith("com.ea.mtx."):
+                    _add_android_id(custom_pid)
+            for sku in list(SKU_TIERS.keys()) + list(extra_mtx) + list(overrides.keys()):
+                if sku.startswith("com.ea.mtx."):
+                    _add_android_id(sku[len("com.ea.mtx.") :])
+
+            for sell_id_str in all_ids:
+                ov = overrides.get(sell_id_str) or overrides.get(f"com.ea.mtx.{sell_id_str}")
+                item = resolve_product(
+                    sell_id_str,
+                    points_per_usd=settings.playtime_points_per_usd,
+                    override=ov,
+                )
+                product_data.append(
+                    {
+                        "sellId": sell_id_str,
+                        "title": item["title"],
+                        "desc": item["description"],
+                        "consumable": True,
+                        "free": int(item["points_cost"]) == 0,
+                        "offerType": "",
+                        "packUrl": "",
+                    }
+                )
+        else:
+            all_skus = list(SKU_TIERS.keys())
+            seen_skus = set(all_skus)
+            for custom_sku in overrides:
+                if custom_sku not in seen_skus and custom_sku.startswith("com.ea.mtx."):
+                    seen_skus.add(custom_sku)
+                    all_skus.append(custom_sku)
+            for extra_sku in extra_mtx:
+                if extra_sku not in seen_skus:
+                    seen_skus.add(extra_sku)
+                    all_skus.append(extra_sku)
+
+            for sku in all_skus:
+                if not sku.startswith("com.ea.mtx."):
+                    continue
+                sell_id_str = sku[len("com.ea.mtx.") :]
+                item = resolve_product(
+                    sku,
+                    points_per_usd=settings.playtime_points_per_usd,
+                    override=overrides.get(sku),
+                )
+                product_data.append(
+                    {
+                        "sellId": sell_id_str,
+                        "title": item["title"],
+                        "desc": item["description"],
+                        "consumable": True,
+                        "free": int(item["points_cost"]) == 0,
+                        "offerType": "",
+                        "packUrl": "",
+                    }
+                )
+
+        request.state.capture_note = (
+            f"Synergy getAvailableItems ({'android' if is_android else 'ios'}) count={len(product_data)}"
+        )
         return {
             "resultCode": 0,
             "sellId": _to_int_id(settings.sell_id, fallback=855090),

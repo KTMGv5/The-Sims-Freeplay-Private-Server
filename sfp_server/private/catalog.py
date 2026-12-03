@@ -448,8 +448,13 @@ def resolve_product(
     points_per_usd: int = 50,
     override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return clean-room Playtime Store metadata for a requested StoreKit product identifier."""
-    base_title, base_tier = SKU_TIERS.get(product_id, (product_id, 2.00))
+    """Return clean-room Playtime Store metadata for a requested StoreKit or Google Play product identifier."""
+    fallback_title = f'Store Pack #{product_id}' if product_id.isdigit() else product_id
+    base_title, base_tier = (
+        SKU_TIERS.get(product_id)
+        or SKU_TIERS.get(f'com.ea.mtx.{product_id}')
+        or (fallback_title, 2.00)
+    )
     default_pts = compute_default_points(base_tier, points_per_usd=points_per_usd)
     if override is not None:
         pts = max(0, int(override['points_cost']))

@@ -39,6 +39,13 @@
 .field public static sHeartbeatRunning:Z = false
 .field public static sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
 .field public static sPendingLoginCallback:J = 0L
+.field public static volatile sSessionChanged:Z = false
+.field public static sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+.field public static sPendingAccountCb:J = 0L
+.field public static sPendingAccountUser:J = 0L
+.field public static sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+.field public static sPendingFbCb:J = 0L
+.field public static sPendingFbUser:J = 0L
 
 .method static constructor <clinit>()V
     .locals 2
@@ -702,53 +709,322 @@
     return-object v0
 .end method
 
+.method public static getAuthToken()Ljava/lang/String;
+    .locals 1
+
+    sget-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sAuthToken:Ljava/lang/String;
+    if-nez v0, :cond_ok
+    const-string v0, ""
+
+    :cond_ok
+    return-object v0
+.end method
+
+.method public static consumeSessionChanged()Z
+    .locals 2
+
+    sget-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sSessionChanged:Z
+    const/4 v1, 0x0
+    sput-boolean v1, Lcom/sfp/privateclient/SFPPrivateClient;->sSessionChanged:Z
+    return v0
+.end method
+
+.method private static postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    .locals 13
+
+    new-instance v0, Lcom/sfp/privateclient/SFPPrivateClient$7;
+    move v1, p0
+    move-object v2, p1
+    move-object v3, p2
+    move-object/from16 v4, p3
+    move-object/from16 v5, p4
+    move-object/from16 v6, p5
+    move/from16 v7, p6
+    move-wide/from16 v8, p7
+    move-wide/from16 v10, p9
+    invoke-direct/range {v0 .. v11}, Lcom/sfp/privateclient/SFPPrivateClient$7;-><init>(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    sget-object v12, Lcom/sfp/privateclient/SFPPrivateClient;->sHandler:Landroid/os/Handler;
+    invoke-virtual {v12, v0}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+    return-void
+.end method
+
 .method public static handleLogin(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;JZ)V
-    .locals 7
+    .locals 12
 
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
-    move-result-object v0
-    if-eqz v0, :cond_chk
-    invoke-static {v0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+    move-result-object v11
+    if-eqz v11, :cond_chk
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
 
     :cond_chk
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
-    move-result v1
-    if-eqz v1, :cond_not_logged_in
+    move-result v0
+    if-eqz v0, :cond_not_logged_in
 
+    const/4 v0, 0x0
+    const/4 v2, 0x0
+    const/4 v3, 0x0
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getPlayerId()Ljava/lang/String;
-    move-result-object v2
+    move-result-object v4
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getDisplayName()Ljava/lang/String;
-    move-result-object v3
-    const/4 v4, 0x1
+    move-result-object v5
+    const/4 v6, 0x1
+    const-wide/16 v9, 0x0
     move-object v1, p0
-    move-wide v5, p1
-    invoke-static/range {v1 .. v6}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->c(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;Ljava/lang/String;Ljava/lang/String;ZJ)V
+    move-wide v7, p1
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
     return-void
 
     :cond_not_logged_in
     if-eqz p3, :cond_interactive
-    const-string v2, ""
-    const-string v3, ""
-    const/4 v4, 0x0
+    const/4 v0, 0x0
+    const/4 v2, 0x0
+    const/4 v3, 0x0
+    const-string v4, ""
+    const-string v5, ""
+    const/4 v6, 0x0
+    const-wide/16 v9, 0x0
     move-object v1, p0
-    move-wide v5, p1
-    invoke-static/range {v1 .. v6}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->c(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;Ljava/lang/String;Ljava/lang/String;ZJ)V
+    move-wide v7, p1
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
     return-void
 
     :cond_interactive
     sput-object p0, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
     sput-wide p1, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
-    if-eqz v0, :cond_fail
-    invoke-static {v0}, Lcom/sfp/privateclient/SFPPrivateClient;->showControlPanel(Landroid/app/Activity;)V
+    if-eqz v11, :cond_fail
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->showControlPanel(Landroid/app/Activity;)V
     return-void
 
     :cond_fail
-    const-string v2, ""
-    const-string v3, ""
-    const/4 v4, 0x0
+    const/4 v0, 0x0
+    const/4 v2, 0x0
+    const/4 v3, 0x0
+    const-string v4, ""
+    const-string v5, ""
+    const/4 v6, 0x0
+    const-wide/16 v9, 0x0
     move-object v1, p0
-    move-wide v5, p1
-    invoke-static/range {v1 .. v6}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->c(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;Ljava/lang/String;Ljava/lang/String;ZJ)V
+    move-wide v7, p1
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleAndroidAccountLogin(Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;JJ)V
+    .locals 12
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
+    move-result-object v11
+    if-eqz v11, :cond_chk
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+
+    :cond_chk
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v0
+    if-eqz v0, :cond_not_logged_in
+
+    const/4 v0, 0x1
+    const/4 v1, 0x0
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x1
+    move-object v2, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+
+    :cond_not_logged_in
+    sput-object p0, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+    sput-wide p1, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountCb:J
+    sput-wide p3, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountUser:J
+    if-eqz v11, :cond_fail
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->showControlPanel(Landroid/app/Activity;)V
+    return-void
+
+    :cond_fail
+    const/4 v0, 0x1
+    const/4 v1, 0x0
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x0
+    move-object v2, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleFacebookLogin(Lcom/firemonkeys/cloudcellapi/FacebookWorker;ZJJ)V
+    .locals 12
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
+    move-result-object v11
+    if-eqz v11, :cond_chk
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+
+    :cond_chk
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v0
+    if-eqz v0, :cond_not_logged_in
+
+    const/4 v0, 0x2
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getPlayerId()Ljava/lang/String;
+    move-result-object v4
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getDisplayName()Ljava/lang/String;
+    move-result-object v5
+    const/4 v6, 0x1
+    move-object v3, p0
+    move-wide v7, p2
+    move-wide/from16 v9, p4
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+
+    :cond_not_logged_in
+    sput-object p0, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    sput-wide p2, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbCb:J
+    sput-wide p4, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbUser:J
+    if-eqz v11, :cond_fail
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->showControlPanel(Landroid/app/Activity;)V
+    return-void
+
+    :cond_fail
+    const/4 v0, 0x2
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const-string v4, "0"
+    const-string v5, ""
+    const/4 v6, 0x0
+    move-object v3, p0
+    move-wide v7, p2
+    move-wide/from16 v9, p4
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleFacebookRefresh(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 12
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
+    move-result-object v11
+    if-eqz v11, :cond_chk
+    invoke-static {v11}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+
+    :cond_chk
+    const/4 v0, 0x3
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v6
+    move-object v3, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleFacebookLogout(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 11
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->clearSession()V
+    const/4 v0, 0x4
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x1
+    move-object v3, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleFacebookLoadFriends(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 11
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v0
+    if-nez v0, :cond_fetch
+
+    const/4 v0, 0x5
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x0
+    move-object v3, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+
+    :cond_fetch
+    new-instance v0, Lcom/sfp/privateclient/SFPPrivateClient$4;
+    const/4 v1, 0x7
+    move-object v2, p0
+    move-wide v3, p1
+    move-wide v5, p3
+    invoke-direct/range {v0 .. v6}, Lcom/sfp/privateclient/SFPPrivateClient$4;-><init>(ILcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    new-instance v1, Ljava/lang/Thread;
+    invoke-direct {v1, v0}, Ljava/lang/Thread;-><init>(Ljava/lang/Runnable;)V
+    invoke-virtual {v1}, Ljava/lang/Thread;->start()V
+    return-void
+.end method
+
+.method public static handleFacebookPermissionCheck(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 11
+
+    const/4 v0, 0x6
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v6
+    move-object v3, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleFacebookPermissionGrant(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 11
+
+    const/4 v0, 0x7
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v6
+    move-object v3, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+    return-void
+.end method
+
+.method public static handleFacebookLoadAvatarUrl(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 11
+
+    const/16 v0, 0x8
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const-string v4, ""
+    const/4 v5, 0x0
+    const/4 v6, 0x0
+    move-object v3, p0
+    move-wide v7, p1
+    move-wide v9, p3
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
     return-void
 .end method
 
@@ -805,7 +1081,7 @@
 .end method
 
 .method public static clearSession()V
-    .locals 1
+    .locals 2
 
     const-string v0, ""
     sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sAuthToken:Ljava/lang/String;
@@ -813,6 +1089,8 @@
     const/4 v0, 0x0
     sput v0, Lcom/sfp/privateclient/SFPPrivateClient;->sPoints:I
     sput v0, Lcom/sfp/privateclient/SFPPrivateClient;->sFriendCount:I
+    const/4 v1, 0x1
+    sput-boolean v1, Lcom/sfp/privateclient/SFPPrivateClient;->sSessionChanged:Z
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
     move-result-object v0
     if-eqz v0, :cond_hud
@@ -824,21 +1102,63 @@
 .end method
 
 .method public static notifyPendingLoginSuccess()V
-    .locals 7
+    .locals 14
+
+    const/4 v0, 0x1
+    sput-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sSessionChanged:Z
+
+    const/4 v11, 0x0
+    const-wide/16 v12, 0x0
 
     sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
-    if-eqz v1, :cond_done
-    sget-wide v5, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
+    if-eqz v1, :cond_chk_acct
+    sget-wide v7, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
+    sput-object v11, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
     const/4 v0, 0x0
-    sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
-    const-wide/16 v2, 0x0
-    sput-wide v2, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
+    const/4 v2, 0x0
+    const/4 v3, 0x0
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getPlayerId()Ljava/lang/String;
-    move-result-object v2
+    move-result-object v4
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getDisplayName()Ljava/lang/String;
-    move-result-object v3
-    const/4 v4, 0x1
-    invoke-static/range {v1 .. v6}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->c(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;Ljava/lang/String;Ljava/lang/String;ZJ)V
+    move-result-object v5
+    const/4 v6, 0x1
+    const-wide/16 v9, 0x0
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+
+    :cond_chk_acct
+    sget-object v2, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+    if-eqz v2, :cond_chk_fb
+    sget-wide v7, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountCb:J
+    sget-wide v9, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountUser:J
+    sput-object v11, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountCb:J
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountUser:J
+    const/4 v0, 0x1
+    const/4 v1, 0x0
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x1
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+
+    :cond_chk_fb
+    sget-object v3, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    if-eqz v3, :cond_done
+    sget-wide v7, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbCb:J
+    sget-wide v9, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbUser:J
+    sput-object v11, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbCb:J
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbUser:J
+    const/4 v0, 0x2
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getPlayerId()Ljava/lang/String;
+    move-result-object v4
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getDisplayName()Ljava/lang/String;
+    move-result-object v5
+    const/4 v6, 0x1
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
 
     :cond_done
     return-void
@@ -875,6 +1195,14 @@
     invoke-virtual {v1}, Ljava/lang/String;->length()I
     move-result v2
     if-lez v2, :cond_user
+    sget-object v2, Lcom/sfp/privateclient/SFPPrivateClient;->sGcPlayerId:Ljava/lang/String;
+    invoke-virtual {v1, v2}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v2
+    if-nez v2, :cond_set_gc
+    const/4 v2, 0x1
+    sput-boolean v2, Lcom/sfp/privateclient/SFPPrivateClient;->sSessionChanged:Z
+
+    :cond_set_gc
     sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sGcPlayerId:Ljava/lang/String;
 
     :cond_user

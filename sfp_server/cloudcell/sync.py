@@ -451,10 +451,20 @@ class CloudcellSyncHandler:
             return w.to_bytes()
 
         # 9b. GiftManager::FetchAdHocGifts (10480 / 0x28f0):
-        # Verified at 0xc87b52..0xc87c96 & 0x6c2cd8..0x6c1c9c:
-        # <u32 count> + count * (u32 gift_id, u32 gift_type, str reward_spec, str title, str message)
+        # Verified at 0xc87b52..0xc87c96 & 0x6c2cd8..0x6c1c9c (v5.26.1) + 0x1ff7f90..0x1ff8490 (v119):
+        # Req:  <u32 filter_gift_type> (0 = general CloudcellGiftManager, 2 = Offerwall gifts)
+        # Resp: <u32 count> + count * (u32 gift_id, u32 gift_type, str reward_spec, str title, str message)
         if sid == SUBSYNC_FETCH_ADHOC_GIFTS:
-            gifts = self.storage.fetch_and_mark_pending_gifts(member_id)
+            req_gift_type = 0
+            if sub.payload and len(sub.payload) >= 4:
+                try:
+                    req_gift_type = BinaryReader(sub.payload).read_u32()
+                except BinaryBlobError:
+                    req_gift_type = 0
+            gifts = self.storage.fetch_and_mark_pending_gifts(
+                member_id,
+                gift_type=(req_gift_type if req_gift_type > 0 else None),
+            )
             w.write_u32(len(gifts))
             for g in gifts:
                 w.write_u32(int(g["id"]))
@@ -464,8 +474,9 @@ class CloudcellSyncHandler:
                 w.write_string(str(g["message"]))
             if gifts:
                 logger.info(
-                    "FetchAdHocGifts (10480) member=%d -> delivered %d gift(s): %s",
+                    "FetchAdHocGifts (10480) member=%d req_type=%d -> delivered %d gift(s): %s",
                     member_id,
+                    req_gift_type,
                     len(gifts),
                     [(g["id"], g["reward_spec"]) for g in gifts],
                 )

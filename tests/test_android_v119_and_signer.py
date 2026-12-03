@@ -523,3 +523,109 @@ def test_device_member_binding_cloudsave_bonus_and_v119_mtx_skus(tmp_path: Path)
         assert r_up2.status_code == 200
         me2 = client.get(f"/private/me?token={tok}").json()["account"]["playtime_points"]
         assert me2 == 75  # cooldown enforced
+
+
+def test_android_store_skus_and_offerwall_gift_filter(tmp_path: Path) -> None:
+    cfg = ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        routing_mode="multi_domain",
+        playtime_starter_points=300,
+    )
+    mtx_sb = cfg.assets_dir / "v119_gp" / "cache" / "published" / "data" / "mtx.sb"
+    mtx_sb.parent.mkdir(parents=True, exist_ok=True)
+    mtx_sb.write_bytes(b"SBIN\x04\x00\x00\x00\x00com.ea.mtx.500088801\x00862680\x00862681\x00")
+
+    def _p40_batch(client: TestClient, gc_id: str, subsyncs: list[tuple[int, int, int, bytes]]) -> list[bytes]:
+        w = BinaryWriter()
+        w.write_u32(40)
+        w.write_u32(36)
+        w.write_u32(2190)
+        w.write_u32(0)
+        w.write_string("com.ea.games.simsfreeplay_na")
+        w.write_u32(1)
+        w.write_u32(1)
+        w.write_string("dev-gp-001")
+        w.write_string("Android")
+        w.write_u32(1)
+        w.write_u32(6)
+        w.write_string("gpplayer")
+        w.write_string(gc_id)
+        w.write_string("")
+        for sid, ver, flg, pay in subsyncs:
+            w.write_u32(sid)
+            w.write_u32(ver)
+            w.write_u32(flg)
+            w.write_sub_blob(pay)
+        resp = client.post("/CC_Sync.php", content=double_box(w.to_bytes(), xor_seed=0x24))
+        assert resp.status_code == 200
+        sr = BinaryReader(double_unbox(resp.content))
+        assert sr.read_u32() == 1
+        sr.read_u32()
+        sr.read_u64()
+        sr.read_u64()
+        sr.read_u32()
+        sr.read_bool()
+        blobs = [sr.read_sub_blob() for _ in subsyncs]
+        assert sr.read_u32() == 0
+        assert sr.eof()
+        return blobs
+
+    with TestClient(create_app(cfg)) as client:
+        # 1. Both iOS and Android getAvailableItems must include `"free"` boolean;
+        #    Android (`?includeOfferType=true`) must also include bare numeric SKUs from mtx.sb.
+        ios_cat = client.get("/product/api/core/getAvailableItems").json()["productData"]
+        assert all(isinstance(row.get("free"), bool) for row in ios_cat)
+
+        gp_cat = client.get("/product/api/core/getAvailableItems?includeOfferType=true&apiVer=1.0.0").json()[
+            "productData"
+        ]
+        assert all(isinstance(row.get("free"), bool) for row in gp_cat)
+        gp_ids = {row["sellId"] for row in gp_cat}
+        assert "862680" in gp_ids
+        assert "862681" in gp_ids
+
+        # 2. Register account and catalog + purchase bare numeric Android SKU
+        reg = client.post(
+            "/private/register",
+            json={"username": "gpplayer", "password": "secret-password-123"},
+        ).json()["account"]
+        tok = reg["auth_token"]
+
+        sc = client.post("/private/store/catalog", json={"token": tok, "product_ids": ["862680"]}).json()
+        assert sc["ok"] is True
+        assert sc["products"][0]["product_id"] == "862680"
+        assert sc["products"][0]["points_cost"] > 0
+
+        sp = client.post("/private/store/purchase", json={"token": tok, "product_id": "862680"}).json()
+        assert sp["ok"] is True
+        assert sp["product_id"] == "862680"
+
+        # 3. Queue a gift_type=1 Playtime reward, then send v119 batch [10480(u32(2) offerwall), 10480(u32(0) general)].
+        #    Offerwall must get 0 gifts and NOT steal the pending reward before General runs!
+        red = client.post("/private/redeem-reward", json={"token": tok, "reward_key": "simoleons_250k"}).json()
+        assert red["ok"] is True
+
+        offerwall_req = BinaryWriter()
+        offerwall_req.write_u32(2)
+        general_req = BinaryWriter()
+        general_req.write_u32(0)
+
+        blob_offerwall, blob_general = _p40_batch(
+            client,
+            reg["gc_player_id"],
+            [
+                (10480, 5610, 0, offerwall_req.to_bytes()),
+                (10480, 5610, 0, general_req.to_bytes()),
+            ],
+        )
+        r_offer = BinaryReader(blob_offerwall)
+        assert r_offer.read_u32() == 0  # 0 gifts matching Offerwall gift_type=2
+        assert r_offer.eof()
+
+        r_gen = BinaryReader(blob_general)
+        assert r_gen.read_u32() == 1  # 1 pending Playtime reward preserved for general fetch
+        assert r_gen.read_u32() > 0  # gift_id
+        assert r_gen.read_u32() == 1  # gift_type
+        assert "simoleons:" in r_gen.read_string()

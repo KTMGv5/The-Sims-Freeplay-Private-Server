@@ -209,6 +209,34 @@ def _patch_google_play_worker(stage_dir: Path) -> None:
 
     replacements = [
         (
+            "private InitializeClient(Ljava/lang/String;Z)V",
+            ".method private InitializeClient(Ljava/lang/String;Z)V\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x1\n"
+            "    sput-boolean v0, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->m_bIsInitialPhaseComplete:Z\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "private static Connect()V",
+            ".method private static Connect()V\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x1\n"
+            "    sput-boolean v0, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->m_bIsInitialPhaseComplete:Z\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public static onStart()V",
+            ".method public static onStart()V\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x1\n"
+            "    sput-boolean v0, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->m_bAlreadyStarted:Z\n"
+            "    sput-boolean v0, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->m_bIsInitialPhaseComplete:Z\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
             "public GetGooglePlayId()Ljava/lang/String;",
             ".method public GetGooglePlayId()Ljava/lang/String;\n"
             "    .locals 1\n\n"
@@ -227,6 +255,23 @@ def _patch_google_play_worker(stage_dir: Path) -> None:
             ".end method",
         ),
         (
+            "public GetLoginInProgress()Z",
+            ".method public GetLoginInProgress()Z\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x0\n"
+            "    return v0\n"
+            ".end method",
+        ),
+        (
+            "public GetSessionChanged()Z",
+            ".method public GetSessionChanged()Z\n"
+            "    .locals 1\n\n"
+            "    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->consumeSessionChanged()Z\n"
+            "    move-result v0\n"
+            "    return v0\n"
+            ".end method",
+        ),
+        (
             "public GetSessionValid()Z",
             ".method public GetSessionValid()Z\n"
             "    .locals 1\n\n"
@@ -238,6 +283,14 @@ def _patch_google_play_worker(stage_dir: Path) -> None:
         (
             "public IsInitialPhaseComplete()Z",
             ".method public IsInitialPhaseComplete()Z\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x1\n"
+            "    return v0\n"
+            ".end method",
+        ),
+        (
+            "public IsNativeAppInstalled()Z",
+            ".method public IsNativeAppInstalled()Z\n"
             "    .locals 1\n\n"
             "    const/4 v0, 0x1\n"
             "    return v0\n"
@@ -301,6 +354,207 @@ def _patch_google_play_worker(stage_dir: Path) -> None:
         ".end method\n"
     )
     gpw.write_text(txt, encoding="utf-8")
+
+
+def _patch_android_account_manager(stage_dir: Path) -> None:
+    """Bridge Cloudcell AndroidAccountManager login checks to SFPPrivateClient."""
+    aam = _find_smali_file(stage_dir, "com/firemonkeys/cloudcellapi/AndroidAccountManager.smali")
+    txt = aam.read_text(encoding="utf-8")
+
+    replacements = [
+        (
+            "public IsLoggedIn()Z",
+            ".method public IsLoggedIn()Z\n"
+            "    .locals 1\n\n"
+            "    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z\n"
+            "    move-result v0\n"
+            "    return v0\n"
+            ".end method",
+        ),
+        (
+            "public Login()V",
+            ".method public Login()V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    iget-wide v1, p0, Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;->m_loginCompleteCallback:J\n"
+            "    iget-wide v3, p0, Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;->m_userObject:J\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleAndroidAccountLogin(Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+    ]
+    for sig, body in replacements:
+        txt = _replace_smali_method(txt, sig, body)
+
+    txt = txt.rstrip() + (
+        "\n\n.method public sfpInvokeLoginComplete(ZJJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-static {p1, p2, p3, p4, p5}, Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;->e(ZJJ)V\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    aam.write_text(txt, encoding="utf-8")
+
+
+def _patch_facebook_worker(stage_dir: Path) -> None:
+    """Bridge Cloudcell FacebookWorker social/cloud-save flows to SFPPrivateClient."""
+    fbw = _find_smali_file(stage_dir, "com/firemonkeys/cloudcellapi/FacebookWorker.smali")
+    txt = fbw.read_text(encoding="utf-8")
+
+    replacements = [
+        (
+            "public Constructor(Ljava/lang/String;)V",
+            ".method public Constructor(Ljava/lang/String;)V\n"
+            "    .locals 0\n\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public GetAccessToken()Ljava/lang/String;",
+            ".method public GetAccessToken()Ljava/lang/String;\n"
+            "    .locals 1\n\n"
+            "    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getAuthToken()Ljava/lang/String;\n"
+            "    move-result-object v0\n"
+            "    return-object v0\n"
+            ".end method",
+        ),
+        (
+            "public GetSessionValid()Z",
+            ".method public GetSessionValid()Z\n"
+            "    .locals 1\n\n"
+            "    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z\n"
+            "    move-result v0\n"
+            "    return v0\n"
+            ".end method",
+        ),
+        (
+            "public IsNativeAppInstalled()Z",
+            ".method public IsNativeAppInstalled()Z\n"
+            "    .locals 1\n\n"
+            "    const/4 v0, 0x1\n"
+            "    return v0\n"
+            ".end method",
+        ),
+        (
+            "public Login([Ljava/lang/String;ZJJ)V",
+            ".method public Login([Ljava/lang/String;ZJJ)V\n"
+            "    .locals 6\n\n"
+            "    move-object v0, p0\n"
+            "    move v1, p2\n"
+            "    move-wide v2, p3\n"
+            "    move-wide v4, p5\n"
+            "    invoke-static/range {v0 .. v5}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookLogin(Lcom/firemonkeys/cloudcellapi/FacebookWorker;ZJJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public RefreshLogin(JJ)V",
+            ".method public RefreshLogin(JJ)V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    move-wide v1, p1\n"
+            "    move-wide v3, p3\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookRefresh(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public Logout(JJ)V",
+            ".method public Logout(JJ)V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    move-wide v1, p1\n"
+            "    move-wide v3, p3\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookLogout(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public LoadFriendVector(JJ)V",
+            ".method public LoadFriendVector(JJ)V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    move-wide v1, p1\n"
+            "    move-wide v3, p3\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookLoadFriends(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public PermissionCheck([Ljava/lang/String;JJ)V",
+            ".method public PermissionCheck([Ljava/lang/String;JJ)V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    move-wide v1, p2\n"
+            "    move-wide v3, p4\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookPermissionCheck(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public PermissionGrant([Ljava/lang/String;JJ)V",
+            ".method public PermissionGrant([Ljava/lang/String;JJ)V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    move-wide v1, p2\n"
+            "    move-wide v3, p4\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookPermissionGrant(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public LoadAvatarUrl(JJLjava/lang/String;Z)V",
+            ".method public LoadAvatarUrl(JJLjava/lang/String;Z)V\n"
+            "    .locals 5\n\n"
+            "    move-object v0, p0\n"
+            "    move-wide v1, p1\n"
+            "    move-wide v3, p3\n"
+            "    invoke-static/range {v0 .. v4}, Lcom/sfp/privateclient/SFPPrivateClient;->handleFacebookLoadAvatarUrl(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+    ]
+    for sig, body in replacements:
+        txt = _replace_smali_method(txt, sig, body)
+
+    txt = txt.rstrip() + (
+        "\n\n.method public sfpInvokeLogin(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p9}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->LoginCallback(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ)V\n"
+        "    return-void\n"
+        ".end method\n\n"
+        ".method public sfpInvokeLoadFriendVector(Z[Ljava/lang/String;[Ljava/lang/String;JJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p7}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->LoadFriendVectorCallback(Z[Ljava/lang/String;[Ljava/lang/String;JJ)V\n"
+        "    return-void\n"
+        ".end method\n\n"
+        ".method public sfpInvokeLogout(JJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p4}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->LogoutCallback(JJ)V\n"
+        "    return-void\n"
+        ".end method\n\n"
+        ".method public sfpInvokeRefreshLogin(ZJJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p5}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->RefreshLoginCallback(ZJJ)V\n"
+        "    return-void\n"
+        ".end method\n\n"
+        ".method public sfpInvokePermissionCheck(ZJJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p5}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->PermissionCheckCallback(ZJJ)V\n"
+        "    return-void\n"
+        ".end method\n\n"
+        ".method public sfpInvokePermissionGrant(ZJJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p5}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->PermissionGrantCallback(ZJJ)V\n"
+        "    return-void\n"
+        ".end method\n\n"
+        ".method public sfpInvokeLoadAvatarUrl(ZLjava/lang/String;JJ)V\n"
+        "    .locals 0\n\n"
+        "    invoke-direct/range {p0 .. p6}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->LoadAvatarUrlCallback(ZLjava/lang/String;JJ)V\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    fbw.write_text(txt, encoding="utf-8")
 
 
 def _patch_game_activity(stage_dir: Path) -> None:
@@ -535,9 +789,11 @@ def patch_android_source(
         print("[3/5] Hooked Cloudcell, IronMonkey, and Nimble HTTP URL routers")
 
         _patch_google_play_worker(stage_dir)
+        _patch_android_account_manager(stage_dir)
+        _patch_facebook_worker(stage_dir)
         _patch_google_play_mtx(stage_dir)
         _patch_game_activity(stage_dir)
-        print("[4/5] Bridged GooglePlayWorker, GooglePlay MTX Playtime Store & GameActivity HUD")
+        print("[4/5] Bridged GooglePlayWorker, AndroidAccountManager, FacebookWorker, GooglePlay MTX & GameActivity HUD")
 
         unsigned_apk = tmp_path / "unsigned.apk"
         proc = subprocess.run(

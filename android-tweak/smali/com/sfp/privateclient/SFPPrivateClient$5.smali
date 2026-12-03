@@ -7,8 +7,10 @@
 .field final mStatusView:Landroid/widget/TextView;
 .field final mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
 .field final mCallback:J
+.field final mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+.field final mUserObj:J
 
-.method constructor <init>(ILorg/json/JSONObject;Landroid/widget/TextView;Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;J)V
+.method constructor <init>(ILorg/json/JSONObject;Landroid/widget/TextView;Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;JLcom/firemonkeys/cloudcellapi/FacebookWorker;J)V
     .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
@@ -17,21 +19,37 @@
     iput-object p3, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mStatusView:Landroid/widget/TextView;
     iput-object p4, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
     iput-wide p5, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
+    iput-object p7, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    iput-wide p8, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mUserObj:J
     return-void
 .end method
 
 .method public run()V
-    .locals 9
+    .locals 14
 
     iget v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mAction:I
     iget-object v1, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mJson:Lorg/json/JSONObject;
 
-    # Action 6: GooglePlayWorker.LoadFriendVector callback
+    # Action 6 (GooglePlayWorker) and Action 7 (FacebookWorker): LoadFriendVector callback
     const/4 v2, 0x6
+    if-eq v0, v2, :cond_friends_cb
+    const/4 v2, 0x7
     if-ne v0, v2, :cond_not_friends
 
+    :cond_friends_cb
+    const/4 v2, 0x6
+    if-ne v0, v2, :cond_chk_fb_worker
     iget-object v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
     if-eqz v2, :cond_ret_early
+    goto :goto_parse_friends
+
+    :cond_chk_fb_worker
+    iget-object v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    if-nez v2, :cond_parse_friends
+    return-void
+
+    :cond_parse_friends
+    :goto_parse_friends
     const/4 v3, 0x0
     if-eqz v1, :cond_empty_friends
     const-string v4, "friends"
@@ -47,37 +65,42 @@
     const/4 v8, 0x0
 
     :goto_loop
-    if-ge v8, v5, :cond_loop_done
+    if-ge v8, v5, :cond_dispatch_friends
     invoke-virtual {v4, v8}, Lorg/json/JSONArray;->optJSONObject(I)Lorg/json/JSONObject;
     move-result-object v3
     if-eqz v3, :cond_next_f
-    const-string v0, "gc_player_id"
-    invoke-virtual {v3, v0}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
-    move-result-object v0
-    aput-object v0, v6, v8
-    const-string v0, "display_name"
-    invoke-virtual {v3, v0}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
-    move-result-object v0
-    aput-object v0, v7, v8
+    const-string v9, "gc_player_id"
+    invoke-virtual {v3, v9}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v9
+    aput-object v9, v6, v8
+    const-string v9, "display_name"
+    invoke-virtual {v3, v9}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v9
+    aput-object v9, v7, v8
 
     :cond_next_f
     add-int/lit8 v8, v8, 0x1
     goto :goto_loop
 
-    :cond_loop_done
-    const/4 v3, 0x1
-    iget-wide v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
-    move-object v4, v6
-    move-object v5, v7
-    move-wide v6, v0
-    invoke-virtual/range {v2 .. v7}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->sfpInvokeLoadFriendVector(Z[Ljava/lang/String;[Ljava/lang/String;J)V
-    return-void
-
     :cond_empty_friends
     const/4 v3, 0x0
-    new-array v4, v3, [Ljava/lang/String;
-    new-array v5, v3, [Ljava/lang/String;
+    new-array v6, v3, [Ljava/lang/String;
+    new-array v7, v3, [Ljava/lang/String;
+
+    :cond_dispatch_friends
     const/4 v3, 0x1
+    move-object v4, v6
+    move-object v5, v7
+    const/4 v8, 0x7
+    if-ne v0, v8, :cond_gp_friends
+    iget-object v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    iget-wide v6, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
+    iget-wide v8, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mUserObj:J
+    invoke-virtual/range {v2 .. v9}, Lcom/firemonkeys/cloudcellapi/FacebookWorker;->sfpInvokeLoadFriendVector(Z[Ljava/lang/String;[Ljava/lang/String;JJ)V
+    return-void
+
+    :cond_gp_friends
+    iget-object v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
     iget-wide v6, p0, Lcom/sfp/privateclient/SFPPrivateClient$5;->mCallback:J
     invoke-virtual/range {v2 .. v7}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->sfpInvokeLoadFriendVector(Z[Ljava/lang/String;[Ljava/lang/String;J)V
 
@@ -126,7 +149,7 @@
     const-string v4, " (-"
     invoke-virtual {v6, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v6, v5}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-    const-string v4, " PT)! Gift queued.\n"
+    const-string v4, " PT)! Gift queued \u2014 reopen app or open Store to claim.\n"
     invoke-virtual {v6, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->buildSummaryText()Ljava/lang/String;
     move-result-object v4

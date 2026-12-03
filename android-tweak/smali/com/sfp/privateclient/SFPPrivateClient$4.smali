@@ -9,6 +9,8 @@
 .field final mStatusView:Landroid/widget/TextView;
 .field final mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
 .field final mCallback:J
+.field final mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+.field final mUserObj:J
 
 .method constructor <init>(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/widget/TextView;)V
     .locals 2
@@ -21,13 +23,15 @@
     iput-object p5, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mStatusView:Landroid/widget/TextView;
     const/4 v0, 0x0
     iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
     const-wide/16 v0, 0x0
     iput-wide v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mCallback:J
+    iput-wide v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mUserObj:J
     return-void
 .end method
 
 .method constructor <init>(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;J)V
-    .locals 1
+    .locals 2
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
     iput p1, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mAction:I
@@ -37,12 +41,32 @@
     iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mC:Ljava/lang/String;
     iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mStatusView:Landroid/widget/TextView;
     iput-object p2, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
     iput-wide p3, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mCallback:J
+    const-wide/16 v0, 0x0
+    iput-wide v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mUserObj:J
+    return-void
+.end method
+
+.method constructor <init>(ILcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
+    .locals 2
+
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+    iput p1, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mAction:I
+    const/4 v0, 0x0
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mA:Ljava/lang/String;
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mB:Ljava/lang/String;
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mC:Ljava/lang/String;
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mStatusView:Landroid/widget/TextView;
+    iput-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    iput-object p2, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    iput-wide p3, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mCallback:J
+    iput-wide p5, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mUserObj:J
     return-void
 .end method
 
 .method public run()V
-    .locals 10
+    .locals 13
 
     iget v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mAction:I
     const/4 v1, 0x0
@@ -147,7 +171,11 @@
 
     :cond_chk_friends
     const/4 v2, 0x6
+    if-eq v0, v2, :cond_fetch_friends
+    const/4 v2, 0x7
     if-ne v0, v2, :cond_post
+
+    :cond_fetch_friends
     new-instance v2, Ljava/lang/StringBuilder;
     const-string v3, "/private/friends?token="
     invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -168,8 +196,10 @@
     iget-object v6, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mStatusView:Landroid/widget/TextView;
     iget-object v7, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
     iget-wide v8, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mCallback:J
+    iget-object v10, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    iget-wide v11, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mUserObj:J
     move-object v5, v1
-    invoke-direct/range {v3 .. v9}, Lcom/sfp/privateclient/SFPPrivateClient$5;-><init>(ILorg/json/JSONObject;Landroid/widget/TextView;Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;J)V
+    invoke-direct/range {v3 .. v12}, Lcom/sfp/privateclient/SFPPrivateClient$5;-><init>(ILorg/json/JSONObject;Landroid/widget/TextView;Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;JLcom/firemonkeys/cloudcellapi/FacebookWorker;J)V
     invoke-virtual {v2, v3}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
     return-void
 .end method
