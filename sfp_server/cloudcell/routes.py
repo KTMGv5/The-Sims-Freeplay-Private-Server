@@ -103,6 +103,14 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
             media_type="text/plain",
         )
 
+    @router.api_route("/cc_status", methods=["GET", "HEAD", "POST"])
+    async def cc_status_probe(request: Request) -> Response:
+        request.state.capture_note = "cloudcell-status"
+        return Response(
+            content=b"" if request.method == "HEAD" else b"OK",
+            media_type="text/plain",
+        )
+
     # ------------------------------------------------------------------
     # Local S3-compatible Cloud Save PUT / GET / HEAD endpoints
     # (target of SubSync 10509 GetUploadUrl and SubSync 10508 GetDownloadUrls)

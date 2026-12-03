@@ -142,17 +142,37 @@ def decode_sync_request(raw_body: bytes) -> SyncRequest:
     game_version = r.read_u32()
     text_version = r.read_u32()
 
-    # Exact 7 header strings packed in CC_SyncManager (0xc3f164 .. 0xc3f212)
-    client_strings = [r.read_string() for _ in range(7)]
-    reserved_zero = r.read_u32()
+    if protocol_version >= 40:
+        bundle_id = r.read_string()
+        dev_id_count = r.read_u32()
+        dev_parts: list[str] = []
+        for _ in range(dev_id_count):
+            dev_type = r.read_u32()
+            dev_val = r.read_string()
+            if dev_val:
+                dev_parts.append(f"{dev_type}:{dev_val}")
+        platform_name = r.read_string()
+        client_strings = [bundle_id, *dev_parts, platform_name]
+        reserved_zero = 0
 
-    # Auth block (0xc3f298 .. 0xc3f3ec)
-    auth_count = r.read_u32()
-    auth_records: list[AuthRecord] = []
-    for _ in range(auth_count):
-        auth_type = r.read_u32()
-        fields = [r.read_string() for _ in range(4)]
-        auth_records.append(AuthRecord(auth_type=auth_type, fields=fields))
+        auth_count = r.read_u32()
+        auth_records = []
+        for _ in range(auth_count):
+            auth_type = r.read_u32()
+            fields = [r.read_string(), r.read_string()]
+            auth_records.append(AuthRecord(auth_type=auth_type, fields=fields))
+    else:
+        # Exact 7 header strings packed in CC_SyncManager (0xc3f164 .. 0xc3f212)
+        client_strings = [r.read_string() for _ in range(7)]
+        reserved_zero = r.read_u32()
+
+        # Auth block (0xc3f298 .. 0xc3f3ec)
+        auth_count = r.read_u32()
+        auth_records = []
+        for _ in range(auth_count):
+            auth_type = r.read_u32()
+            fields = [r.read_string() for _ in range(4)]
+            auth_records.append(AuthRecord(auth_type=auth_type, fields=fields))
 
     member_id = r.read_u32()
 

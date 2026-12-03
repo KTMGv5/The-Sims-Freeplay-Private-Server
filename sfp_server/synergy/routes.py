@@ -18,15 +18,20 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
 
+from sfp_server.cloudcell.routes import _direct_request_base_url
 from sfp_server.config import ServerSettings
 from sfp_server.private.catalog import SKU_TIERS, resolve_product
 from sfp_server.storage import ServerStorage, extract_playtime_receipt_token
 
 
-def _build_server_data(settings: ServerSettings) -> list[dict[str, str]]:
+def _build_server_data(
+    settings: ServerSettings,
+    *,
+    direct_base: str | None = None,
+) -> list[dict[str, str]]:
     """Build the Nimble `serverData` array of `{key, value}` pairs."""
-    if settings.routing_mode == "single_host":
-        base = settings.public_base_url.rstrip("/")
+    if direct_base or settings.routing_mode == "single_host":
+        base = (direct_base or settings.public_base_url).rstrip("/")
         parsed = urlparse(base)
         host_only = parsed.netloc or "127.0.0.1:8080"
         mapping = {
@@ -120,6 +125,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
     router = APIRouter(tags=["synergy"])
 
     @router.get("/director/api/iphone/getDirectionByBundle")
+    @router.get("/director/api/android/getDirectionByPackage")
     async def get_direction_by_bundle(request: Request) -> dict:
         requested_hw = (request.query_params.get("hwId") or "").strip()
         existing = storage.find_synergy_device_by_hw_id(requested_hw) if requested_hw else None
@@ -131,10 +137,15 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
                 device_key,
                 preferred_hw_id=requested_hw or None,
             )
-        bundle_id = request.query_params.get("bundleId", settings.bundle_id)
+        bundle_id = (
+            request.query_params.get("bundleId")
+            or request.query_params.get("packageId")
+            or settings.bundle_id
+        )
+        direct_base = _direct_request_base_url(request)
         hw_id_int = _to_int_id(dev["ea_hardware_id"], fallback=100001)
         request.state.capture_note = (
-            f"Synergy getDirectionByBundle bundle={bundle_id} "
+            f"Synergy getDirection bundle={bundle_id} "
             f"hwId={hw_id_int} upgrade={settings.app_upgrade_mode} mode={settings.routing_mode}"
         )
         return {
@@ -148,10 +159,11 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
             "clientSecret": "simsfree-local-secret",
             "mdmAppKey": "simsfree",
             "telemetryFreq": 300,
-            "serverData": _build_server_data(settings),
+            "serverData": _build_server_data(settings, direct_base=direct_base),
         }
 
     @router.get("/user/api/iphone/getDeviceID")
+    @router.get("/user/api/android/getDeviceID")
     async def get_device_id(request: Request) -> dict:
         device_key = _extract_device_key(request)
         dev = storage.get_or_create_synergy_device(device_key)
@@ -162,6 +174,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
         }
 
     @router.get("/user/api/iphone/validateDeviceID")
+    @router.get("/user/api/android/validateDeviceID")
     async def validate_device_id(request: Request) -> dict:
         requested = (
             request.query_params.get("eadeviceid")
@@ -204,6 +217,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
         }
 
     @router.get("/user/api/iphone/getAnonUid")
+    @router.get("/user/api/android/getAnonUid")
     async def get_anon_uid(request: Request) -> dict:
         q = request.query_params
         ea_dev_id = (q.get("eadeviceid") or "").strip()
@@ -290,7 +304,18 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
         request.state.capture_note = "Synergy getDownloadItemUrl"
         return {"resultCode": 0, "url": ""}
 
+    @router.get("/drm/api/core/getNonce")
+    async def get_drm_nonce(request: Request) -> dict:
+        request.state.capture_note = "Synergy drm getNonce"
+        return {"resultCode": 0, "nonce": "sfp-private-nonce-1"}
+
+    @router.get("/drm/api/core/getPurchasedItems")
+    async def get_drm_purchased_items(request: Request) -> dict:
+        request.state.capture_note = "Synergy drm getPurchasedItems"
+        return {"resultCode": 0, "purchasedItems": [], "items": []}
+
     @router.post("/drm/api/iphone/verifyAndRecordPurchase")
+    @router.post("/drm/api/android/verifyAndRecordPurchase")
     async def verify_purchase(request: Request) -> dict:
         try:
             body = await request.json()
@@ -327,6 +352,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
 
     @router.post("/m2u/api/core/registerDevice")
     @router.post("/pns/api/iphone/registerDevice")
+    @router.post("/pns/api/android/registerDevice")
     async def register_push(request: Request) -> dict:
         request.state.capture_note = f"Synergy push {request.url.path}"
         return {"resultCode": 0}

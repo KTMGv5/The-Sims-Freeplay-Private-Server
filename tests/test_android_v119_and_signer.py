@@ -278,3 +278,90 @@ def test_patch_network_security_enables_cleartext_in_manifest(tmp_path: Path) ->
     assert 'android:networkSecurityConfig="@xml/network_security_config"' in patched
     assert 'android.permission.ACCESS_LOCAL_NETWORK' in patched
     assert (stage_dir / "res" / "xml" / "network_security_config.xml").is_file()
+
+
+def test_cloudcell_proto40_and_android_synergy_endpoints(tmp_path: Path) -> None:
+    cfg = ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        routing_mode="multi_domain",
+    )
+
+    with TestClient(create_app(cfg)) as client:
+        assert client.head("/cc_status").status_code == 200
+        assert client.get("/cc_status").text == "OK"
+
+        # Register private account to test sfp_ auth linking under proto 40
+        r_reg = client.post(
+            "/private/register",
+            json={"username": "androiduser", "password": "secret-password-123"},
+        )
+        assert r_reg.status_code == 200
+        gc_id = r_reg.json()["account"]["gc_player_id"]  # "G:sfp_1"
+
+        # Build protocol_version=40 CC_Sync request with SubSyncGetTime (10503)
+        w = BinaryWriter()
+        w.write_u32(40)
+        w.write_u32(36)
+        w.write_u32(2190)
+        w.write_u32(0)
+        w.write_string("com.ea.games.simsfreeplay_na")
+        w.write_u32(2)
+        w.write_u32(1)
+        w.write_string("android-id-1234")
+        w.write_u32(3)
+        w.write_string("00000000-0000-0000-0000-000000000001")
+        w.write_string("Android")
+        # 2 two-field auth records
+        w.write_u32(2)
+        w.write_u32(5)
+        w.write_string(gc_id)
+        w.write_string("androiduser")
+        w.write_u32(3)
+        w.write_string("")
+        w.write_string("")
+        w.write_u32(0)  # member_id unassigned
+        # SubSyncGetTime (10503), ver=3, flag=0, payload=4 zero bytes
+        w.write_u32(SUBSYNC_GET_TIME := 10503)
+        w.write_u32(3)
+        w.write_u32(0)
+        w.write_sub_blob(b"\x00\x00\x00\x00")
+
+        sync_resp = client.post(
+            "/CC_Sync.php",
+            content=double_box(w.to_bytes(), xor_seed=0x21),
+            headers={"Host": "198.51.100.42:8080"},
+        )
+        assert sync_resp.status_code == 200
+        sr = BinaryReader(double_unbox(sync_resp.content))
+        assert sr.read_u32() == 1
+        _cfg_ver = sr.read_u32()
+        assigned_mid = sr.read_u32()
+        assert assigned_mid >= 100001
+        sr.read_bool()
+        sr.read_bool()
+        time_blob = sr.read_sub_blob()
+        tr = BinaryReader(time_blob)
+        assert tr.read_u32() == 0
+        assert tr.read_u32() > 1_600_000_000
+
+        # Android Synergy / Nimble routes with direct-host serverData
+        dir_resp = client.get(
+            "/director/api/android/getDirectionByPackage?packageId=com.ea.games.simsfreeplay_na",
+            headers={"Host": "198.51.100.42"},
+        )
+        assert dir_resp.status_code == 200
+        dir_json = dir_resp.json()
+        assert dir_json["resultCode"] == 0
+        smap = {row["key"]: row["value"] for row in dir_json["serverData"]}
+        assert smap["synergy.director"] == "http://198.51.100.42"
+        assert smap["synergy.user"] == "http://198.51.100.42"
+
+        assert client.get("/user/api/android/getDeviceID").json()["resultCode"] == 0
+        assert client.get("/user/api/android/validateDeviceID").json()["resultCode"] == 0
+        assert client.get("/user/api/android/getAnonUid").json()["resultCode"] == 0
+        assert client.get("/drm/api/core/getNonce").json()["resultCode"] == 0
+        assert client.get("/drm/api/core/getPurchasedItems").json()["resultCode"] == 0
+        assert client.post("/drm/api/android/verifyAndRecordPurchase", json={}).json()["resultCode"] == 0
+        assert client.post("/pns/api/android/registerDevice", json={}).json()["resultCode"] == 0
