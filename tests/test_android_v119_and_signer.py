@@ -235,3 +235,45 @@ def test_android_smali_assembles_and_apk_signer_roundtrip(tmp_path: Path) -> Non
                     assert data_off % 4096 == 0
                 elif zi.filename == "resources.arsc":
                     assert data_off % 4 == 0
+
+
+def test_patch_network_security_enables_cleartext_in_manifest(tmp_path: Path) -> None:
+    from tools.patch_android_apk import _patch_network_security
+
+    stage_dir = tmp_path / "apk_stage"
+    smali_cc = stage_dir / "smali" / "com" / "firemonkeys" / "cloudcellapi"
+    smali_im = stage_dir / "smali" / "com" / "ea" / "ironmonkey"
+    smali_cc.mkdir(parents=True)
+    smali_im.mkdir(parents=True)
+
+    dummy_tm = (
+        ".class public Lcom/example/TM;\n"
+        ".super Ljava/lang/Object;\n"
+        ".method public checkServerTrusted([Ljava/security/cert/X509Certificate;Ljava/lang/String;)V\n"
+        "    .locals 1\n"
+        "    new-instance v0, Ljava/security/cert/CertificateException;\n"
+        "    throw v0\n"
+        ".end method\n"
+    )
+    (smali_cc / "CloudcellTrustManager.smali").write_text(dummy_tm, encoding="utf-8")
+    (smali_im / "BasicTrustManager.smali").write_text(dummy_tm, encoding="utf-8")
+
+    manifest = stage_dir / "AndroidManifest.xml"
+    manifest.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<manifest package="com.ea.games.simsfreeplay_na" xmlns:android="http://schemas.android.com/apk/res/android">\n'
+        '    <application\n'
+        '        android:name="com.ea.games.simsfreeplay.SimsFreeApplication"\n'
+        '        android:usesCleartextTraffic="false">\n'
+        '    </application>\n'
+        '</manifest>\n',
+        encoding="utf-8",
+    )
+
+    _patch_network_security(stage_dir)
+
+    patched = manifest.read_text(encoding="utf-8")
+    assert 'android:usesCleartextTraffic="true"' in patched
+    assert 'android:usesCleartextTraffic="false"' not in patched
+    assert 'android:networkSecurityConfig="@xml/network_security_config"' in patched
+    assert (stage_dir / "res" / "xml" / "network_security_config.xml").is_file()

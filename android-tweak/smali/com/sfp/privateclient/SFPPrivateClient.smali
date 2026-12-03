@@ -27,6 +27,8 @@
 .field public static sPrefsLoaded:Z = false
 .field public static sCurrentActivity:Ljava/lang/ref/WeakReference;
 .field public static sHudPill:Landroid/widget/TextView;
+.field public static sActiveDialog:Landroid/app/Dialog;
+.field public static sActiveServerInput:Landroid/widget/EditText;
 .field public static sHandler:Landroid/os/Handler;
 .field public static sHeartbeatRunnable:Ljava/lang/Runnable;
 .field public static sHeartbeatRunning:Z = false
@@ -158,6 +160,53 @@
     invoke-interface {v0, v1, p0}, Landroid/content/SharedPreferences$Editor;->putInt(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;
 
     invoke-interface {v0}, Landroid/content/SharedPreferences$Editor;->apply()V
+    return-void
+.end method
+
+.method public static syncServerUrlFromActiveInput()V
+    .locals 2
+
+    sget-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveServerInput:Landroid/widget/EditText;
+    if-eqz v0, :cond_done
+
+    invoke-virtual {v0}, Landroid/widget/EditText;->getText()Landroid/text/Editable;
+    move-result-object v1
+    if-eqz v1, :cond_done
+
+    invoke-virtual {v1}, Ljava/lang/Object;->toString()Ljava/lang/String;
+    move-result-object v1
+    invoke-static {v1}, Lcom/sfp/privateclient/SFPPrivateClient;->normalizeServerUrl(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
+    move-result-object v1
+    if-eqz v1, :cond_hud
+    invoke-static {v1}, Lcom/sfp/privateclient/SFPPrivateClient;->persistPrefs(Landroid/content/Context;)V
+
+    :cond_hud
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->refreshHudPill()V
+
+    :cond_done
+    return-void
+.end method
+
+.method public static dismissControlPanel()V
+    .locals 2
+
+    sget-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveDialog:Landroid/app/Dialog;
+    const/4 v1, 0x0
+    sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveDialog:Landroid/app/Dialog;
+    sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveServerInput:Landroid/widget/EditText;
+    if-eqz v0, :cond_done
+
+    :try_start_0
+    invoke-virtual {v0}, Landroid/app/Dialog;->dismiss()V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :catch_0
+    :cond_done
     return-void
 .end method
 
@@ -793,6 +842,25 @@
     :cond_top_pts
     invoke-virtual {p0, v1}, Lorg/json/JSONObject;->has(Ljava/lang/String;)Z
     move-result v2
+    if-eqz v2, :cond_acct_bal
+    invoke-virtual {p0, v1}, Lorg/json/JSONObject;->optInt(Ljava/lang/String;)I
+    move-result v1
+    sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPoints:I
+    goto :cond_ppm
+
+    :cond_acct_bal
+    const-string v1, "balance"
+    invoke-virtual {v0, v1}, Lorg/json/JSONObject;->has(Ljava/lang/String;)Z
+    move-result v2
+    if-eqz v2, :cond_top_bal
+    invoke-virtual {v0, v1}, Lorg/json/JSONObject;->optInt(Ljava/lang/String;)I
+    move-result v1
+    sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPoints:I
+    goto :cond_ppm
+
+    :cond_top_bal
+    invoke-virtual {p0, v1}, Lorg/json/JSONObject;->has(Ljava/lang/String;)Z
+    move-result v2
     if-eqz v2, :cond_ppm
     invoke-virtual {p0, v1}, Lorg/json/JSONObject;->optInt(Ljava/lang/String;)I
     move-result v1
@@ -841,10 +909,30 @@
     return-void
 .end method
 
-.method public static httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
-    .locals 6
+.method private static makeErrorJson(Ljava/lang/String;)Lorg/json/JSONObject;
+    .locals 3
 
-    const/4 v0, 0x0
+    new-instance v0, Lorg/json/JSONObject;
+    invoke-direct {v0}, Lorg/json/JSONObject;-><init>()V
+
+    :try_start_0
+    const-string v1, "ok"
+    const/4 v2, 0x0
+    invoke-virtual {v0, v1, v2}, Lorg/json/JSONObject;->put(Ljava/lang/String;Z)Lorg/json/JSONObject;
+    const-string v1, "error"
+    invoke-virtual {v0, v1, p0}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :catch_0
+    return-object v0
+.end method
+
+.method public static httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
+    .locals 7
+
+    const-string v0, ""
+
     :try_start_0
     sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
     invoke-static {v1}, Lcom/sfp/privateclient/SFPPrivateClient;->normalizeServerUrl(Ljava/lang/String;)Ljava/lang/String;
@@ -854,10 +942,10 @@
     invoke-virtual {v2, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v2, p0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-    move-result-object v1
+    move-result-object v0
 
     new-instance v2, Ljava/net/URL;
-    invoke-direct {v2, v1}, Ljava/net/URL;-><init>(Ljava/lang/String;)V
+    invoke-direct {v2, v0}, Ljava/net/URL;-><init>(Ljava/lang/String;)V
     invoke-virtual {v2}, Ljava/net/URL;->openConnection()Ljava/net/URLConnection;
     move-result-object v1
     check-cast v1, Ljava/net/HttpURLConnection;
@@ -902,9 +990,9 @@
 
     :cond_read
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getResponseCode()I
-    move-result v2
+    move-result v6
     const/16 v3, 0x190
-    if-lt v2, v3, :cond_ok_stream
+    if-lt v6, v3, :cond_ok_stream
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->getErrorStream()Ljava/io/InputStream;
     move-result-object v2
     goto :goto_got_stream
@@ -915,7 +1003,21 @@
 
     :goto_got_stream
     if-nez v2, :cond_buf
-    return-object v0
+    invoke-virtual {v1}, Ljava/net/HttpURLConnection;->disconnect()V
+    new-instance v2, Ljava/lang/StringBuilder;
+    const-string v3, "HTTP "
+    invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v2, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v3, " (empty body) ["
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v3, "]"
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v2
+    invoke-static {v2}, Lcom/sfp/privateclient/SFPPrivateClient;->makeErrorJson(Ljava/lang/String;)Lorg/json/JSONObject;
+    move-result-object v2
+    return-object v2
 
     :cond_buf
     new-instance v3, Ljava/io/BufferedReader;
@@ -938,202 +1040,614 @@
     invoke-virtual {v1}, Ljava/net/HttpURLConnection;->disconnect()V
     invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v1
-    new-instance v2, Lorg/json/JSONObject;
-    invoke-direct {v2, v1}, Lorg/json/JSONObject;-><init>(Ljava/lang/String;)V
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_err
 
+    :try_start_1
+    new-instance v2, Lorg/json/JSONObject;
+    invoke-direct {v2, v1}, Lorg/json/JSONObject;-><init>(Ljava/lang/String;)V
+    return-object v2
+    :try_end_1
+    .catch Ljava/lang/Throwable; {:try_start_1 .. :try_end_1} :catch_bad_json
+
+    :catch_bad_json
+    new-instance v2, Ljava/lang/StringBuilder;
+    const-string v3, "HTTP "
+    invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v2, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    const-string v3, " non-JSON ["
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v3, "]"
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v2
+    invoke-static {v2}, Lcom/sfp/privateclient/SFPPrivateClient;->makeErrorJson(Ljava/lang/String;)Lorg/json/JSONObject;
+    move-result-object v2
     return-object v2
 
     :catch_err
+    move-exception v1
+
+    invoke-virtual {v1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+    move-result-object v2
+    invoke-virtual {v2}, Ljava/lang/Class;->getSimpleName()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v1}, Ljava/lang/Throwable;->getMessage()Ljava/lang/String;
+    move-result-object v3
+
+    new-instance v4, Ljava/lang/StringBuilder;
+    invoke-direct {v4}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    if-eqz v3, :cond_no_msg
+    const-string v2, ": "
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    :cond_no_msg
+    const-string v2, " ["
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v2, "]"
+    invoke-virtual {v4, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v4}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v2
+
+    const-string v3, "SFPPrivate"
+    invoke-static {v3, v2, v1}, Landroid/util/Log;->e(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)I
+
+    invoke-static {v2}, Lcom/sfp/privateclient/SFPPrivateClient;->makeErrorJson(Ljava/lang/String;)Lorg/json/JSONObject;
+    move-result-object v2
+    return-object v2
+.end method
+
+.method public static dp(Landroid/content/Context;I)I
+    .locals 1
+
+    invoke-virtual {p0}, Landroid/content/Context;->getResources()Landroid/content/res/Resources;
+    move-result-object v0
+    invoke-virtual {v0}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v0
+    iget v0, v0, Landroid/util/DisplayMetrics;->density:F
+    int-to-float p1, p1
+    mul-float/2addr v0, p1
+    const/high16 p1, 0x3f000000    # 0.5f
+    add-float/2addr v0, p1
+    float-to-int v0, v0
+    return v0
+.end method
+
+.method public static makeRoundedBg(IIFI)Landroid/graphics/drawable/GradientDrawable;
+    .locals 1
+
+    new-instance v0, Landroid/graphics/drawable/GradientDrawable;
+    invoke-direct {v0}, Landroid/graphics/drawable/GradientDrawable;-><init>()V
+    invoke-virtual {v0, p0}, Landroid/graphics/drawable/GradientDrawable;->setColor(I)V
+    invoke-virtual {v0, p2}, Landroid/graphics/drawable/GradientDrawable;->setCornerRadius(F)V
+    if-lez p3, :cond_done
+    invoke-virtual {v0, p3, p1}, Landroid/graphics/drawable/GradientDrawable;->setStroke(II)V
+
+    :cond_done
     return-object v0
 .end method
 
-.method private static makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    .locals 2
+.method private static makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
+    .locals 4
+
+    new-instance v0, Landroid/widget/TextView;
+    invoke-direct {v0, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v0, p1}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    const v1, 0xff38bdf8
+    invoke-virtual {v0, v1}, Landroid/widget/TextView;->setTextColor(I)V
+    const/high16 v1, 0x41280000    # 10.5f
+    invoke-virtual {v0, v1}, Landroid/widget/TextView;->setTextSize(F)V
+    sget-object v1, Landroid/graphics/Typeface;->DEFAULT_BOLD:Landroid/graphics/Typeface;
+    invoke-virtual {v0, v1}, Landroid/widget/TextView;->setTypeface(Landroid/graphics/Typeface;)V
+    const/16 v1, 0xa
+    invoke-static {p0, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v1
+    const/4 v2, 0x4
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    const/4 v3, 0x0
+    invoke-virtual {v0, v3, v1, v3, v2}, Landroid/widget/TextView;->setPadding(IIII)V
+    return-object v0
+.end method
+
+.method private static makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
+    .locals 5
+
+    new-instance v0, Landroid/widget/EditText;
+    invoke-direct {v0, p0}, Landroid/widget/EditText;-><init>(Landroid/content/Context;)V
+
+    if-eqz p1, :cond_hint
+    invoke-virtual {v0, p1}, Landroid/widget/EditText;->setText(Ljava/lang/CharSequence;)V
+
+    :cond_hint
+    invoke-virtual {v0, p2}, Landroid/widget/EditText;->setHint(Ljava/lang/CharSequence;)V
+    const v1, 0xfff8fafc
+    invoke-virtual {v0, v1}, Landroid/widget/EditText;->setTextColor(I)V
+    const v1, 0xff64748b
+    invoke-virtual {v0, v1}, Landroid/widget/EditText;->setHintTextColor(I)V
+    const/high16 v1, 0x41500000    # 13.0f
+    invoke-virtual {v0, v1}, Landroid/widget/EditText;->setTextSize(F)V
+    const/4 v1, 0x1
+    invoke-virtual {v0, v1}, Landroid/widget/EditText;->setSingleLine(Z)V
+
+    if-eqz p3, :cond_bg
+    const/16 v1, 0x81
+    invoke-virtual {v0, v1}, Landroid/widget/EditText;->setInputType(I)V
+
+    :cond_bg
+    const/16 v1, 0xa
+    invoke-static {p0, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v1
+    int-to-float v1, v1
+    const/4 v2, 0x1
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v3
+    if-ge v3, v2, :cond_stroke
+    move v3, v2
+
+    :cond_stroke
+    const v2, 0xff1e293b
+    const v4, 0xff334155
+    invoke-static {v2, v4, v1, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeRoundedBg(IIFI)Landroid/graphics/drawable/GradientDrawable;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Landroid/widget/EditText;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V
+
+    const/16 v1, 0xb
+    invoke-static {p0, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v1
+    const/16 v2, 0x8
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    invoke-virtual {v0, v1, v2, v1, v2}, Landroid/widget/EditText;->setPadding(IIII)V
+    return-object v0
+.end method
+
+.method private static makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    .locals 3
 
     new-instance v0, Landroid/widget/Button;
     invoke-direct {v0, p0}, Landroid/widget/Button;-><init>(Landroid/content/Context;)V
     invoke-virtual {v0, p1}, Landroid/widget/Button;->setText(Ljava/lang/CharSequence;)V
-    invoke-virtual {v0, p2}, Landroid/widget/Button;->setBackgroundColor(I)V
     const/4 v1, -0x1
     invoke-virtual {v0, v1}, Landroid/widget/Button;->setTextColor(I)V
+    const/high16 v1, 0x41480000    # 12.5f
+    invoke-virtual {v0, v1}, Landroid/widget/Button;->setTextSize(F)V
+    sget-object v1, Landroid/graphics/Typeface;->DEFAULT_BOLD:Landroid/graphics/Typeface;
+    invoke-virtual {v0, v1}, Landroid/widget/Button;->setTypeface(Landroid/graphics/Typeface;)V
+    const/4 v1, 0x0
+    invoke-virtual {v0, v1}, Landroid/widget/Button;->setAllCaps(Z)V
+    invoke-virtual {v0, v1}, Landroid/widget/Button;->setMinHeight(I)V
+    invoke-virtual {v0, v1}, Landroid/widget/Button;->setMinimumHeight(I)V
+
+    const/16 v2, 0xa
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    int-to-float v2, v2
+    invoke-static {p2, v1, v2, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->makeRoundedBg(IIFI)Landroid/graphics/drawable/GradientDrawable;
+    move-result-object v1
+    invoke-virtual {v0, v1}, Landroid/widget/Button;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V
+
+    const/16 v1, 0xc
+    invoke-static {p0, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v1
+    const/16 v2, 0x8
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    invoke-virtual {v0, v1, v2, v1, v2}, Landroid/widget/Button;->setPadding(IIII)V
+    return-object v0
+.end method
+
+.method private static makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    .locals 3
+
+    new-instance v0, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v1, 0x0
+    const/4 v2, -0x2
+    int-to-float p0, p0
+    invoke-direct {v0, v1, v2, p0}, Landroid/widget/LinearLayout$LayoutParams;-><init>(IIF)V
+    if-lez p1, :cond_done
+    const/4 v1, 0x0
+    invoke-virtual {v0, p1, v1, v1, v1}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+
+    :cond_done
     return-object v0
 .end method
 
 .method public static showControlPanel(Landroid/app/Activity;)V
-    .locals 15
+    .locals 14
 
     if-nez p0, :cond_ok
     return-void
 
     :cond_ok
     invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->dismissControlPanel()V
 
-    new-instance v0, Landroid/widget/ScrollView;
-    invoke-direct {v0, p0}, Landroid/widget/ScrollView;-><init>(Landroid/content/Context;)V
+    const/16 v0, 0x8
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v10
+    const/4 v0, 0x6
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v11
 
+    # Outer dark slate card (v1)
     new-instance v1, Landroid/widget/LinearLayout;
     invoke-direct {v1, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
-    const/4 v2, 0x1
-    invoke-virtual {v1, v2}, Landroid/widget/LinearLayout;->setOrientation(I)V
-    const/16 v3, 0x1c
-    invoke-virtual {v1, v3, v3, v3, v3}, Landroid/widget/LinearLayout;->setPadding(IIII)V
-    const v3, -0xefe9de
-    invoke-virtual {v1, v3}, Landroid/widget/LinearLayout;->setBackgroundColor(I)V
+    const/4 v0, 0x1
+    invoke-virtual {v1, v0}, Landroid/widget/LinearLayout;->setOrientation(I)V
+    const/16 v2, 0x10
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    invoke-virtual {v1, v2, v2, v2, v2}, Landroid/widget/LinearLayout;->setPadding(IIII)V
 
-    # Status header (v9)
+    const/4 v3, 0x2
+    invoke-static {p0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v3
+    const v4, 0xff0f172a
+    const v5, 0xff38bdf8
+    int-to-float v2, v2
+    invoke-static {v4, v5, v2, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeRoundedBg(IIFI)Landroid/graphics/drawable/GradientDrawable;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/widget/LinearLayout;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V
+
+    # Header Row (v2)
+    new-instance v2, Landroid/widget/LinearLayout;
+    invoke-direct {v2, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    const/4 v3, 0x0
+    invoke-virtual {v2, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+    const/16 v4, 0x10
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->setGravity(I)V
+
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v0}, Landroid/widget/LinearLayout;->setOrientation(I)V
+
+    new-instance v5, Landroid/widget/TextView;
+    invoke-direct {v5, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
+    const-string v6, "Sims FreePlay Private"
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    const v6, 0xfff8fafc
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextColor(I)V
+    const/high16 v6, 0x41800000    # 16.0f
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextSize(F)V
+    sget-object v6, Landroid/graphics/Typeface;->DEFAULT_BOLD:Landroid/graphics/Typeface;
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTypeface(Landroid/graphics/Typeface;)V
+    invoke-virtual {v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    new-instance v5, Landroid/widget/TextView;
+    invoke-direct {v5, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
+    const-string v6, "v119.0 \u00b7 Cloud Save & Playtime Rewards"
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    const v6, 0xff94a3b8
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextColor(I)V
+    const/high16 v6, 0x41300000    # 11.0f
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextSize(F)V
+    invoke-virtual {v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v5
+    invoke-virtual {v2, v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v4, "\u2715"
+    const v5, 0xff334155
+    invoke-static {p0, v4, v5}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v4
+    const/16 v5, 0x22
+    invoke-static {p0, v5}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v5
+    new-instance v6, Landroid/widget/LinearLayout$LayoutParams;
+    invoke-direct {v6, v5, v5}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v2, v4, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+    invoke-virtual {v1, v2}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    # Status Banner (v9)
     new-instance v9, Landroid/widget/TextView;
     invoke-direct {v9, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->buildSummaryText()Ljava/lang/String;
-    move-result-object v3
-    invoke-virtual {v9, v3}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
-    const v3, -0x1f0a01
-    invoke-virtual {v9, v3}, Landroid/widget/TextView;->setTextColor(I)V
-    const/high16 v3, 0x41600000    # 14.0f
-    invoke-virtual {v9, v3}, Landroid/widget/TextView;->setTextSize(F)V
-    const/4 v3, 0x0
-    const/16 v10, 0x10
-    invoke-virtual {v9, v3, v3, v3, v10}, Landroid/widget/TextView;->setPadding(IIII)V
-    invoke-virtual {v1, v9}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    move-result-object v2
+    invoke-virtual {v9, v2}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    const v2, 0xffe2e8f0
+    invoke-virtual {v9, v2}, Landroid/widget/TextView;->setTextColor(I)V
+    const/high16 v2, 0x41400000    # 12.0f
+    invoke-virtual {v9, v2}, Landroid/widget/TextView;->setTextSize(F)V
+    const v2, 0xff1e293b
+    const v5, 0xff334155
+    const/16 v6, 0xa
+    invoke-static {p0, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v6
+    int-to-float v6, v6
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v7
+    invoke-static {v2, v5, v6, v7}, Lcom/sfp/privateclient/SFPPrivateClient;->makeRoundedBg(IIFI)Landroid/graphics/drawable/GradientDrawable;
+    move-result-object v2
+    invoke-virtual {v9, v2}, Landroid/widget/TextView;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V
+    const/16 v2, 0xa
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    invoke-virtual {v9, v2, v10, v2, v10}, Landroid/widget/TextView;->setPadding(IIII)V
+    new-instance v2, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v5, -0x1
+    const/4 v6, -0x2
+    invoke-direct {v2, v5, v6}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v2, v3, v10, v3, v11}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v1, v9, v2}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
-    # 1. Server URL Input (v4) + Save button
-    new-instance v4, Landroid/widget/EditText;
-    invoke-direct {v4, p0}, Landroid/widget/EditText;-><init>(Landroid/content/Context;)V
-    sget-object v3, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
-    invoke-virtual {v4, v3}, Landroid/widget/EditText;->setText(Ljava/lang/CharSequence;)V
-    const-string v3, "Server URL (e.g. http://192.168.1.50)"
-    invoke-virtual {v4, v3}, Landroid/widget/EditText;->setHint(Ljava/lang/CharSequence;)V
-    const/4 v3, -0x1
-    invoke-virtual {v4, v3}, Landroid/widget/EditText;->setTextColor(I)V
-    const v3, -0x665544
-    invoke-virtual {v4, v3}, Landroid/widget/EditText;->setHintTextColor(I)V
-    invoke-virtual {v4, v2}, Landroid/widget/EditText;->setSingleLine(Z)V
-    invoke-virtual {v1, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    # Hook Close button (v4) to Action 9 now that v9 exists
+    new-instance v5, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const/16 v6, 0x9
+    const/4 v7, 0x0
+    invoke-direct {v5, v6, v7, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v4, v5}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
 
-    const-string v3, "Save Server IP"
-    const v10, -0xfd7b3a
-    invoke-static {p0, v3, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    move-result-object v10
-    new-instance v11, Lcom/sfp/privateclient/SFPPrivateClient$6;
-    const/4 v12, 0x0
-    const/4 v13, 0x0
-    invoke-direct {v11, v12, v4, v13, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
-    invoke-virtual {v10, v11}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
-    invoke-virtual {v1, v10}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    # ScrollView (v12) + Body LinearLayout (v2)
+    new-instance v12, Landroid/widget/ScrollView;
+    invoke-direct {v12, p0}, Landroid/widget/ScrollView;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v12, v0}, Landroid/widget/ScrollView;->setFillViewport(Z)V
+    new-instance v2, Landroid/widget/LinearLayout;
+    invoke-direct {v2, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v2, v0}, Landroid/widget/LinearLayout;->setOrientation(I)V
 
-    # 2. Username (v5) + Password (v6) + Sign In / Register
-    new-instance v5, Landroid/widget/EditText;
-    invoke-direct {v5, p0}, Landroid/widget/EditText;-><init>(Landroid/content/Context;)V
-    sget-object v3, Lcom/sfp/privateclient/SFPPrivateClient;->sUsername:Ljava/lang/String;
-    invoke-virtual {v5, v3}, Landroid/widget/EditText;->setText(Ljava/lang/CharSequence;)V
-    const-string v3, "Username"
-    invoke-virtual {v5, v3}, Landroid/widget/EditText;->setHint(Ljava/lang/CharSequence;)V
-    const/4 v3, -0x1
-    invoke-virtual {v5, v3}, Landroid/widget/EditText;->setTextColor(I)V
-    const v3, -0x665544
-    invoke-virtual {v5, v3}, Landroid/widget/EditText;->setHintTextColor(I)V
-    invoke-virtual {v5, v2}, Landroid/widget/EditText;->setSingleLine(Z)V
-    invoke-virtual {v1, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    # Section: SERVER CONNECTION
+    const-string v4, "SERVER CONNECTION"
+    invoke-static {p0, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
+    move-result-object v4
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
-    new-instance v6, Landroid/widget/EditText;
-    invoke-direct {v6, p0}, Landroid/widget/EditText;-><init>(Landroid/content/Context;)V
-    const-string v3, "Password"
-    invoke-virtual {v6, v3}, Landroid/widget/EditText;->setHint(Ljava/lang/CharSequence;)V
-    const/4 v3, -0x1
-    invoke-virtual {v6, v3}, Landroid/widget/EditText;->setTextColor(I)V
-    const v3, -0x665544
-    invoke-virtual {v6, v3}, Landroid/widget/EditText;->setHintTextColor(I)V
-    invoke-virtual {v6, v2}, Landroid/widget/EditText;->setSingleLine(Z)V
-    const/16 v3, 0x81
-    invoke-virtual {v6, v3}, Landroid/widget/EditText;->setInputType(I)V
-    invoke-virtual {v1, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+    sget-object v5, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
+    const-string v6, "http://192.168.1.50"
+    invoke-static {p0, v5, v6, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
+    move-result-object v5
+    sput-object v5, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveServerInput:Landroid/widget/EditText;
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v6
+    invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
-    const-string v3, "Sign In"
-    const v10, -0xd95f18
-    invoke-static {p0, v3, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    move-result-object v10
-    new-instance v11, Lcom/sfp/privateclient/SFPPrivateClient$6;
-    const/4 v12, 0x1
-    invoke-direct {v11, v12, v5, v6, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
-    invoke-virtual {v10, v11}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
-    invoke-virtual {v1, v10}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    const-string v6, "Save & Test"
+    const v7, 0xff0284c7
+    invoke-static {p0, v6, v7}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v6
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const/4 v8, 0x0
+    invoke-direct {v7, v3, v5, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
+    invoke-virtual {v6, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    new-instance v5, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v7, -0x2
+    invoke-direct {v5, v7, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v5, v10, v3, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v4, v6, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
-    const-string v3, "Register Account"
-    const v10, -0xe94682
-    invoke-static {p0, v3, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    move-result-object v10
-    new-instance v11, Lcom/sfp/privateclient/SFPPrivateClient$6;
-    const/4 v12, 0x2
-    invoke-direct {v11, v12, v5, v6, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
-    invoke-virtual {v10, v11}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
-    invoke-virtual {v1, v10}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    # Section: PRIVATE ACCOUNT
+    const-string v4, "PRIVATE ACCOUNT (CLOUD SAVE & PARTY BOAT)"
+    invoke-static {p0, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
+    move-result-object v4
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
-    # 3. Redeem Playtime Key (v7)
-    new-instance v7, Landroid/widget/EditText;
-    invoke-direct {v7, p0}, Landroid/widget/EditText;-><init>(Landroid/content/Context;)V
-    const-string v3, "Playtime Reward Key (SFP-...)"
-    invoke-virtual {v7, v3}, Landroid/widget/EditText;->setHint(Ljava/lang/CharSequence;)V
-    const/4 v3, -0x1
-    invoke-virtual {v7, v3}, Landroid/widget/EditText;->setTextColor(I)V
-    const v3, -0x665544
-    invoke-virtual {v7, v3}, Landroid/widget/EditText;->setHintTextColor(I)V
-    invoke-virtual {v7, v2}, Landroid/widget/EditText;->setSingleLine(Z)V
-    invoke-virtual {v1, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+    sget-object v5, Lcom/sfp/privateclient/SFPPrivateClient;->sUsername:Ljava/lang/String;
+    const-string v6, "Username"
+    invoke-static {p0, v5, v6, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
+    move-result-object v5
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v6
+    invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
-    const-string v3, "Redeem Playtime Key"
-    const v10, -0x387c00
-    invoke-static {p0, v3, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    move-result-object v10
-    new-instance v11, Lcom/sfp/privateclient/SFPPrivateClient$6;
-    const/4 v12, 0x3
-    invoke-direct {v11, v12, v7, v13, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
-    invoke-virtual {v10, v11}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
-    invoke-virtual {v1, v10}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    const-string v6, "Password"
+    invoke-static {p0, v8, v6, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
+    move-result-object v6
+    invoke-static {v0, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v6, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
-    # 4. Party Boat Friend (v8) + Sign Out
-    new-instance v8, Landroid/widget/EditText;
-    invoke-direct {v8, p0}, Landroid/widget/EditText;-><init>(Landroid/content/Context;)V
-    const-string v3, "Party Boat Friend Username"
-    invoke-virtual {v8, v3}, Landroid/widget/EditText;->setHint(Ljava/lang/CharSequence;)V
-    const/4 v3, -0x1
-    invoke-virtual {v8, v3}, Landroid/widget/EditText;->setTextColor(I)V
-    const v3, -0x665544
-    invoke-virtual {v8, v3}, Landroid/widget/EditText;->setHintTextColor(I)V
-    invoke-virtual {v8, v2}, Landroid/widget/EditText;->setSingleLine(Z)V
-    invoke-virtual {v1, v8}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    # Account buttons row
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
 
-    const-string v3, "Add Party Boat Friend"
-    const v10, -0x9e7d34
-    invoke-static {p0, v3, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    move-result-object v10
-    new-instance v11, Lcom/sfp/privateclient/SFPPrivateClient$6;
-    const/4 v12, 0x7
-    invoke-direct {v11, v12, v8, v13, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
-    invoke-virtual {v10, v11}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
-    invoke-virtual {v1, v10}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    const-string v7, "Sign In"
+    const v8, 0xff0284c7
+    invoke-static {p0, v7, v8}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v7
+    new-instance v8, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    invoke-direct {v8, v0, v5, v6, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
+    invoke-virtual {v7, v8}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v8
+    invoke-virtual {v4, v7, v8}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
-    const-string v3, "Sign Out"
-    const v10, -0x80c0c0
-    invoke-static {p0, v3, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
-    move-result-object v10
-    new-instance v11, Lcom/sfp/privateclient/SFPPrivateClient$6;
-    const/16 v12, 0x8
-    invoke-direct {v11, v12, v13, v13, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
-    invoke-virtual {v10, v11}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
-    invoke-virtual {v1, v10}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+    const-string v7, "Register"
+    const v8, 0xff15803d
+    invoke-static {p0, v7, v8}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v7
+    new-instance v8, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const/4 v13, 0x2
+    invoke-direct {v8, v13, v5, v6, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILandroid/widget/EditText;Landroid/widget/EditText;Landroid/widget/TextView;)V
+    invoke-virtual {v7, v8}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v5
+    invoke-virtual {v4, v7, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
-    invoke-virtual {v0, v1}, Landroid/widget/ScrollView;->addView(Landroid/view/View;)V
+    const-string v5, "Sign Out"
+    const v6, 0xff991b1b
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v6, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const/16 v7, 0x8
+    const/4 v8, 0x0
+    invoke-direct {v6, v7, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v6}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    new-instance v6, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v7, -0x2
+    invoke-direct {v6, v7, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v6, v10, v3, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
-    new-instance v14, Landroid/app/AlertDialog$Builder;
-    invoke-direct {v14, p0}, Landroid/app/AlertDialog$Builder;-><init>(Landroid/content/Context;)V
-    const-string v3, "SFP Private Server (v119)"
-    invoke-virtual {v14, v3}, Landroid/app/AlertDialog$Builder;->setTitle(Ljava/lang/CharSequence;)Landroid/app/AlertDialog$Builder;
-    invoke-virtual {v14, v0}, Landroid/app/AlertDialog$Builder;->setView(Landroid/view/View;)Landroid/app/AlertDialog$Builder;
-    const-string v3, "Close"
-    invoke-virtual {v14, v3, v13}, Landroid/app/AlertDialog$Builder;->setNegativeButton(Ljava/lang/CharSequence;Landroid/content/DialogInterface$OnClickListener;)Landroid/app/AlertDialog$Builder;
-    invoke-virtual {v14}, Landroid/app/AlertDialog$Builder;->show()Landroid/app/AlertDialog;
+    new-instance v5, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v6, -0x1
+    invoke-direct {v5, v6, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v5, v3, v11, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v2, v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
+    # Section: PLAYTIME REWARDS (2x2 Grid)
+    const-string v4, "PLAYTIME REWARDS (IN-GAME GIFT)"
+    invoke-static {p0, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
+    move-result-object v4
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    # Row 1: +250K Simoleons | +100 LP
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+
+    const-string v5, "+250K \u00a7 (50 PT)"
+    const v6, 0xffb45309
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "simoleons_250k"
+    const/4 v13, 0x3
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v5, "+100 LP (50 PT)"
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "lp_100"
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    # Row 2: +100 SP | Mega Pack
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+
+    const-string v5, "+100 SP (50 PT)"
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "sp_100"
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v5, "Mega Pack (150 PT)"
+    const v6, 0xff7c3aed
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "mega_pack"
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    new-instance v5, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v6, -0x1
+    const/4 v7, -0x2
+    invoke-direct {v5, v6, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v5, v3, v11, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v2, v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    # Section: PARTY BOAT & SYNC
+    const-string v4, "PARTY BOAT & SYNC"
+    invoke-static {p0, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
+    move-result-object v4
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+    const/16 v5, 0x10
+    invoke-virtual {v4, v5}, Landroid/widget/LinearLayout;->setGravity(I)V
+
+    new-instance v5, Landroid/widget/TextView;
+    invoke-direct {v5, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
+    const-string v6, "All server players appear automatically on your Party Boat."
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    const v6, 0xff94a3b8
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextColor(I)V
+    const/high16 v6, 0x41380000    # 11.5f
+    invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextSize(F)V
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v6
+    invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v5, "Refresh"
+    const v6, 0xff334155
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v6, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const/4 v7, 0x5
+    const/4 v8, 0x0
+    invoke-direct {v6, v7, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v6}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    new-instance v6, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v7, -0x2
+    invoke-direct {v6, v7, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v6, v10, v3, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+    invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    invoke-virtual {v12, v2}, Landroid/widget/ScrollView;->addView(Landroid/view/View;)V
+    invoke-virtual {v1, v12}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
+
+    # Borderless dark Dialog
+    new-instance v4, Landroid/app/Dialog;
+    invoke-direct {v4, p0}, Landroid/app/Dialog;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v0}, Landroid/app/Dialog;->requestWindowFeature(I)Z
+    invoke-virtual {v4, v1}, Landroid/app/Dialog;->setContentView(Landroid/view/View;)V
+    invoke-virtual {v4, v0}, Landroid/app/Dialog;->setCanceledOnTouchOutside(Z)V
+    sput-object v4, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveDialog:Landroid/app/Dialog;
+    invoke-virtual {v4}, Landroid/app/Dialog;->show()V
+
+    invoke-virtual {v4}, Landroid/app/Dialog;->getWindow()Landroid/view/Window;
+    move-result-object v0
+    if-eqz v0, :cond_done
+    new-instance v1, Landroid/graphics/drawable/ColorDrawable;
+    invoke-direct {v1, v3}, Landroid/graphics/drawable/ColorDrawable;-><init>(I)V
+    invoke-virtual {v0, v1}, Landroid/view/Window;->setBackgroundDrawable(Landroid/graphics/drawable/Drawable;)V
+
+    invoke-virtual {p0}, Landroid/app/Activity;->getResources()Landroid/content/res/Resources;
+    move-result-object v1
+    invoke-virtual {v1}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v1
+    iget v1, v1, Landroid/util/DisplayMetrics;->widthPixels:I
+    int-to-float v1, v1
+    const v2, 0x3f6147ae    # 0.88f
+    mul-float/2addr v1, v2
+    float-to-int v1, v1
+    const/16 v2, 0x21c
+    invoke-static {p0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+    if-le v1, v2, :cond_set_win
+    move v1, v2
+
+    :cond_set_win
+    const/4 v2, -0x2
+    invoke-virtual {v0, v1, v2}, Landroid/view/Window;->setLayout(II)V
+
+    :cond_done
     return-void
 .end method
 
@@ -1145,11 +1659,11 @@
     if-eqz v0, :cond_signed_out
 
     new-instance v0, Ljava/lang/StringBuilder;
-    const-string v1, "Signed in: @"
+    const-string v1, "@"
     invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
     sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sUsername:Ljava/lang/String;
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-    const-string v1, " | "
+    const-string v1, " \u00b7 "
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     sget v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPoints:I
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
@@ -1157,7 +1671,7 @@
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     sget v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPpm:I
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-    const-string v1, "/min) | Friends: "
+    const-string v1, "/m) \u00b7 Friends: "
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     sget v1, Lcom/sfp/privateclient/SFPPrivateClient;->sFriendCount:I
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
@@ -1167,7 +1681,7 @@
 
     :cond_signed_out
     new-instance v0, Ljava/lang/StringBuilder;
-    const-string v1, "Not signed in | Server: "
+    const-string v1, "Not signed in \u00b7 Server: "
     invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
     sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;

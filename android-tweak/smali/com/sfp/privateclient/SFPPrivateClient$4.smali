@@ -85,10 +85,13 @@
     :try_start_1
     new-instance v2, Lorg/json/JSONObject;
     invoke-direct {v2}, Lorg/json/JSONObject;-><init>()V
-    const-string v3, "key"
+    const-string v3, "token"
+    sget-object v4, Lcom/sfp/privateclient/SFPPrivateClient;->sAuthToken:Ljava/lang/String;
+    invoke-virtual {v2, v3, v4}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    const-string v3, "reward_key"
     iget-object v4, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mA:Ljava/lang/String;
     invoke-virtual {v2, v3, v4}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
-    const-string v3, "/private/redeem"
+    const-string v3, "/private/redeem-reward"
     const-string v4, "POST"
     invoke-static {v3, v4, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
     move-result-object v1
@@ -114,8 +117,15 @@
     goto :goto_post
 
     :cond_chk_refresh
+    # Action 0 (Save & Test) and Action 5 (Refresh / Me): GET /private/me if logged in, else GET /private/friends
+    if-eqz v0, :cond_test_or_me
     const/4 v2, 0x5
     if-ne v0, v2, :cond_chk_friends
+
+    :cond_test_or_me
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
+    move-result v2
+    if-eqz v2, :cond_public_friends
     new-instance v2, Ljava/lang/StringBuilder;
     const-string v3, "/private/me?token="
     invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -128,9 +138,16 @@
     move-result-object v1
     goto :goto_post
 
+    :cond_public_friends
+    const-string v2, "/private/friends"
+    const-string v3, "GET"
+    invoke-static {v2, v3, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
+    move-result-object v1
+    goto :goto_post
+
     :cond_chk_friends
     const/4 v2, 0x6
-    if-ne v0, v2, :cond_chk_add_friend
+    if-ne v0, v2, :cond_post
     new-instance v2, Ljava/lang/StringBuilder;
     const-string v3, "/private/friends?token="
     invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -141,23 +158,6 @@
     const-string v3, "GET"
     invoke-static {v2, v3, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
     move-result-object v1
-    goto :goto_post
-
-    :cond_chk_add_friend
-    const/4 v2, 0x7
-    if-ne v0, v2, :cond_post
-    :try_start_3
-    new-instance v2, Lorg/json/JSONObject;
-    invoke-direct {v2}, Lorg/json/JSONObject;-><init>()V
-    const-string v3, "friend_username"
-    iget-object v4, p0, Lcom/sfp/privateclient/SFPPrivateClient$4;->mA:Ljava/lang/String;
-    invoke-virtual {v2, v3, v4}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
-    const-string v3, "/private/friends/add"
-    const-string v4, "POST"
-    invoke-static {v3, v4, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
-    move-result-object v1
-    :try_end_3
-    .catch Ljava/lang/Throwable; {:try_start_3 .. :try_end_3} :catch_done
 
     :catch_done
     :cond_post

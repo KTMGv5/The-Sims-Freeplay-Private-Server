@@ -96,6 +96,40 @@ def _patch_network_security(stage_dir: Path) -> None:
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(_NETWORK_SECURITY_XML, encoding="utf-8")
 
+    manifest_path = stage_dir / "AndroidManifest.xml"
+    if manifest_path.is_file():
+        manifest_txt = manifest_path.read_text(encoding="utf-8")
+        app_match = re.search(r"<application\b[^>]*>", manifest_txt, flags=re.DOTALL)
+        if app_match:
+            app_tag = app_match.group(0)
+            if "android:usesCleartextTraffic=" in app_tag:
+                new_tag = re.sub(
+                    r'android:usesCleartextTraffic="[^"]*"',
+                    'android:usesCleartextTraffic="true"',
+                    app_tag,
+                )
+            else:
+                new_tag = app_tag.replace(
+                    "<application",
+                    '<application\n        android:usesCleartextTraffic="true"',
+                    1,
+                )
+            if "android:networkSecurityConfig=" in new_tag:
+                new_tag = re.sub(
+                    r'android:networkSecurityConfig="[^"]*"',
+                    'android:networkSecurityConfig="@xml/network_security_config"',
+                    new_tag,
+                )
+            else:
+                new_tag = new_tag.replace(
+                    "<application",
+                    '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+                    1,
+                )
+            if new_tag != app_tag:
+                manifest_txt = manifest_txt.replace(app_tag, new_tag, 1)
+                manifest_path.write_text(manifest_txt, encoding="utf-8")
+
     # Neutralize Java X509TrustManager pin/time checks in both Cloudcell and IronMonkey
     for rel in (
         "com/firemonkeys/cloudcellapi/CloudcellTrustManager.smali",
