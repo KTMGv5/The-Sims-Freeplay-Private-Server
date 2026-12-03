@@ -407,3 +407,119 @@ def test_cloudcell_proto40_and_android_synergy_endpoints(tmp_path: Path) -> None
         assert client.get("/drm/api/core/getPurchasedItems").json()["resultCode"] == 0
         assert client.post("/drm/api/android/verifyAndRecordPurchase", json={}).json()["resultCode"] == 0
         assert client.post("/pns/api/android/registerDevice", json={}).json()["resultCode"] == 0
+
+
+def test_device_member_binding_cloudsave_bonus_and_v119_mtx_skus(tmp_path: Path) -> None:
+    cfg = ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        routing_mode="multi_domain",
+        playtime_starter_points=100,
+    )
+    mtx_sb = cfg.assets_dir / "v119_test" / "cache" / "published" / "data" / "mtx.sb"
+    mtx_sb.parent.mkdir(parents=True, exist_ok=True)
+    mtx_sb.write_bytes(b"SBIN\x04\x00\x00\x00\x00com.ea.mtx.500099901\x00com.ea.mtx.500099902\x00")
+
+    def _p40_sync(
+        client: TestClient,
+        *,
+        gc_id: str | None = None,
+        subsyncs: list[tuple[int, int, int, bytes]],
+    ) -> tuple[int, list[bytes]]:
+        w = BinaryWriter()
+        w.write_u32(40)
+        w.write_u32(36)
+        w.write_u32(2190)
+        w.write_u32(0)
+        w.write_string("com.ea.games.simsfreeplay_na")
+        w.write_u32(1)
+        w.write_u32(1)
+        w.write_string("dev-persist-001")
+        w.write_string("Android")
+        if gc_id:
+            w.write_u32(1)
+            w.write_u32(6)
+            w.write_string("sampleplayer")
+            w.write_string(gc_id)
+        else:
+            w.write_u32(0)
+        w.write_string("")
+        for sid, ver, flg, pay in subsyncs:
+            w.write_u32(sid)
+            w.write_u32(ver)
+            w.write_u32(flg)
+            w.write_sub_blob(pay)
+        resp = client.post("/CC_Sync.php", content=double_box(w.to_bytes(), xor_seed=0x23))
+        assert resp.status_code == 200
+        sr = BinaryReader(double_unbox(resp.content))
+        assert sr.read_u32() == 1
+        sr.read_u32()
+        mid = sr.read_u64()
+        sr.read_u64()
+        sr.read_u32()
+        sr.read_bool()
+        blobs = [sr.read_sub_blob() for _ in subsyncs]
+        assert sr.read_u32() == 0
+        assert sr.eof()
+        return mid, blobs
+
+    with TestClient(create_app(cfg)) as client:
+        # 1. Dynamic v119 mtx.sb SKU discovery
+        cat = client.get("/product/api/core/getAvailableItems")
+        assert cat.status_code == 200
+        sell_ids = {row["sellId"] for row in cat.json()["productData"]}
+        assert "500099901" in sell_ids
+        assert "500099902" in sell_ids
+
+        # 2. Anon boot allocates an anon member_id first
+        anon_mid, _ = _p40_sync(client, gc_id=None, subsyncs=[(10503, 3, 0, b"\x00\x00\x00\x00")])
+
+        # 3. User registers & signs in; next authenticated sync binds device client_key -> acct member_id
+        r_reg = client.post(
+            "/private/register",
+            json={"username": "sampleplayer", "password": "secret-password-123"},
+        )
+        assert r_reg.status_code == 200
+        acct = r_reg.json()["account"]
+        tok = acct["auth_token"]
+        acct_mid = int(acct["member_id"])
+        assert acct_mid != anon_mid
+
+        linked_mid, _ = _p40_sync(
+            client,
+            gc_id=acct["gc_player_id"],
+            subsyncs=[(10503, 3, 0, b"\x00\x00\x00\x00")],
+        )
+        assert linked_mid == acct_mid
+
+        # 4. Redeem reward, then send an UNAUTHENTICATED sync from the same device:
+        #    must stay on acct_mid AND deliver the queued adhoc gift!
+        r_red = client.post(
+            "/private/redeem-reward",
+            json={"token": tok, "reward_key": "simoleons_250k"},
+        )
+        assert r_red.status_code == 200 and r_red.json()["ok"] is True
+
+        req_gifts = BinaryWriter()
+        req_gifts.write_u32(0)
+        mid_after, [gifts_blob] = _p40_sync(
+            client,
+            gc_id=None,
+            subsyncs=[(10480, 1, 0, req_gifts.to_bytes())],
+        )
+        assert mid_after == acct_mid
+        gr = BinaryReader(gifts_blob)
+        assert gr.read_u32() == 1  # ok
+        assert gr.read_u32() == 1  # 1 pending gift delivered
+
+        # 5. Cloud Save upload bonus awards +25 PT once, then enforces cooldown
+        r_up1 = client.put(f"/cloudsave/upload/{acct_mid}/v119", content=b"SAVE_1")
+        assert r_up1.status_code == 200
+        me1 = client.get(f"/private/me?token={tok}").json()["account"]["playtime_points"]
+        assert me1 == 100 - 50 + 25  # 75 PT
+
+        r_up2 = client.put(f"/cloudsave/upload/{acct_mid}/v119", content=b"SAVE_2")
+        assert r_up2.status_code == 200
+        me2 = client.get(f"/private/me?token={tok}").json()["account"]["playtime_points"]
+        assert me2 == 75  # cooldown enforced

@@ -13,6 +13,8 @@ Verified from `SynergyEnvironmentUpdater` (`0xc16000..0xc18800`) and
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
+from pathlib import Path
 import re
 from urllib.parse import urlparse
 
@@ -22,6 +24,28 @@ from sfp_server.cloudcell.routes import _direct_request_base_url
 from sfp_server.config import ServerSettings
 from sfp_server.private.catalog import SKU_TIERS, resolve_product
 from sfp_server.storage import ServerStorage, extract_playtime_receipt_token
+
+
+_EXTRA_MTX_SKU_RE = re.compile(rb"com\.ea\.mtx\.[0-9A-Za-z_.-]+")
+
+
+@lru_cache(maxsize=8)
+def _load_extra_mtx_skus(assets_dir_str: str) -> tuple[str, ...]:
+    """Scan any unpacked v119 `mtx.sb` under `assets_dir` for additional `com.ea.mtx.*` SKUs."""
+    assets_dir = Path(assets_dir_str)
+    if not assets_dir.is_dir():
+        return ()
+    found: set[str] = set()
+    for mtx_sb in assets_dir.glob("*/cache/published/data/mtx.sb"):
+        try:
+            raw = mtx_sb.read_bytes()
+        except OSError:
+            continue
+        for match in _EXTRA_MTX_SKU_RE.findall(raw):
+            sku = match.decode("ascii", errors="ignore")
+            if sku:
+                found.add(sku)
+    return tuple(sorted(found))
 
 
 def _build_server_data(
@@ -259,9 +283,15 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
             row["product_id"]: row for row in storage.list_store_price_overrides()
         }
         all_skus = list(SKU_TIERS.keys())
+        seen_skus = set(all_skus)
         for custom_sku in overrides:
-            if custom_sku not in SKU_TIERS and custom_sku.startswith("com.ea.mtx."):
+            if custom_sku not in seen_skus and custom_sku.startswith("com.ea.mtx."):
+                seen_skus.add(custom_sku)
                 all_skus.append(custom_sku)
+        for extra_sku in _load_extra_mtx_skus(str(settings.assets_dir.resolve())):
+            if extra_sku not in seen_skus:
+                seen_skus.add(extra_sku)
+                all_skus.append(extra_sku)
 
         product_data: list[dict] = []
         for sku in all_skus:

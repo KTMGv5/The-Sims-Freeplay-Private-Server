@@ -286,8 +286,10 @@ class CloudcellSyncHandler:
             device_info=client_key[:256],
             default_member_id=self.settings.default_member_id,
         )
-        if linked_account_id is not None and account_member_id is None:
-            self.storage.link_private_account_member(linked_account_id, member_id)
+        if linked_account_id is not None:
+            if account_member_id is None:
+                self.storage.link_private_account_member(linked_account_id, member_id)
+            self.storage.bind_client_key_to_member(client_key, member_id)
 
         batch_subsync_ids = {sub.subsync_type for sub in req.subsyncs}
         responses: list[bytes] = []

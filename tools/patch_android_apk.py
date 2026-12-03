@@ -329,24 +329,90 @@ def _patch_game_activity(stage_dir: Path) -> None:
     ga.write_text(txt, encoding="utf-8")
 
 
+def _patch_google_play_mtx(stage_dir: Path) -> None:
+    """Redirect Nimble GooglePlay MTX catalog pricing and purchases to SFPPlaytimeStore."""
+    gp = _find_smali_file(stage_dir, "com/ea/nimble/mtx/googleplay/GooglePlay.smali")
+    txt = gp.read_text(encoding="utf-8")
+
+    replacements = [
+        (
+            "public refreshAvailableCatalogItems()V",
+            ".method public refreshAvailableCatalogItems()V\n"
+            "    .locals 0\n\n"
+            "    invoke-virtual {p0}, Lcom/ea/nimble/mtx/googleplay/GooglePlay;->networkCallGetAvailableItems()V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "private getGooglePlayPricingForPendingCatalogItems(Ljava/util/List;Lcom/ea/nimble/mtx/googleplay/GooglePlay$CatalogItemCallback;)V",
+            ".method private getGooglePlayPricingForPendingCatalogItems(Ljava/util/List;Lcom/ea/nimble/mtx/googleplay/GooglePlay$CatalogItemCallback;)V\n"
+            "    .locals 0\n\n"
+            "    invoke-static {p1, p2}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->priceCatalogItems(Ljava/util/List;Lcom/ea/nimble/mtx/googleplay/GooglePlay$CatalogItemCallback;)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+        (
+            "public purchaseItem(Ljava/lang/String;Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;)Lcom/ea/nimble/Error;",
+            ".method public purchaseItem(Ljava/lang/String;Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;)Lcom/ea/nimble/Error;\n"
+            "    .locals 1\n\n"
+            "    invoke-static {p0, p1, p2, p3}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->purchaseItem(Lcom/ea/nimble/mtx/googleplay/GooglePlay;Ljava/lang/String;Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;)Lcom/ea/nimble/Error;\n"
+            "    move-result-object v0\n"
+            "    return-object v0\n"
+            ".end method",
+        ),
+        (
+            "public itemGranted(Ljava/lang/String;Lcom/ea/nimble/mtx/NimbleCatalogItem$ItemType;Lcom/ea/nimble/mtx/INimbleMTX$ItemGrantedCallback;)Lcom/ea/nimble/Error;",
+            ".method public itemGranted(Ljava/lang/String;Lcom/ea/nimble/mtx/NimbleCatalogItem$ItemType;Lcom/ea/nimble/mtx/INimbleMTX$ItemGrantedCallback;)Lcom/ea/nimble/Error;\n"
+            "    .locals 1\n\n"
+            "    invoke-static {p0, p1, p2, p3}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->itemGranted(Lcom/ea/nimble/mtx/googleplay/GooglePlay;Ljava/lang/String;Lcom/ea/nimble/mtx/NimbleCatalogItem$ItemType;Lcom/ea/nimble/mtx/INimbleMTX$ItemGrantedCallback;)Lcom/ea/nimble/Error;\n"
+            "    move-result-object v0\n"
+            "    return-object v0\n"
+            ".end method",
+        ),
+        (
+            "public finalizeTransaction(Ljava/lang/String;Lcom/ea/nimble/mtx/INimbleMTX$FinalizeTransactionCallback;)Lcom/ea/nimble/Error;",
+            ".method public finalizeTransaction(Ljava/lang/String;Lcom/ea/nimble/mtx/INimbleMTX$FinalizeTransactionCallback;)Lcom/ea/nimble/Error;\n"
+            "    .locals 1\n\n"
+            "    invoke-static {p0, p1, p2}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->finalizeTransaction(Lcom/ea/nimble/mtx/googleplay/GooglePlay;Ljava/lang/String;Lcom/ea/nimble/mtx/INimbleMTX$FinalizeTransactionCallback;)Lcom/ea/nimble/Error;\n"
+            "    move-result-object v0\n"
+            "    return-object v0\n"
+            ".end method",
+        ),
+        (
+            "public restorePurchasedTransactions()V",
+            ".method public restorePurchasedTransactions()V\n"
+            "    .locals 1\n\n"
+            "    new-instance v0, Ljava/util/ArrayList;\n"
+            "    invoke-direct {v0}, Ljava/util/ArrayList;-><init>()V\n"
+            "    invoke-direct {p0, v0}, Lcom/ea/nimble/mtx/googleplay/GooglePlay;->onRestoreComplete(Ljava/util/List;)V\n"
+            "    return-void\n"
+            ".end method",
+        ),
+    ]
+    for sig, body in replacements:
+        txt = _replace_smali_method(txt, sig, body)
+    gp.write_text(txt, encoding="utf-8")
+
+
 def _inject_private_client_smali(stage_dir: Path, server_url: str) -> Path:
-    tweak_src = _REPO_ROOT / "android-tweak" / "smali" / "com" / "sfp" / "privateclient"
-    if not tweak_src.is_dir():
-        raise FileNotFoundError(f"Missing Android tweak smali folder: {tweak_src}")
+    tweak_root = _REPO_ROOT / "android-tweak" / "smali"
+    if not tweak_root.is_dir():
+        raise FileNotFoundError(f"Missing Android tweak smali folder: {tweak_root}")
 
     target_dex_dir = _next_smali_classes_dir(stage_dir)
-    dest = target_dex_dir / "com" / "sfp" / "privateclient"
-    dest.mkdir(parents=True, exist_ok=True)
 
     clean_url = server_url.strip().rstrip("/")
     if clean_url and not clean_url.startswith(("http://", "https://")):
         clean_url = "http://" + clean_url
 
-    for smali_file in sorted(tweak_src.glob("*.smali")):
+    for smali_file in sorted(tweak_root.rglob("*.smali")):
         content = smali_file.read_text(encoding="utf-8")
         if clean_url:
             content = content.replace("http://127.0.0.1:80", clean_url)
-        (dest / smali_file.name).write_text(content, encoding="utf-8")
+        rel = smali_file.relative_to(tweak_root)
+        out_path = target_dex_dir / rel
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(content, encoding="utf-8")
     return target_dex_dir
 
 
@@ -469,8 +535,9 @@ def patch_android_source(
         print("[3/5] Hooked Cloudcell, IronMonkey, and Nimble HTTP URL routers")
 
         _patch_google_play_worker(stage_dir)
+        _patch_google_play_mtx(stage_dir)
         _patch_game_activity(stage_dir)
-        print("[4/5] Bridged GooglePlayWorker (Cloud Save + Party Boat Friends) & GameActivity HUD")
+        print("[4/5] Bridged GooglePlayWorker, GooglePlay MTX Playtime Store & GameActivity HUD")
 
         unsigned_apk = tmp_path / "unsigned.apk"
         proc = subprocess.run(

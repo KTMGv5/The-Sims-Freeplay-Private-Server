@@ -463,6 +463,104 @@ class ServerStorage:
             self._conn.commit()
             return next_id
 
+    def bind_client_key_to_member(self, client_key: str, member_id: int) -> None:
+        """Bind `client_key` and `device_info` to `member_id` so subsequent anon boots stay linked."""
+        norm_key = (client_key or "").strip()
+        if not norm_key or member_id <= 0 or member_id >= 0x7FFFFFFF:
+            return
+        now = time.time()
+        dev_info = norm_key[:256]
+        with self._lock:
+            conflict = self._conn.execute(
+                "SELECT member_id FROM cloudcell_members WHERE client_key = ?",
+                (norm_key,),
+            ).fetchone()
+            if conflict is not None and int(conflict["member_id"]) != member_id:
+                old_mid = int(conflict["member_id"])
+                self._conn.execute(
+                    "UPDATE cloudcell_members SET client_key = ? WHERE member_id = ?",
+                    (f"reassigned:{old_mid}:{norm_key}", old_mid),
+                )
+            existing = self._conn.execute(
+                "SELECT member_id FROM cloudcell_members WHERE member_id = ?",
+                (member_id,),
+            ).fetchone()
+            if existing is not None:
+                self._conn.execute(
+                    """
+                    UPDATE cloudcell_members
+                    SET client_key = ?, device_info = ?, last_seen = ?
+                    WHERE member_id = ?
+                    """,
+                    (norm_key, dev_info, now, member_id),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO cloudcell_members (member_id, client_key, device_info, created_at, last_seen)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (member_id, norm_key, dev_info, now, now),
+                )
+            self._conn.commit()
+
+    def award_cloud_save_bonus(
+        self,
+        member_id: int,
+        *,
+        bonus_points: int = 25,
+        cooldown_sec: int = 3600,
+    ) -> dict[str, Any] | None:
+        """Award Playtime Points when uploading a Cloud Save (rate-limited by cooldown_sec)."""
+        if member_id <= 0 or member_id >= 0x7FFFFFFF:
+            return None
+        now = time.time()
+        with self._lock:
+            acct = self._conn.execute(
+                "SELECT account_id, username, playtime_points FROM private_accounts WHERE member_id = ?",
+                (member_id,),
+            ).fetchone()
+            if acct is None:
+                return None
+            account_id = int(acct["account_id"])
+            current_pts = int(acct["playtime_points"])
+            kv_key = f"cloudsave_bonus_ts:{account_id}"
+            kv_row = self._conn.execute(
+                "SELECT value FROM server_kv WHERE key = ?",
+                (kv_key,),
+            ).fetchone()
+            if kv_row is not None and cooldown_sec > 0:
+                try:
+                    last_ts = float(kv_row["value"])
+                    if now - last_ts < cooldown_sec:
+                        return {
+                            "awarded": False,
+                            "points": 0,
+                            "balance": current_pts,
+                            "username": acct["username"],
+                        }
+                except ValueError:
+                    pass
+            new_balance = current_pts + max(0, int(bonus_points))
+            self._conn.execute(
+                "UPDATE private_accounts SET playtime_points = ? WHERE account_id = ?",
+                (new_balance, account_id),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO server_kv (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (kv_key, str(now)),
+            )
+            self._conn.commit()
+            return {
+                "awarded": True,
+                "points": max(0, int(bonus_points)),
+                "balance": new_balance,
+                "username": acct["username"],
+            }
+
     def list_members(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(

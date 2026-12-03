@@ -169,8 +169,21 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
             savegame_version=save_ver,
             extra_meta=extra_meta,
         )
+        bonus = sync_handler.storage.award_cloud_save_bonus(
+            member_id, bonus_points=25, cooldown_sec=3600
+        )
+        bonus_note = ""
+        if bonus and bonus.get("awarded"):
+            bonus_note = f" +{bonus['points']}PT bonus -> {bonus['balance']}PT"
+            logger.info(
+                "Cloud Save upload bonus: user=%s member=%d +%d PT -> %d PT",
+                bonus["username"],
+                member_id,
+                bonus["points"],
+                bonus["balance"],
+            )
         request.state.capture_note = (
-            f"CloudSave PUT member={member_id} slot={safe_slot} bytes={len(body)} md5={md5_hex[:8]}"
+            f"CloudSave PUT member={member_id} slot={safe_slot} bytes={len(body)} md5={md5_hex[:8]}{bonus_note}"
         )
         return Response(
             status_code=200,
