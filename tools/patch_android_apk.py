@@ -128,7 +128,13 @@ def _patch_network_security(stage_dir: Path) -> None:
                 )
             if new_tag != app_tag:
                 manifest_txt = manifest_txt.replace(app_tag, new_tag, 1)
-                manifest_path.write_text(manifest_txt, encoding="utf-8")
+        if "android.permission.ACCESS_LOCAL_NETWORK" not in manifest_txt:
+            manifest_txt = manifest_txt.replace(
+                "<application",
+                '<uses-permission\n        android:name="android.permission.ACCESS_LOCAL_NETWORK" />\n    <application',
+                1,
+            )
+        manifest_path.write_text(manifest_txt, encoding="utf-8")
 
     # Neutralize Java X509TrustManager pin/time checks in both Cloudcell and IronMonkey
     for rel in (

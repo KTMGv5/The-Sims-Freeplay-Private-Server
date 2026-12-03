@@ -71,6 +71,14 @@
     # Always persist any typed Server URL before running any network action
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->syncServerUrlFromActiveInput()V
 
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
+    move-result-object v2
+    if-eqz v2, :cond_after_perm
+    const/4 v3, 0x1
+    invoke-static {v2, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->requestLocalNetworkPermission(Landroid/app/Activity;Z)V
+
+    :cond_after_perm
+
     iget-object v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$6;->mFixedKey:Ljava/lang/String;
     if-nez v2, :cond_input_b
     const-string v2, ""

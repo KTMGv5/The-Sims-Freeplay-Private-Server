@@ -276,4 +276,5 @@ def test_patch_network_security_enables_cleartext_in_manifest(tmp_path: Path) ->
     assert 'android:usesCleartextTraffic="true"' in patched
     assert 'android:usesCleartextTraffic="false"' not in patched
     assert 'android:networkSecurityConfig="@xml/network_security_config"' in patched
+    assert 'android.permission.ACCESS_LOCAL_NETWORK' in patched
     assert (stage_dir / "res" / "xml" / "network_security_config.xml").is_file()

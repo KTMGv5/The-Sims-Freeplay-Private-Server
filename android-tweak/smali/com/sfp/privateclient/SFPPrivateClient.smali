@@ -25,6 +25,7 @@
 .field public static volatile sHudStatusUntilMs:J = 0L
 
 .field public static sPrefsLoaded:Z = false
+.field public static sLocalNetRequested:Z = false
 .field public static sCurrentActivity:Ljava/lang/ref/WeakReference;
 .field public static sHudPill:Landroid/widget/TextView;
 .field public static sActiveDialog:Landroid/app/Dialog;
@@ -524,6 +525,47 @@
     return-void
 .end method
 
+.method public static requestLocalNetworkPermission(Landroid/app/Activity;Z)V
+    .locals 3
+
+    if-nez p0, :cond_sdk
+    return-void
+
+    :cond_sdk
+    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I
+    const/16 v1, 0x24
+    if-ge v0, v1, :cond_try
+    return-void
+
+    :cond_try
+    :try_start_0
+    const-string v1, "android.permission.ACCESS_LOCAL_NETWORK"
+    invoke-virtual {p0, v1}, Landroid/app/Activity;->checkSelfPermission(Ljava/lang/String;)I
+    move-result v0
+    if-nez v0, :cond_chk_once
+    return-void
+
+    :cond_chk_once
+    if-nez p1, :cond_req
+    sget-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sLocalNetRequested:Z
+    if-eqz v0, :cond_req
+    return-void
+
+    :cond_req
+    const/4 v0, 0x1
+    sput-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sLocalNetRequested:Z
+    new-array v0, v0, [Ljava/lang/String;
+    const/4 v2, 0x0
+    aput-object v1, v0, v2
+    const/16 v2, 0x5346
+    invoke-virtual {p0, v0, v2}, Landroid/app/Activity;->requestPermissions([Ljava/lang/String;I)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :catch_0
+    return-void
+.end method
+
 .method public static onActivityResume(Landroid/app/Activity;)V
     .locals 4
 
@@ -536,6 +578,9 @@
     sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sCurrentActivity:Ljava/lang/ref/WeakReference;
 
     invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+
+    const/4 v0, 0x0
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->requestLocalNetworkPermission(Landroid/app/Activity;Z)V
 
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->refreshHudPill()V
 
