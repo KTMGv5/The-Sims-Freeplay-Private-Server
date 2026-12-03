@@ -11,6 +11,8 @@
 .field private static final KEY_DISPLAY_NAME:Ljava/lang/String; = "display_name"
 .field private static final KEY_POINTS:Ljava/lang/String; = "playtime_points"
 .field private static final KEY_PPM:Ljava/lang/String; = "points_per_minute"
+.field private static final KEY_HUD_X:Ljava/lang/String; = "hud_x"
+.field private static final KEY_HUD_Y:Ljava/lang/String; = "hud_y"
 
 .field public static volatile sServerUrl:Ljava/lang/String; = "http://127.0.0.1:80"
 .field public static volatile sAuthToken:Ljava/lang/String; = ""
@@ -20,6 +22,8 @@
 .field public static volatile sPoints:I = 0
 .field public static volatile sPpm:I = 10
 .field public static volatile sFriendCount:I = 0
+.field public static volatile sHudX:F = -1.0f
+.field public static volatile sHudY:F = -1.0f
 
 .field public static volatile sHudStatus:Ljava/lang/String; = ""
 .field public static volatile sHudStatusUntilMs:J = 0L
@@ -113,6 +117,17 @@
     move-result v1
     sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPpm:I
 
+    const-string v1, "hud_x"
+    const/high16 v2, -0x40800000    # -1.0f
+    invoke-interface {v0, v1, v2}, Landroid/content/SharedPreferences;->getFloat(Ljava/lang/String;F)F
+    move-result v1
+    sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHudX:F
+
+    const-string v1, "hud_y"
+    invoke-interface {v0, v1, v2}, Landroid/content/SharedPreferences;->getFloat(Ljava/lang/String;F)F
+    move-result v1
+    sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHudY:F
+
     const/4 v0, 0x1
     sput-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sPrefsLoaded:Z
     return-void
@@ -159,6 +174,14 @@
     const-string v1, "points_per_minute"
     sget p0, Lcom/sfp/privateclient/SFPPrivateClient;->sPpm:I
     invoke-interface {v0, v1, p0}, Landroid/content/SharedPreferences$Editor;->putInt(Ljava/lang/String;I)Landroid/content/SharedPreferences$Editor;
+
+    const-string v1, "hud_x"
+    sget p0, Lcom/sfp/privateclient/SFPPrivateClient;->sHudX:F
+    invoke-interface {v0, v1, p0}, Landroid/content/SharedPreferences$Editor;->putFloat(Ljava/lang/String;F)Landroid/content/SharedPreferences$Editor;
+
+    const-string v1, "hud_y"
+    sget p0, Lcom/sfp/privateclient/SFPPrivateClient;->sHudY:F
+    invoke-interface {v0, v1, p0}, Landroid/content/SharedPreferences$Editor;->putFloat(Ljava/lang/String;F)Landroid/content/SharedPreferences$Editor;
 
     invoke-interface {v0}, Landroid/content/SharedPreferences$Editor;->apply()V
     return-void

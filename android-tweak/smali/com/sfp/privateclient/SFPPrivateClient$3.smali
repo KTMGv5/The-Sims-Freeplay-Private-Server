@@ -72,21 +72,113 @@
 
     new-instance v3, Lcom/sfp/privateclient/SFPPrivateClient$2;
     invoke-direct {v3}, Lcom/sfp/privateclient/SFPPrivateClient$2;-><init>()V
-    invoke-virtual {v1, v3}, Landroid/widget/TextView;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-virtual {v1, v3}, Landroid/widget/TextView;->setOnTouchListener(Landroid/view/View$OnTouchListener;)V
 
     new-instance v3, Landroid/widget/FrameLayout$LayoutParams;
     const/4 v4, -0x2
-    const/16 v5, 0x35
+    const/16 v5, 0x33
     invoke-direct {v3, v4, v4, v5}, Landroid/widget/FrameLayout$LayoutParams;-><init>(III)V
-    const/4 v4, 0x0
-    const/16 v5, 0xc
-    invoke-static {v0, v5}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
-    move-result v5
-    const/16 v6, 0xe
+
+    invoke-virtual {v0}, Landroid/app/Activity;->getResources()Landroid/content/res/Resources;
+    move-result-object v4
+    invoke-virtual {v4}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v4
+    iget v5, v4, Landroid/util/DisplayMetrics;->widthPixels:I
+    iget v4, v4, Landroid/util/DisplayMetrics;->heightPixels:I
+
+    sget v6, Lcom/sfp/privateclient/SFPPrivateClient;->sHudX:F
+    const/4 v7, 0x0
+    cmpl-float v7, v6, v7
+    if-ltz v7, :cond_default_pos
+    sget v6, Lcom/sfp/privateclient/SFPPrivateClient;->sHudY:F
+    const/4 v7, 0x0
+    cmpl-float v7, v6, v7
+    if-ltz v7, :cond_default_pos
+
+    const/4 v6, 0x4
     invoke-static {v0, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
     move-result v6
-    invoke-virtual {v3, v4, v5, v6, v4}, Landroid/widget/FrameLayout$LayoutParams;->setMargins(IIII)V
+    const/16 v7, 0x60
+    invoke-static {v0, v7}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v7
+    sub-int/2addr v5, v7
+    if-ge v5, v6, :cond_max_w_ok
+    move v5, v6
 
+    :cond_max_w_ok
+    sget v7, Lcom/sfp/privateclient/SFPPrivateClient;->sHudX:F
+    int-to-float v6, v6
+    int-to-float v5, v5
+    cmpg-float v6, v7, v6
+    if-gez v6, :cond_x_hi
+    const/4 v6, 0x4
+    invoke-static {v0, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v6
+    int-to-float v7, v6
+    goto :goto_x_done
+
+    :cond_x_hi
+    cmpl-float v6, v7, v5
+    if-lez v6, :cond_x_done
+    move v7, v5
+
+    :cond_x_done
+    :goto_x_done
+    invoke-virtual {v1, v7}, Landroid/widget/TextView;->setX(F)V
+
+    const/4 v6, 0x4
+    invoke-static {v0, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v6
+    const/16 v7, 0x24
+    invoke-static {v0, v7}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v7
+    sub-int/2addr v4, v7
+    if-ge v4, v6, :cond_max_h_ok
+    move v4, v6
+
+    :cond_max_h_ok
+    sget v7, Lcom/sfp/privateclient/SFPPrivateClient;->sHudY:F
+    int-to-float v6, v6
+    int-to-float v4, v4
+    cmpg-float v6, v7, v6
+    if-gez v6, :cond_y_hi
+    const/4 v6, 0x4
+    invoke-static {v0, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v6
+    int-to-float v7, v6
+    goto :goto_pos_done
+
+    :cond_y_hi
+    cmpl-float v6, v7, v4
+    if-lez v6, :cond_y_done
+    move v7, v4
+
+    :cond_y_done
+    :goto_pos_done
+    invoke-virtual {v1, v7}, Landroid/widget/TextView;->setY(F)V
+    goto :goto_add_hud
+
+    :cond_default_pos
+    div-int/lit8 v5, v5, 0x2
+    const/16 v6, 0x34
+    invoke-static {v0, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v6
+    sub-int/2addr v5, v6
+    if-gez v5, :cond_def_x
+    const/4 v5, 0x4
+    invoke-static {v0, v5}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v5
+
+    :cond_def_x
+    int-to-float v5, v5
+    invoke-virtual {v1, v5}, Landroid/widget/TextView;->setX(F)V
+    const/16 v5, 0x8
+    invoke-static {v0, v5}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v5
+    int-to-float v5, v5
+    invoke-virtual {v1, v5}, Landroid/widget/TextView;->setY(F)V
+
+    :goto_add_hud
     invoke-virtual {v2, v1, v3}, Landroid/view/ViewGroup;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
     sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHudPill:Landroid/widget/TextView;
     :try_end_0
