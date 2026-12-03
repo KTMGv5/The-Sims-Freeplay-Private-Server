@@ -561,6 +561,16 @@ def _patch_game_activity(stage_dir: Path) -> None:
     ga = _find_smali_file(stage_dir, "com/ea/games/simsfreeplay/GameActivity.smali")
     txt = ga.read_text(encoding="utf-8")
 
+    create_anchor = ".method public onCreate(Landroid/os/Bundle;)V\n    .registers 5"
+    if create_anchor not in txt:
+        raise RuntimeError("Missing onCreate header in GameActivity.smali")
+    txt = txt.replace(
+        create_anchor,
+        create_anchor
+        + "\n\n    invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->onActivityCreate(Landroid/app/Activity;)V",
+        1,
+    )
+
     resume_anchor = "    invoke-super {p0}, Lcom/ea/ironmonkey/GameActivity;->onResume()V"
     if resume_anchor not in txt:
         raise RuntimeError("Missing onResume invoke-super in GameActivity.smali")

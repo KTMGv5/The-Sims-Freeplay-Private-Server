@@ -629,3 +629,13 @@ def test_android_store_skus_and_offerwall_gift_filter(tmp_path: Path) -> None:
         assert r_gen.read_u32() > 0  # gift_id
         assert r_gen.read_u32() == 1  # gift_type
         assert "simoleons:" in r_gen.read_string()
+
+        # 4. v119 SubSync 10769 returns u32(0) empty string vector
+        [blob_10769] = _p40_batch(
+            client,
+            reg["gc_player_id"],
+            [(10769, 8000, 0, b"")],
+        )
+        r_10769 = BinaryReader(blob_10769)
+        assert r_10769.read_u32() == 0
+        assert r_10769.eof()

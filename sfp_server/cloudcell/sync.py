@@ -52,6 +52,7 @@ SUBSYNC_GAME_CONFIG = 10631  # 0x2987 (CC_GameConfigManager_Class)
 SUBSYNC_CLOUDCELL_ID = 10641  # 0x2991 (Cloudcell member token -> u32 map, verified at 0xc21f30)
 SUBSYNC_EVENT_COUNTERS = 10663  # 0x29a7 (all_event_counters)
 SUBSYNC_PURCHASE_LOG = 10704  # 0x29d0 (post-purchase transaction receipt telemetry)
+SUBSYNC_10769 = 10769  # 0x2a11 (v119 empty string vector -> u32(0))
 
 _SAFE_SLOT_RE = re.compile(r"[^a-zA-Z0-9._-]")
 
@@ -94,6 +95,7 @@ SUBSYNC_NAMES: dict[int, str] = {
     10662: "CLOUDCELL_10662",
     SUBSYNC_EVENT_COUNTERS: "EVENT_COUNTERS",
     10704: "CLOUDCELL_10704",
+    SUBSYNC_10769: "CLOUDCELL_10769",
 }
 
 
@@ -660,8 +662,8 @@ class CloudcellSyncHandler:
         ):
             return b""
 
-        # 11. Game save list (47): empty list (count=0)
-        if sid == SUBSYNC_MEMBER_GAME_SAVE_LIST:
+        # 11. Game save list (47) and v119 string vector query (10769): empty list (count=0)
+        if sid in (SUBSYNC_MEMBER_GAME_SAVE_LIST, SUBSYNC_10769):
             w.write_u32(0)
             return w.to_bytes()
 

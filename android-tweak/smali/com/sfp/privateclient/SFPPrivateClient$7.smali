@@ -47,13 +47,23 @@
     # Mode 1: AndroidAccountManager async LoginCompleteCallback
     :cond_chk1
     const/4 v1, 0x1
-    if-ne v0, v1, :cond_chk2
+    if-ne v0, v1, :cond_chk9
     iget-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mAcctMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
     if-eqz v0, :cond_done
     iget-boolean v1, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mSuccess:Z
     iget-wide v2, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mCb:J
     iget-wide v4, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mUser:J
     invoke-virtual/range {v0 .. v5}, Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;->sfpInvokeLoginComplete(ZJJ)V
+    return-void
+
+    # Mode 9: GooglePlayWorker async LogoutCallback
+    :cond_chk9
+    const/16 v1, 0x9
+    if-ne v0, v1, :cond_chk2
+    iget-object v0, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mGpWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    if-eqz v0, :cond_done
+    iget-wide v1, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mCb:J
+    invoke-virtual {v0, v1, v2}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->sfpInvokeLogout(J)V
     return-void
 
     # Mode 2: FacebookWorker async LoginCallback

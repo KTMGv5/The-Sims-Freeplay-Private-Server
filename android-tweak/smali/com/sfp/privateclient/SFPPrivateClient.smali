@@ -29,6 +29,7 @@
 .field public static volatile sHudStatusUntilMs:J = 0L
 
 .field public static sPrefsLoaded:Z = false
+.field public static sSslInstalled:Z = false
 .field public static sLocalNetRequested:Z = false
 .field public static sCurrentActivity:Ljava/lang/ref/WeakReference;
 .field public static sHudPill:Landroid/widget/TextView;
@@ -596,6 +597,62 @@
     return-void
 .end method
 
+.method public static installTrustAllSsl()V
+    .locals 5
+
+    sget-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sSslInstalled:Z
+    if-eqz v0, :cond_init
+    return-void
+
+    :cond_init
+    const/4 v0, 0x1
+    sput-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sSslInstalled:Z
+
+    :try_start_0
+    new-instance v0, Lcom/sfp/privateclient/SFPPrivateClient$TrustAll;
+    invoke-direct {v0}, Lcom/sfp/privateclient/SFPPrivateClient$TrustAll;-><init>()V
+
+    const/4 v1, 0x1
+    new-array v1, v1, [Ljavax/net/ssl/TrustManager;
+    const/4 v2, 0x0
+    aput-object v0, v1, v2
+
+    const-string v2, "TLS"
+    invoke-static {v2}, Ljavax/net/ssl/SSLContext;->getInstance(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;
+    move-result-object v2
+
+    const/4 v3, 0x0
+    new-instance v4, Ljava/security/SecureRandom;
+    invoke-direct {v4}, Ljava/security/SecureRandom;-><init>()V
+    invoke-virtual {v2, v3, v1, v4}, Ljavax/net/ssl/SSLContext;->init([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V
+
+    invoke-virtual {v2}, Ljavax/net/ssl/SSLContext;->getSocketFactory()Ljavax/net/ssl/SSLSocketFactory;
+    move-result-object v1
+    invoke-static {v1}, Ljavax/net/ssl/HttpsURLConnection;->setDefaultSSLSocketFactory(Ljavax/net/ssl/SSLSocketFactory;)V
+    invoke-static {v0}, Ljavax/net/ssl/HttpsURLConnection;->setDefaultHostnameVerifier(Ljavax/net/ssl/HostnameVerifier;)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+
+    :catch_0
+    return-void
+.end method
+
+.method public static onActivityCreate(Landroid/app/Activity;)V
+    .locals 1
+
+    if-nez p0, :cond_ok
+    return-void
+
+    :cond_ok
+    new-instance v0, Ljava/lang/ref/WeakReference;
+    invoke-direct {v0, p0}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
+    sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sCurrentActivity:Ljava/lang/ref/WeakReference;
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->installTrustAllSsl()V
+    invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+    return-void
+.end method
+
 .method public static onActivityResume(Landroid/app/Activity;)V
     .locals 4
 
@@ -607,6 +664,7 @@
     invoke-direct {v0, p0}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
     sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sCurrentActivity:Ljava/lang/ref/WeakReference;
 
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->installTrustAllSsl()V
     invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
 
     const/4 v0, 0x0
@@ -932,7 +990,6 @@
 .method public static handleFacebookLogout(Lcom/firemonkeys/cloudcellapi/FacebookWorker;JJ)V
     .locals 11
 
-    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->clearSession()V
     const/4 v0, 0x4
     const/4 v1, 0x0
     const/4 v2, 0x0
@@ -1073,10 +1130,18 @@
 .end method
 
 .method public static handleLogout(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;J)V
-    .locals 1
+    .locals 11
 
-    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->clearSession()V
-    invoke-virtual {p0, p1, p2}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->sfpInvokeLogout(J)V
+    const/16 v0, 0x9
+    const/4 v2, 0x0
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x1
+    const-wide/16 v9, 0x0
+    move-object v1, p0
+    move-wide v7, p1
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
     return-void
 .end method
 
@@ -1660,6 +1725,19 @@
     return-void
 
     :cond_ok
+    invoke-static {}, Landroid/os/Looper;->myLooper()Landroid/os/Looper;
+    move-result-object v0
+    invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
+    move-result-object v1
+    if-eq v0, v1, :cond_ui
+
+    new-instance v0, Lcom/sfp/privateclient/SFPPrivateClient$8;
+    invoke-direct {v0, p0}, Lcom/sfp/privateclient/SFPPrivateClient$8;-><init>(Landroid/app/Activity;)V
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHandler:Landroid/os/Handler;
+    invoke-virtual {v1, v0}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+    return-void
+
+    :cond_ui
     invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->dismissControlPanel()V
 
