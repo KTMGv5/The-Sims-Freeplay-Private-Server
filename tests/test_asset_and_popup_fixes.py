@@ -10,15 +10,17 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from sfp_server.app import create_app
-from sfp_server.cdn.converter import build_silent_mp3, encode_im3m3g_texture
+from sfp_server.cdn.converter import build_empty_im4m3g, build_silent_mp3, encode_im3m3g_texture
 from sfp_server.cdn.m3g import (
     _decode_index_buffer,
     _extract_skinned_mesh,
+    _group_name,
     _parse_submesh,
     build_im4m3g,
     merge_m3g_character_submeshes,
     parse_im4m3g_objects,
     strip_m3g_vertex_normals,
+    validate_im4m3g_references,
 )
 from sfp_server.cdn.sbin import (
     _ANIM_ENC_PACKED_SIZES,
@@ -184,19 +186,20 @@ def _build_synthetic_animation(channels: list[tuple[str, int, int, int, str]]) -
     )
 
 
-def _make_group(name: str) -> bytes:
+def _make_group(name: str, child_ids: tuple[int, ...] = ()) -> bytes:
     nb = name.encode("ascii")
     return (
         struct.pack("<IIIII", 0, fnv1_32(nb), 0, 1, 0)
         + struct.pack("<I", len(nb))
         + nb
-        + b"\x01\x00\x00\x00\xff\xff\xff\xff\x00"
-        + struct.pack("<I", 0)
+        + b"\x00\x00\x01\x00\xff\xff\xff\xff\xff\x00"
+        + struct.pack("<I", len(child_ids))
+        + (struct.pack(f"<{len(child_ids)}I", *child_ids) if child_ids else b"")
     )
 
 
 def _make_appearance(cm_id: int, pm_id: int) -> bytes:
-    return (b"\x00" * 20) + struct.pack("<IIII", cm_id, 0, pm_id, 0) + (b"\x00" * 4)
+    return (b"\x00" * 17) + struct.pack("<IIII", cm_id, 0, pm_id, 0) + (b"\x00" * 4)
 
 
 def _make_character_m3g(
@@ -265,16 +268,19 @@ def _make_character_m3g(
         sub_ids.append(len(objs))
 
     sm_payload = (
-        (b"\x00" * 20)
-        + struct.pack("<I", 14)
-        + b"SkinnedMesh-1\x00"
-        + b"\x00\x01\x00\xff\xff\xff\xff\x00\x00"
+        struct.pack("<IIIIII", 0, 0, 0, 1, 0, 13)
+        + b"SkinnedMesh-1"
+        + b"\x00\x00\x01\x00\xff\xff\xff\xff\xff\x00"
         + struct.pack("<II", vb_id, len(sub_ids))
         + struct.pack(f"<{len(sub_ids)}I", *sub_ids)
         + struct.pack("<IIII", skel_id, bi_id, bw_id, len(bone_ids))
         + struct.pack(f"<{len(bone_ids)}I", *bone_ids)
     )
     objs.append((16, sm_payload))
+    sm_id = len(objs)
+    objs.append((9, _make_group("mesh_group", (sm_id,))))
+    parent_gid = len(objs)
+    objs.append((9, _make_group("scene_root", (parent_gid,))))
     return build_im4m3g(objs, compress=False)
 
 
@@ -353,19 +359,42 @@ def test_strip_m3g_normals_and_merge_character_submeshes() -> None:
         base,
         [(donor_heads, {"M_female_teen_naked_head_default": ("USERID_SF_HEAD", None)})],
     )
+    assert validate_im4m3g_references(merged) == []
+
     objs = parse_im4m3g_objects(merged)
     sm = _extract_skinned_mesh(objs)
+    new_sm_id = sm.sm_idx + 1
+    assert all(1 <= sid < new_sm_id for sid in sm.sub_ids)
+
     vb_od = objs[sm.vb_id - 1][1]
     assert struct.unpack_from("<I", vb_od, 40)[0] == 0  # normals cleared
 
     sub_names = [_parse_submesh(objs[sid - 1][1])[0] for sid in sm.sub_ids]
     assert sub_names == ["M_teen_torso", "USERID_SF_HEAD"]
+    # Post-SkinnedMesh Groups had their child IDs shifted by +delta (4 objects inserted)
+    mesh_group_od = objs[sm.sm_idx + 1][1]
+    scene_root_od = objs[sm.sm_idx + 2][1]
+    assert _group_name(mesh_group_od) == "mesh_group"
+    assert _group_name(scene_root_od) == "scene_root"
+    assert struct.unpack_from("<II", mesh_group_od, len(mesh_group_od) - 8) == (1, new_sm_id)
+    assert struct.unpack_from("<II", scene_root_od, len(scene_root_od) - 8) == (1, new_sm_id + 1)
+
     # Head vertex bounds & bone indices valid
     vcnt = struct.unpack_from("<H", objs[struct.unpack_from("<I", vb_od, 20)[0] - 1][1], 19)[0]
     assert vcnt == 6
     for sid in sm.sub_ids:
         _, ib_id, _ = _parse_submesh(objs[sid - 1][1])
         assert max(_decode_index_buffer(objs[ib_id - 1][1])) < vcnt
+
+
+def test_build_empty_im4m3g_valid_im4_layout() -> None:
+    raw = build_empty_im4m3g("object_bistro_table")
+    assert validate_im4m3g_references(raw) == []
+    objs = parse_im4m3g_objects(raw)
+    assert len(objs) == 2
+    assert objs[0][0] == 0
+    assert objs[1][0] == 9
+    assert _group_name(objs[1][1]) == "object_bistro_table"
 
 
 def test_silent_mp3_and_snow_overlay_fallback() -> None:

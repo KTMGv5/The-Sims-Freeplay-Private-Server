@@ -1075,16 +1075,16 @@ def build_empty_im4m3g(node_name: str = "placeholder") -> bytes:
     """Build a minimal valid clean-room `IM4M3G` scene containing an empty `Group` node."""
     obj0 = struct.pack("<BI", 0, 12) + b"\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     name_b = node_name.encode("ascii", errors="ignore") + b"\x00"
-    # Group (type 9): userID=0, userParams=1 (key=0x1d2af555, value=node_name),
-    # animTracks=0, transform defaults (hasTransform=0, renderingEnabled=1, pickingEnabled=1, alpha=255, scope=-1, align=0), childCount=0
-    param_val = struct.pack("<II", 0x1D2AF555, len(name_b)) + name_b
+    # Group (type 9): Object3D (userID=0, im4_extra=0, animTracks=0, userParams=1),
+    # Transformable (hasCT=0, hasGT=0), Node (rendering=1, picking=0, alpha=255, scope=-1, align=0),
+    # Group (childCount=0).
+    param_val = struct.pack("<II", 0, len(name_b)) + name_b
     group_body = (
-        struct.pack("<II", 0, 1)
+        struct.pack("<IIII", 0, 0, 0, 1)
         + param_val
-        + b"\x00\x00\x00\x00"  # animTracks=0
         + b"\x00"  # hasComponentTransform=0
         + b"\x00"  # hasGeneralTransform=0
-        + b"\x01\x01\xff"  # rendering=1, picking=1, alphaFactor=255
+        + b"\x01\x00\xff"  # rendering=1, picking=0, alphaFactor=255
         + b"\xff\xff\xff\xff"  # scope=-1
         + b"\x00"  # hasAlignment=0
         + b"\x00\x00\x00\x00"  # childCount=0

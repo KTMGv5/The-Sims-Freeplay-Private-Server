@@ -21,7 +21,6 @@ from sfp_server.cdn.converter import IM4M3G_MAGIC
 class _SkinnedMeshInfo:
     sm_idx: int
     prefix: bytes
-    node_hdr: bytes
     vb_id: int
     sub_ids: list[int]
     skel_id: int
@@ -71,47 +70,156 @@ def build_im4m3g(objects: list[tuple[int, bytes]], *, compress: bool = False) ->
     sec_payload = zlib.compress(raw_sec, level=6) if compress else raw_sec
     comp_flag = 1 if compress else 0
     total_len = 9 + len(sec_payload) + 4
-    sec_hdr = struct.pack("<BII", comp_flag, total_len, len(raw_sec))
+    uncomp_len = len(raw_sec) if compress else total_len
+    sec_hdr = struct.pack("<BII", comp_flag, total_len, uncomp_len)
     return IM4M3G_MAGIC + sec_hdr + sec_payload + b"\x00\x00\x00\x00"
 
 
+def _skip_im4_object3d(od: bytes) -> tuple[int, list[int]]:
+    """Parse an `IM4M3G` `Object3D` header and return `(end_offset, anim_track_ids)`."""
+    if len(od) < 16:
+        raise ValueError(f"IM4M3G Object3D too short ({len(od)} bytes)")
+    at_cnt = struct.unpack_from("<I", od, 8)[0]
+    pos = 12
+    if pos + at_cnt * 4 + 4 > len(od):
+        raise ValueError(f"Truncated Object3D animTracks (count={at_cnt})")
+    at_ids = list(struct.unpack_from(f"<{at_cnt}I", od, pos))
+    pos += at_cnt * 4
+    param_cnt = struct.unpack_from("<I", od, pos)[0]
+    pos += 4
+    for _ in range(param_cnt):
+        if pos + 8 > len(od):
+            raise ValueError("Truncated Object3D userParam header")
+        _pid, plen = struct.unpack_from("<II", od, pos)
+        pos += 8
+        if pos + plen > len(od):
+            raise ValueError("Truncated Object3D userParam payload")
+        pos += plen
+    return pos, at_ids
+
+
+def _skip_im4_node(od: bytes, pos: int) -> tuple[int, tuple[int, int] | None]:
+    """Advance past `Transformable` + `Node` fields and return `(end_offset, align_refs)`."""
+    if pos + 2 > len(od):
+        raise ValueError("Truncated Transformable header")
+    has_ct = od[pos]
+    pos += 1 + (40 if has_ct else 0)
+    if pos >= len(od):
+        raise ValueError("Truncated Transformable general-transform flag")
+    has_gt = od[pos]
+    pos += 1 + (64 if has_gt else 0)
+    if pos + 8 > len(od):
+        raise ValueError("Truncated Node header")
+    pos += 7  # enableRendering(1), enablePicking(1), alphaFactor(1), scope(4)
+    has_align = od[pos]
+    pos += 1
+    align_refs: tuple[int, int] | None = None
+    if has_align:
+        if pos + 10 > len(od):
+            raise ValueError("Truncated Node alignment header")
+        pos += 2  # zTarget(1), yTarget(1)
+        zref, yref = struct.unpack_from("<II", od, pos)
+        align_refs = (zref, yref)
+        pos += 8
+    return pos, align_refs
+
+
+def _remap_group_object_ids(od: bytes, insert_id: int, delta: int) -> bytes:
+    """Shift object IDs >= ``insert_id`` by ``+delta`` inside a `Group` (type 9) payload."""
+    if delta == 0:
+        return od
+    buf = bytearray(od)
+    if len(buf) < 16:
+        raise ValueError(f"Group object too short ({len(buf)} bytes)")
+    at_cnt = struct.unpack_from("<I", buf, 8)[0]
+    pos = 12
+    if pos + at_cnt * 4 + 4 > len(buf):
+        raise ValueError(f"Truncated Group animTracks (count={at_cnt})")
+    for _ in range(at_cnt):
+        ref = struct.unpack_from("<I", buf, pos)[0]
+        if ref >= insert_id:
+            struct.pack_into("<I", buf, pos, ref + delta)
+        pos += 4
+    param_cnt = struct.unpack_from("<I", buf, pos)[0]
+    pos += 4
+    for _ in range(param_cnt):
+        _pid, plen = struct.unpack_from("<II", buf, pos)
+        pos += 8 + plen
+
+    has_ct = buf[pos]
+    pos += 1 + (40 if has_ct else 0)
+    has_gt = buf[pos]
+    pos += 1 + (64 if has_gt else 0)
+    pos += 7  # enableRendering, enablePicking, alphaFactor, scope
+    has_align = buf[pos]
+    pos += 1
+    if has_align:
+        pos += 2
+        for _ in range(2):
+            ref = struct.unpack_from("<I", buf, pos)[0]
+            if ref >= insert_id:
+                struct.pack_into("<I", buf, pos, ref + delta)
+            pos += 4
+
+    if pos + 4 > len(buf):
+        raise ValueError("Truncated Group childCount")
+    child_cnt = struct.unpack_from("<I", buf, pos)[0]
+    pos += 4
+    if pos + child_cnt * 4 > len(buf):
+        raise ValueError(f"Truncated Group children (count={child_cnt})")
+    for _ in range(child_cnt):
+        cid = struct.unpack_from("<I", buf, pos)[0]
+        if cid >= insert_id:
+            struct.pack_into("<I", buf, pos, cid + delta)
+        pos += 4
+    if pos != len(buf):
+        raise ValueError(f"Unexpected trailing data in Group payload ({pos} != {len(buf)})")
+    return bytes(buf)
+
+
 def _group_name(payload: bytes) -> str:
-    if len(payload) < 24:
+    if len(payload) < 16:
         return ""
-    param_cnt = struct.unpack_from("<I", payload, 12)[0]
-    if param_cnt < 1:
+    at_cnt = struct.unpack_from("<I", payload, 8)[0]
+    pos = 12 + at_cnt * 4
+    if pos + 4 > len(payload):
         return ""
-    nlen = struct.unpack_from("<I", payload, 20)[0]
-    if 24 + nlen > len(payload):
-        return ""
-    return payload[24 : 24 + nlen].decode("ascii", errors="replace").rstrip("\x00")
+    param_cnt = struct.unpack_from("<I", payload, pos)[0]
+    pos += 4
+    for _ in range(param_cnt):
+        if pos + 8 > len(payload):
+            return ""
+        pid, plen = struct.unpack_from("<II", payload, pos)
+        pos += 8
+        if pos + plen > len(payload):
+            return ""
+        if pid == 0:
+            return payload[pos : pos + plen].decode("ascii", errors="replace").rstrip("\x00")
+        pos += plen
+    return ""
 
 
 def _extract_skinned_mesh(objects: list[tuple[int, bytes]]) -> _SkinnedMeshInfo:
     for idx, (ot, od) in enumerate(objects):
         if ot != 16:
             continue
-        if len(od) < 25:
-            raise ValueError(f"SkinnedMesh object#{idx + 1} too short ({len(od)} bytes)")
-        nul = od.find(b"\x00", 24)
-        if nul < 0 or nul + 1 + 9 + 8 > len(od):
-            raise ValueError(f"Malformed SkinnedMesh name/header in object#{idx + 1}")
-        prefix = od[: nul + 1]
-        tail = od[nul + 1 :]
-        node_hdr = tail[:9]
-        vb_id, sub_cnt = struct.unpack_from("<II", tail, 9)
-        rem_off = 9 + 8 + sub_cnt * 4
-        if rem_off + 16 > len(tail):
+        obj_end, _at_ids = _skip_im4_object3d(od)
+        node_end, _align = _skip_im4_node(od, obj_end)
+        if node_end + 8 > len(od):
+            raise ValueError(f"Malformed SkinnedMesh header in object#{idx + 1}")
+        prefix = od[:node_end]
+        vb_id, sub_cnt = struct.unpack_from("<II", od, node_end)
+        rem_off = node_end + 8 + sub_cnt * 4
+        if rem_off + 16 > len(od):
             raise ValueError(f"Truncated SkinnedMesh submesh table in object#{idx + 1}")
-        sub_ids = list(struct.unpack_from(f"<{sub_cnt}I", tail, 17))
-        skel_id, bi_va_id, bw_va_id, bone_cnt = struct.unpack_from("<IIII", tail, rem_off)
-        if rem_off + 16 + bone_cnt * 4 > len(tail):
+        sub_ids = list(struct.unpack_from(f"<{sub_cnt}I", od, node_end + 8))
+        skel_id, bi_va_id, bw_va_id, bone_cnt = struct.unpack_from("<IIII", od, rem_off)
+        if rem_off + 16 + bone_cnt * 4 > len(od):
             raise ValueError(f"Truncated SkinnedMesh bone table in object#{idx + 1}")
-        bone_ids = list(struct.unpack_from(f"<{bone_cnt}I", tail, rem_off + 16))
+        bone_ids = list(struct.unpack_from(f"<{bone_cnt}I", od, rem_off + 16))
         return _SkinnedMeshInfo(
             sm_idx=idx,
             prefix=prefix,
-            node_hdr=node_hdr,
             vb_id=vb_id,
             sub_ids=sub_ids,
             skel_id=skel_id,
@@ -125,7 +233,6 @@ def _extract_skinned_mesh(objects: list[tuple[int, bytes]]) -> _SkinnedMeshInfo:
 def _pack_skinned_mesh(sm: _SkinnedMeshInfo) -> bytes:
     return (
         sm.prefix
-        + sm.node_hdr
         + struct.pack("<II", sm.vb_id, len(sm.sub_ids))
         + struct.pack(f"<{len(sm.sub_ids)}I", *sm.sub_ids)
         + struct.pack("<IIII", sm.skel_id, sm.bi_va_id, sm.bw_va_id, len(sm.bone_ids))
@@ -184,18 +291,11 @@ def _encode_va(header_prefix: bytes, comp_size: int, comp_cnt: int, enc: int, ra
 
 
 def _parse_submesh(od: bytes) -> tuple[str, int, int]:
-    if len(od) < 24:
+    pos, _at_ids = _skip_im4_object3d(od)
+    if pos + 8 > len(od):
         raise ValueError(f"Submesh object too short ({len(od)} bytes)")
-    param_cnt = struct.unpack_from("<I", od, 12)[0]
-    if param_cnt == 0:
-        ib_id, app_id = struct.unpack_from("<II", od, 16)
-        return "", ib_id, app_id
-    nlen = struct.unpack_from("<I", od, 20)[0]
-    name_end = 24 + nlen
-    if name_end + 8 > len(od):
-        raise ValueError("Submesh name length exceeds payload")
-    name = od[24:name_end].decode("ascii", errors="replace").rstrip("\x00")
-    ib_id, app_id = struct.unpack_from("<II", od, name_end)
+    ib_id, app_id = struct.unpack_from("<II", od, pos)
+    name = _group_name(od)
     return name, ib_id, app_id
 
 
@@ -300,6 +400,140 @@ def strip_m3g_vertex_normals(data: bytes) -> bytes:
     return build_im4m3g(new_objs, compress=False)
 
 
+_NODE_TYPES = {5, 9, 12, 14, 15, 16, 18, 22}
+
+
+def validate_im4m3g_references(data: bytes) -> list[str]:
+    """Validate backward-only reference ordering and target types in an `IM4M3G` scene."""
+    objects = parse_im4m3g_objects(data)
+    errors: list[str] = []
+
+    def _check_ref(src: str, ref_id: int, oid: int, expected_types: set[int]) -> None:
+        if ref_id == 0:
+            return
+        if not (1 <= ref_id < oid):
+            errors.append(f"{src}: non-backward or out-of-range ref #{ref_id} (oid={oid})")
+            return
+        actual = objects[ref_id - 1][0]
+        if actual not in expected_types:
+            errors.append(
+                f"{src}: ref #{ref_id} has type {actual}, expected {sorted(expected_types)}"
+            )
+
+    for idx, (ot, od) in enumerate(objects):
+        oid = idx + 1
+        try:
+            if ot == 3:  # Appearance
+                pos, at_ids = _skip_im4_object3d(od)
+                for aid in at_ids:
+                    _check_ref(f"Appearance#{oid}.animTrack", aid, oid, {2})
+                if pos + 21 > len(od):
+                    errors.append(f"Appearance#{oid}: truncated payload ({len(od)} < {pos + 21})")
+                    continue
+                cm, fog, pm, mat, tcnt = struct.unpack_from("<IIIII", od, pos + 1)
+                _check_ref(f"Appearance#{oid}.compositingMode", cm, oid, {6})
+                _check_ref(f"Appearance#{oid}.fog", fog, oid, {7})
+                _check_ref(f"Appearance#{oid}.polygonMode", pm, oid, {8})
+                _check_ref(f"Appearance#{oid}.material", mat, oid, {13})
+                if pos + 21 + tcnt * 4 > len(od):
+                    errors.append(f"Appearance#{oid}: truncated texture table (tcnt={tcnt})")
+                    continue
+                for tid in struct.unpack_from(f"<{tcnt}I", od, pos + 21):
+                    _check_ref(f"Appearance#{oid}.texture", tid, oid, {17})
+
+            elif ot == 9:  # Group
+                pos, at_ids = _skip_im4_object3d(od)
+                for aid in at_ids:
+                    _check_ref(f"Group#{oid}.animTrack", aid, oid, {2})
+                pos, align_refs = _skip_im4_node(od, pos)
+                if align_refs is not None:
+                    _check_ref(f"Group#{oid}.zRef", align_refs[0], oid, _NODE_TYPES)
+                    _check_ref(f"Group#{oid}.yRef", align_refs[1], oid, _NODE_TYPES)
+                if pos + 4 > len(od):
+                    errors.append(f"Group#{oid}: missing childCount")
+                    continue
+                child_cnt = struct.unpack_from("<I", od, pos)[0]
+                pos += 4
+                if pos + child_cnt * 4 > len(od):
+                    errors.append(f"Group#{oid}: truncated child table (count={child_cnt})")
+                    continue
+                for cid in struct.unpack_from(f"<{child_cnt}I", od, pos):
+                    _check_ref(f"Group#{oid}.child", cid, oid, _NODE_TYPES)
+                pos += child_cnt * 4
+                if pos != len(od):
+                    errors.append(f"Group#{oid}: trailing bytes ({pos} != {len(od)})")
+
+            elif ot in (14, 16):  # Mesh / SkinnedMesh
+                label = "SkinnedMesh" if ot == 16 else "Mesh"
+                pos, at_ids = _skip_im4_object3d(od)
+                for aid in at_ids:
+                    _check_ref(f"{label}#{oid}.animTrack", aid, oid, {2})
+                pos, align_refs = _skip_im4_node(od, pos)
+                if align_refs is not None:
+                    _check_ref(f"{label}#{oid}.zRef", align_refs[0], oid, _NODE_TYPES)
+                    _check_ref(f"{label}#{oid}.yRef", align_refs[1], oid, _NODE_TYPES)
+                if pos + 8 > len(od):
+                    errors.append(f"{label}#{oid}: truncated mesh header")
+                    continue
+                vb_id, sub_cnt = struct.unpack_from("<II", od, pos)
+                pos += 8
+                _check_ref(f"{label}#{oid}.vb", vb_id, oid, {21})
+                if pos + sub_cnt * 4 > len(od):
+                    errors.append(f"{label}#{oid}: truncated submesh table (count={sub_cnt})")
+                    continue
+                for sid in struct.unpack_from(f"<{sub_cnt}I", od, pos):
+                    _check_ref(f"{label}#{oid}.submesh", sid, oid, {100})
+                pos += sub_cnt * 4
+                if ot == 16:
+                    if pos + 16 > len(od):
+                        errors.append(f"SkinnedMesh#{oid}: truncated skeleton header")
+                        continue
+                    skel_id, bi_id, bw_id, bone_cnt = struct.unpack_from("<IIII", od, pos)
+                    pos += 16
+                    _check_ref(f"SkinnedMesh#{oid}.skeleton", skel_id, oid, {9})
+                    _check_ref(f"SkinnedMesh#{oid}.blendIndices", bi_id, oid, {20})
+                    _check_ref(f"SkinnedMesh#{oid}.blendWeights", bw_id, oid, {20})
+                    if pos + bone_cnt * 4 > len(od):
+                        errors.append(f"SkinnedMesh#{oid}: truncated bone table (count={bone_cnt})")
+                        continue
+                    for bid in struct.unpack_from(f"<{bone_cnt}I", od, pos):
+                        _check_ref(f"SkinnedMesh#{oid}.bone", bid, oid, {9})
+
+            elif ot == 21:  # VertexBuffer
+                pos, at_ids = _skip_im4_object3d(od)
+                for aid in at_ids:
+                    _check_ref(f"VertexBuffer#{oid}.animTrack", aid, oid, {2})
+                if pos + 36 > len(od):
+                    errors.append(f"VertexBuffer#{oid}: truncated header ({len(od)} < {pos + 36})")
+                    continue
+                pos_va_id = struct.unpack_from("<I", od, pos + 4)[0]
+                norm_va_id, color_va_id, tc_cnt = struct.unpack_from("<III", od, pos + 24)
+                _check_ref(f"VertexBuffer#{oid}.positions", pos_va_id, oid, {20})
+                _check_ref(f"VertexBuffer#{oid}.normals", norm_va_id, oid, {20})
+                _check_ref(f"VertexBuffer#{oid}.colors", color_va_id, oid, {20})
+                if tc_cnt > 0:
+                    if pos + 40 > len(od):
+                        errors.append(f"VertexBuffer#{oid}: missing texcoord0 id")
+                        continue
+                    uv_va_id = struct.unpack_from("<I", od, pos + 36)[0]
+                    _check_ref(f"VertexBuffer#{oid}.texcoord0", uv_va_id, oid, {20})
+
+            elif ot == 100:  # Submesh
+                pos, at_ids = _skip_im4_object3d(od)
+                for aid in at_ids:
+                    _check_ref(f"Submesh#{oid}.animTrack", aid, oid, {2})
+                if pos + 8 > len(od):
+                    errors.append(f"Submesh#{oid}: truncated payload")
+                    continue
+                ib_id, app_id = struct.unpack_from("<II", od, pos)
+                _check_ref(f"Submesh#{oid}.indexBuffer", ib_id, oid, {101})
+                _check_ref(f"Submesh#{oid}.appearance", app_id, oid, {3})
+        except (ValueError, struct.error, IndexError) as exc:
+            errors.append(f"Object#{oid}(type={ot}): {exc}")
+
+    return errors
+
+
 def merge_m3g_character_submeshes(
     base_bytes: bytes,
     donor_specs: list[tuple[bytes, dict[str, tuple[str, str | None]]]],
@@ -307,17 +541,21 @@ def merge_m3g_character_submeshes(
     """Merge selected `Submesh` geometries from donor `.m3g` files into a base character `.m3g`.
 
     Each entry in `donor_specs` is `(donor_bytes, {src_submesh_name: (dst_submesh_name, optional_app_name)})`.
-    Also clears `VertexBuffer.normals` (`norm = 0`) for v5.26.1 compatibility.
+    Inserts grafted objects strictly BEFORE `SkinnedMesh` so all `IM4M3G` object
+    references remain backward-only, remaps post-`SkinnedMesh` `Group` IDs, clears
+    `VertexBuffer.normals`, and validates the resulting reference graph.
     """
     objects = parse_im4m3g_objects(base_bytes)
     sm = _extract_skinned_mesh(objects)
+    insert_idx = sm.sm_idx
+    insert_id = sm.sm_idx + 1
 
     group_id_to_name: dict[int, str] = {}
     group_name_to_id: dict[str, int] = {}
     existing_sub_names: set[str] = set()
     for idx, (ot, od) in enumerate(objects):
         oid = idx + 1
-        if ot == 9:
+        if ot == 9 and oid < insert_id:
             nm = _group_name(od)
             group_id_to_name[oid] = nm
             if nm and nm not in group_name_to_id:
@@ -335,6 +573,7 @@ def merge_m3g_character_submeshes(
         if bname and bname not in bone_name_to_slot:
             bone_name_to_slot[bname] = slot
 
+    inserted_objs: list[tuple[int, bytes]] = []
     added_submesh_ids: list[int] = []
     for donor_bytes, submesh_map in donor_specs:
         d_objs = parse_im4m3g_objects(donor_bytes)
@@ -391,32 +630,39 @@ def merge_m3g_character_submeshes(
             new_indices = [vmap[i] for i in d_indices]
             new_ib_od = _pack_index_buffer(new_indices)
 
-            # Append IndexBuffer, Appearance (with optional CompositingMode/PolygonMode), and Submesh
-            new_ib_id = len(objects) + 1
-            objects.append((101, new_ib_od))
+            # Insert IndexBuffer, Appearance (+ CompositingMode/PolygonMode), and Submesh BEFORE SkinnedMesh
+            new_ib_id = insert_id + len(inserted_objs)
+            inserted_objs.append((101, new_ib_od))
 
             if app_id != 0:
                 d_app_od = d_objs[app_id - 1][1]
-                if len(d_app_od) < 28:
+                d_app_pos, _ = _skip_im4_object3d(d_app_od)
+                if len(d_app_od) < d_app_pos + 21:
                     raise ValueError(f"Donor Appearance#{app_id} too short ({len(d_app_od)})")
-                d_cm_id = struct.unpack_from("<I", d_app_od, len(d_app_od) - 20)[0]
-                d_pm_id = struct.unpack_from("<I", d_app_od, len(d_app_od) - 12)[0]
+                d_cm_id, d_fog_id, d_pm_id, d_mat_id, d_tex_cnt = struct.unpack_from(
+                    "<IIIII", d_app_od, d_app_pos + 1
+                )
+                if d_fog_id != 0 or d_mat_id != 0 or d_tex_cnt != 0:
+                    raise ValueError(
+                        f"Donor Appearance#{app_id} has unsupported refs "
+                        f"(fog={d_fog_id}, mat={d_mat_id}, tex_cnt={d_tex_cnt})"
+                    )
                 app_buf = bytearray(d_app_od)
                 if d_cm_id != 0:
-                    new_cm_id = len(objects) + 1
-                    objects.append((6, d_objs[d_cm_id - 1][1]))
-                    struct.pack_into("<I", app_buf, len(app_buf) - 20, new_cm_id)
+                    new_cm_id = insert_id + len(inserted_objs)
+                    inserted_objs.append((6, d_objs[d_cm_id - 1][1]))
+                    struct.pack_into("<I", app_buf, d_app_pos + 1, new_cm_id)
                 if d_pm_id != 0:
-                    new_pm_id = len(objects) + 1
-                    objects.append((8, d_objs[d_pm_id - 1][1]))
-                    struct.pack_into("<I", app_buf, len(app_buf) - 12, new_pm_id)
-                new_app_id = len(objects) + 1
-                objects.append((3, bytes(app_buf)))
+                    new_pm_id = insert_id + len(inserted_objs)
+                    inserted_objs.append((8, d_objs[d_pm_id - 1][1]))
+                    struct.pack_into("<I", app_buf, d_app_pos + 9, new_pm_id)
+                new_app_id = insert_id + len(inserted_objs)
+                inserted_objs.append((3, bytes(app_buf)))
             else:
                 new_app_id = 0
 
-            new_sub_id = len(objects) + 1
-            objects.append((100, _pack_submesh(dst_name, new_ib_id, new_app_id)))
+            new_sub_id = insert_id + len(inserted_objs)
+            inserted_objs.append((100, _pack_submesh(dst_name, new_ib_id, new_app_id)))
             added_submesh_ids.append(new_sub_id)
             existing_sub_names.add(dst_name)
 
@@ -424,7 +670,7 @@ def merge_m3g_character_submeshes(
     if total_verts > 0xFFFF:
         raise ValueError(f"Merged vertex count {total_verts} exceeds IM4M3G uint16 limit")
 
-    # Re-quantize positions & UVs and update the 4 VertexArrays + VertexBuffer + SkinnedMesh
+    # Re-quantize positions & UVs and update the 4 VertexArrays + VertexBuffer (all precede SkinnedMesh)
     pb, ps, pos_raw = _quantize_bias_scale_3d(positions)
     ub, us, uv_raw = _quantize_bias_scale_2d(uvs)
     bi_raw = b"".join(struct.pack("<BBBB", *row) for row in bis)
@@ -442,8 +688,21 @@ def merge_m3g_character_submeshes(
 
     sm.sub_ids.extend(added_submesh_ids)
     sm.bone_ids = active_bones
-    objects[sm.sm_idx] = (16, _pack_skinned_mesh(sm))
 
-    # Strip normals on any remaining VertexBuffers (e.g. shadow quad)
-    raw_out = build_im4m3g(objects, compress=False)
-    return strip_m3g_vertex_normals(raw_out)
+    delta = len(inserted_objs)
+    tail_objs: list[tuple[int, bytes]] = []
+    for ot, od in objects[insert_idx + 1 :]:
+        if delta > 0:
+            if ot != 9:
+                raise ValueError(f"Unexpected post-SkinnedMesh object type {ot} during ID remap")
+            od = _remap_group_object_ids(od, insert_id, delta)
+        tail_objs.append((ot, od))
+
+    new_objects = objects[:insert_idx] + inserted_objs + [(16, _pack_skinned_mesh(sm))] + tail_objs
+
+    # Strip normals on any remaining VertexBuffers and verify backward-only references
+    out = strip_m3g_vertex_normals(build_im4m3g(new_objects, compress=False))
+    ref_errors = validate_im4m3g_references(out)
+    if ref_errors:
+        raise ValueError(f"Merged IM4M3G failed reference validation: {ref_errors[0]}")
+    return out
