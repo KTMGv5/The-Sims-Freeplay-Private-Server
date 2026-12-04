@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import io
+import socket
 import sqlite3
 import struct
 import zipfile
 from pathlib import Path
 
+import uvloop
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -29,6 +31,7 @@ from sfp_server.cdn.sbin import (
     serialize_sbin,
 )
 from sfp_server.config import ServerSettings, strip_host_port
+from sfp_server.proxy.dns import GameDnsServer
 from sfp_server.proxy.gateway import _inject_forwarded_for, _is_public_passthrough_target
 from sfp_server.storage import ServerStorage
 from sfp_server.vpn.routes import is_local_or_vpn_client
@@ -311,3 +314,29 @@ def test_android_smali_and_ios_tweak_hardening_markers() -> None:
     assert "[[tx retain] autorelease]" in ios_src
     assert "[self setDelegate:nil]" in ios_src
     assert "status == 401" in ios_src
+
+
+def test_dns_server_runs_under_uvloop() -> None:
+    def _build_query(qname: str, tx_id: int = 0x4242) -> bytes:
+        labels = b"".join(bytes([len(p)]) + p.encode("ascii") for p in qname.split(".")) + b"\x00"
+        return struct.pack("!6H", tx_id, 0x0100, 1, 0, 0, 0) + labels + struct.pack("!HH", 1, 1)
+
+    async def _run() -> bytes:
+        srv = GameDnsServer(bind_host="127.0.0.1", bind_port=0, target_ip="127.0.0.1")
+        port = await srv.start()
+        try:
+            query = _build_query("0036-connect.cloudcell.com")
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.settimeout(2.0)
+            try:
+                await asyncio.to_thread(sock.sendto, query, ("127.0.0.1", port))
+                reply, _ = await asyncio.to_thread(sock.recvfrom, 512)
+                return reply
+            finally:
+                sock.close()
+        finally:
+            await srv.stop()
+
+    reply = uvloop.run(_run())
+    assert reply[:2] == b"\x42\x42"
+    assert reply[-4:] == socket.inet_aton("127.0.0.1")

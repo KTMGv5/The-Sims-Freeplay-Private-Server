@@ -155,8 +155,7 @@ class _GameDnsProtocol(asyncio.DatagramProtocol):
         self._sem = asyncio.Semaphore(64)
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        assert isinstance(transport, asyncio.DatagramTransport)
-        self.transport = transport
+        self.transport = transport  # type: ignore[assignment]
 
     def connection_lost(self, exc: Exception | None) -> None:
         self.transport = None
@@ -244,8 +243,7 @@ class GameDnsServer:
             ),
             local_addr=(self.bind_host, self.bind_port),
         )
-        assert isinstance(transport, asyncio.DatagramTransport)
-        self._transport = transport
+        self._transport = transport  # type: ignore[assignment]
         actual_port = int(transport.get_extra_info("sockname")[1])
         logger.info(
             "DNS Server listening on %s:%d -> game domains=%s (upstream=%s:%d)",
