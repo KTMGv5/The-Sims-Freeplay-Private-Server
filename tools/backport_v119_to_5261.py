@@ -18,6 +18,8 @@ import sys
 import time
 from pathlib import Path
 
+from typing import Any
+
 from PIL import Image, ImageOps
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +29,7 @@ if str(_REPO_ROOT) not in sys.path:
 from sfp_server.cdn.backport import (
     MAX_U16_STRINGS,
     SbinDoc,
+    _read_v119_object_map,
     load_v119_english_strings,
     merge_objects_economy_v3,
     merge_objects_v3,
@@ -85,7 +88,9 @@ def _rebuild_universal_dlc_streaming_in_extra_pack(
     output_dir: Path,
     ipa_root: Path,
     v119_cache: Path,
-) -> dict[str, int]:
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
     """Patch `universal_dlc_streaming.sb` inside `datapush_dlc_extra.txt` with `.png->.tif` remaps & missing UI icons."""
     extra_txt_path = output_dir / "datapush_dlc_extra.txt"
     uni_sba = v119_cache / "published" / "texturepacks_universal" / "universal_dlc_streaming.sba"
@@ -96,6 +101,16 @@ def _rebuild_universal_dlc_streaming_in_extra_pack(
     old_bin_path = output_dir / old_manifest.pack_filename
     if not old_bin_path.is_file():
         raise FileNotFoundError(f"Missing pack {old_bin_path} for {extra_txt_path.name}")
+
+    if not force:
+        with old_bin_path.open("rb") as fh:
+            for e in old_manifest.entries:
+                if e.path.lower() == _UNI_DLC_TP_PATH:
+                    fh.seek(e.pack_offset + 8)
+                    cur_tp = decompress_fmasz3(fh.read(e.compressed_size))
+                    if "professions/professions_hospital/icon_hosp_menu_colour.tif" in SbinDoc(cur_tp).str_to_idx:
+                        return {"reused_already_patched": True, "universal_dlc_bytes": len(cur_tp)}
+                    break
 
     allowed, name_remap = _collect_v5261_sprite_remaps(ipa_root, uni_sba)
 
@@ -181,6 +196,49 @@ REUSED_BASE_PACKS: tuple[str, ...] = (
     "datapush_dlc_extra_sku_texture_pvrtc.txt",
     "datapush_dlc_extra_textures2_sku_texture_pvrtc.txt",
 )
+
+PHASE1_DELTA_PACKS: tuple[str, ...] = (
+    "datapush_dlc_v119_models.txt",
+    "datapush_dlc_v119_sku_texture_pvrtc.txt",
+)
+
+
+def _read_existing_backported_ids(output_dir: Path, ipa_root: Path) -> tuple[set[str], set[str]]:
+    """Read existing backported surface & object IDs from `datapush_dlc_events.txt` so newer phases keep them."""
+    events_txt = output_dir / "datapush_dlc_events.txt"
+    if not events_txt.is_file():
+        return set(), set()
+    m = parse_asset_list_bytes(events_txt.read_bytes(), name=events_txt.name)
+    bin_path = output_dir / m.pack_filename
+    if not bin_path.is_file():
+        return set(), set()
+
+    cur_surfs: bytes | None = None
+    cur_objs: bytes | None = None
+    with bin_path.open("rb") as fh:
+        for e in m.entries:
+            low = e.path.lower()
+            if low in ("/published/data/surfaces.sb", "/published/data/objects.sb"):
+                fh.seek(e.pack_offset + 8)
+                payload = decompress_fmasz3(fh.read(e.compressed_size))
+                if low.endswith("surfaces.sb"):
+                    cur_surfs = payload
+                else:
+                    cur_objs = payload
+
+    pinned_surfs: set[str] = set()
+    if cur_surfs is not None:
+        ipa_surf_ids = {r["surfaceid"] for r in SbinDoc((ipa_root / "published/data/surfaces.sb").read_bytes()).read_inline_array("surfaces")}
+        cur_surf_ids = {r["surfaceid"] for r in SbinDoc(cur_surfs).read_inline_array("surfaces")}
+        pinned_surfs = cur_surf_ids - ipa_surf_ids
+
+    pinned_objs: set[str] = set()
+    if cur_objs is not None:
+        ipa_obj_ids = set(_read_v119_object_map(SbinDoc((ipa_root / "published/data/objects.sb").read_bytes())).keys())
+        cur_obj_ids = set(_read_v119_object_map(SbinDoc(cur_objs)).keys())
+        pinned_objs = cur_obj_ids - ipa_obj_ids
+
+    return pinned_surfs, pinned_objs
 
 
 def _convert_sba_worker(task: tuple[str, str, int]) -> tuple[str, bytes]:
@@ -278,22 +336,47 @@ def main() -> int:
     parser.add_argument("--max-dim", type=int, default=256)
     parser.add_argument("--map-max-dim", type=int, default=512)
     parser.add_argument("--year-delta", type=int, default=10)
+    parser.add_argument(
+        "--phase-prefix",
+        default="",
+        help="Optional incremental suffix (e.g. 'p2'); keeps Phase 1 packs untouched and writes new delta packs",
+    )
+    parser.add_argument(
+        "--force-rebuild-ui-tp",
+        action="store_true",
+        help="Force rebuilding universal_dlc_streaming.sb inside datapush_dlc_extra.txt",
+    )
     args = parser.parse_args()
 
     t0 = time.monotonic()
     ipa_root: Path = args.ipa_root
     v119_cache: Path = args.v119_cache
     output_dir: Path = args.output_dir
+    phase_prefix: str = args.phase_prefix.strip("_ ")
 
-    print("[0/6] Updating universal_dlc_streaming.sb in datapush_dlc_extra.txt (.png->.tif remaps & missing UI icons)...")
-    tp_fix_stats = _rebuild_universal_dlc_streaming_in_extra_pack(output_dir, ipa_root, v119_cache)
+    print("[0/6] Checking universal_dlc_streaming.sb in datapush_dlc_extra.txt...")
+    tp_fix_stats = _rebuild_universal_dlc_streaming_in_extra_pack(
+        output_dir,
+        ipa_root,
+        v119_cache,
+        force=args.force_rebuild_ui_tp,
+    )
     print(f"      {tp_fix_stats}")
 
-    print("[1/6] Loading 5 existing base DataPush packs (kept 100% untouched)...")
+    packs_to_reuse = list(REUSED_BASE_PACKS)
+    pinned_surfs: set[str] = set()
+    pinned_objs: set[str] = set()
+    if phase_prefix:
+        pinned_surfs, pinned_objs = _read_existing_backported_ids(output_dir, ipa_root)
+        for p1_name in PHASE1_DELTA_PACKS:
+            if (output_dir / p1_name).is_file():
+                packs_to_reuse.append(p1_name)
+
+    print(f"[1/6] Loading {len(packs_to_reuse)} existing DataPush packs (kept 100% untouched)...")
     asset_lists = []
     pack_summaries = []
     already_covered: set[str] = set()
-    for pname in REUSED_BASE_PACKS:
+    for pname in packs_to_reuse:
         lp = output_dir / pname
         al, cov = _load_existing_datapush_pack(lp, output_dir)
         asset_lists.append(al)
@@ -332,8 +415,9 @@ def main() -> int:
         v119_strings=v119_strings,
         covered_paths=already_covered,
         max_surfaces=args.max_surfaces,
+        pinned_ids=pinned_surfs or None,
     )
-    print(f"      Selected {len(surf_rows):,} surfaces: {surf_stats}")
+    print(f"      Selected {len(surf_rows):,} surfaces ({len(pinned_surfs)} pinned): {surf_stats}")
 
     obj_rows, econ_rows, obj_models, obj_tex, obj_str_pairs, obj_stats = select_compatible_v119_objects(
         ipa_objects_v3=sbin_files["/published/data/objects.sb"],
@@ -345,8 +429,9 @@ def main() -> int:
         v119_strings=v119_strings,
         covered_paths=already_covered,
         max_objects=args.max_objects,
+        pinned_ids=pinned_objs or None,
     )
-    print(f"      Selected {len(obj_rows):,} objects: {obj_stats}")
+    print(f"      Selected {len(obj_rows):,} objects ({len(pinned_objs)} pinned): {obj_stats}")
 
     print("[4/6] Merging v119 items into SBIN v3 databases and validating alignment/CRCs...")
     merged_surfaces, added_surfaces = merge_surfaces_v3(sbin_files["/published/data/surfaces.sb"], surf_rows)
@@ -396,10 +481,16 @@ def main() -> int:
     data_entries = sorted(sbin_files.items())
 
     print("[6/6] Packaging delta .bin packs, building manifest_400, and verifying all packs...")
+    models_list_name = f"datapush_dlc_v119_{phase_prefix}_models.txt" if phase_prefix else "datapush_dlc_v119_models.txt"
+    tex_list_name = (
+        f"datapush_dlc_v119_{phase_prefix}_sku_texture_pvrtc.txt"
+        if phase_prefix
+        else "datapush_dlc_v119_sku_texture_pvrtc.txt"
+    )
     for list_name, entries in (
         ("datapush_dlc_events.txt", data_entries),
-        ("datapush_dlc_v119_models.txt", model_entries),
-        ("datapush_dlc_v119_sku_texture_pvrtc.txt", tex_entries),
+        (models_list_name, model_entries),
+        (tex_list_name, tex_entries),
     ):
         if not entries:
             continue

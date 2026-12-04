@@ -40,9 +40,56 @@ _OBJECT_CATEGORY_PRIORITY: tuple[str, ...] = (
     "Door",
     "ChildInfant",
     "ChildToddler",
+    "ChildTween",
+    "ChildTeen",
     "Stairs",
     "Benchtop",
     "Pool",
+    "PetsBuildMode",
+)
+
+SAFE_STRIP_V119_EXTRA_KEYS: frozenset[str] = frozenset(
+    {
+        "texture_overrides",
+        "ignore_overriding_appearances",
+        "shared_anim_file",
+        "height",
+        "preserve_anim_offsets",
+        "position",
+        "use_fluff_nodes",
+        "always_show_star_rating",
+        "particle_fx_scale",
+        "toothbrush_placeable",
+        "ignore_busy_sim_on_tile",
+        "use_occupied_interest_point_tile_check",
+        "context_menu_selection_sounds",
+        "door_opening_offset",
+        "door_opening_size",
+        "prevent_sim_stacking",
+        "ghost_tiles",
+        "use_reverse_ip_facing_for_chair_reposition",
+        "blocked_eating_tiles",
+        "thumbnail_custom_nodes",
+        "no_footprint_tiles",
+        "required_chair_type",
+        "ignore_ambient_tint_while_on",
+        "allow_actions_through_doorway",
+        "inherit_interest_point_groups",
+        "soundID",
+        "show_alert_badging_when_new",
+        "nighttime_animations",
+        "is_stackable",
+        "can_be_placed_under_roof",
+        "allow_placement_on_wall",
+        "allow_placement_on_balcony",
+        "allow_placement_on_patio",
+        "allow_placement_on_roof",
+        "disable_wall_cutaway",
+        "use_wall_cutaway",
+        "light_color",
+        "light_intensity",
+        "emissive_color",
+    }
 )
 
 _SURFACE_TYPE_PRIORITY: tuple[str, ...] = (
@@ -765,6 +812,32 @@ def _round_robin_pick(
     return picked
 
 
+def _pick_with_pins(
+    candidates_by_bucket: dict[str, list[Any]],
+    bucket_order: tuple[str, ...],
+    limit: int,
+    pinned_ids: set[str] | None,
+    id_fn: Any,
+) -> list[Any]:
+    """Select pinned items first (preserving order), then fill up to `limit` round-robin."""
+    if not pinned_ids or limit <= 0:
+        return _round_robin_pick(candidates_by_bucket, bucket_order, limit)
+
+    pinned: list[Any] = []
+    rest_by_bucket: dict[str, list[Any]] = {}
+    for bucket, lst in candidates_by_bucket.items():
+        rest: list[Any] = []
+        for item in lst:
+            if id_fn(item) in pinned_ids and len(pinned) < limit:
+                pinned.append(item)
+            else:
+                rest.append(item)
+        if rest:
+            rest_by_bucket[bucket] = rest
+    rem = max(0, limit - len(pinned))
+    return pinned + _round_robin_pick(rest_by_bucket, bucket_order, rem)
+
+
 def select_compatible_v119_surfaces(
     *,
     ipa_surfaces_v3: bytes,
@@ -774,6 +847,7 @@ def select_compatible_v119_surfaces(
     v119_strings: dict[str, str],
     covered_paths: set[str],
     max_surfaces: int = 400,
+    pinned_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Path], dict[str, Path], list[tuple[str, str]], dict[str, int]]:
     """Select curated v119 surfaces safe for v5.26.1 with resolvable textures/models."""
     covered_low = {p.lower() for p in covered_paths}
@@ -872,7 +946,13 @@ def select_compatible_v119_surfaces(
         }
         by_type.setdefault(t_name, []).append((norm_row, mdl_deps, tex_deps, t_name))
 
-    chosen = _round_robin_pick(by_type, _SURFACE_TYPE_PRIORITY, max_surfaces)
+    chosen = _pick_with_pins(
+        by_type,
+        _SURFACE_TYPE_PRIORITY,
+        max_surfaces,
+        pinned_ids,
+        lambda entry: entry[0]["surfaceid"],
+    )
     selected_rows: list[dict[str, Any]] = []
     needed_models: dict[str, Path] = {}
     needed_tex_sba: dict[str, Path] = {}
@@ -928,18 +1008,23 @@ def _read_v119_texture_overrides(
     doc: SbinDoc,
     extra_oid: int,
 ) -> list[tuple[str, str]] | None:
-    """Return `[(override_id, tex_name), ...]` if `extra_oid` only contains `texture_overrides`."""
+    """Return `[(override_id, tex_name), ...]` if `extra_oid` only uses safe strippable keys."""
     if extra_oid == 0xFFFFFFFF:
         return []
-    off, ot, _nxt = doc.obj_bounds(extra_oid)
+    _off, ot, _nxt = doc.obj_bounds(extra_oid)
     if ot != 1:
         return None
     tbl = doc.read_ot1_table(extra_oid)
-    if len(tbl) != 1 or tbl[0][0] != "texture_overrides":
-        return None
-    arr_oid = int(tbl[0][3])
+    tov_oid: int | None = None
+    for k, _ft, _fe, val in tbl:
+        if k not in SAFE_STRIP_V119_EXTRA_KEYS:
+            return None
+        if k == "texture_overrides":
+            tov_oid = int(val)
+    if tov_oid is None:
+        return []
     ov_list: list[tuple[str, str]] = []
-    for item_oid in doc.read_obj_ref_array_oids(arr_oid):
+    for item_oid in doc.read_obj_ref_array_oids(tov_oid):
         _ioff, iot, _inxt = doc.obj_bounds(item_oid)
         if iot != 1:
             return None
@@ -963,6 +1048,7 @@ def select_compatible_v119_objects(
     v119_strings: dict[str, str],
     covered_paths: set[str],
     max_objects: int = 400,
+    pinned_ids: set[str] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     list[dict[str, Any]],
@@ -1044,8 +1130,9 @@ def select_compatible_v119_objects(
         if not ipa_anc or not chain:
             continue
 
-        # Verify chain safety: no custom v119 components, no custom IPs, no unknown actions,
-        # and extra only empty or `texture_overrides`.
+        # Verify chain safety: no custom v119 components, no custom IPs,
+        # and extra only empty or safe strippable furniture metadata / `texture_overrides`.
+        # (Child `actions` are not copied to v3; objects inherit native actions from `ipa_anc`.)
         unsafe = False
         chain_tex_ovs: list[tuple[str, str]] = []
         for node in chain:
@@ -1060,12 +1147,6 @@ def select_compatible_v119_objects(
                     break
             if unsafe:
                 break
-            aid = node.get("actions", 0xFFFFFFFF)
-            if aid != 0xFFFFFFFF:
-                acts = o4_doc.read_string_index_array(aid)
-                if any(a not in ipa_action_ids for a in acts):
-                    unsafe = True
-                    break
             ovs = _read_v119_texture_overrides(o4_doc, node.get("extra", 0xFFFFFFFF))
             if ovs is None:
                 unsafe = True
@@ -1237,7 +1318,13 @@ def select_compatible_v119_objects(
         }
         by_cat.setdefault(primary_cat, []).append((obj_out, econ_out, need_models, need_tex))
 
-    chosen = _round_robin_pick(by_cat, _OBJECT_CATEGORY_PRIORITY, max_objects)
+    chosen = _pick_with_pins(
+        by_cat,
+        _OBJECT_CATEGORY_PRIORITY,
+        max_objects,
+        pinned_ids,
+        lambda entry: entry[0]["typeid"],
+    )
     selected_objs: list[dict[str, Any]] = []
     selected_econ: list[dict[str, Any]] = []
     all_models: dict[str, Path] = {}
@@ -1254,11 +1341,13 @@ def select_compatible_v119_objects(
             if cname != "Disabled" and (obj_out["buy_category"] & (1 << cbit)):
                 stats[cname] += 1
                 break
-        for skey in (obj_out["description"], obj_out["description_long"]):
-            if skey and skey in v119_strings:
+        for idx, skey in enumerate((obj_out["description"], obj_out["description_long"])):
+            if not skey:
+                continue
+            if skey in v119_strings:
                 str_pairs.append((skey, v119_strings[skey]))
-            elif skey and skey == f"STRING_{obj_out['typeid']}":
-                # Fallback human-readable title if localization key is absent
+            elif idx == 0:
+                # Synthesize clean readable title if English localization key is absent
                 words = [w for w in obj_out["typeid"].removeprefix("OBJECT_").split("_") if w]
                 if words:
                     str_pairs.append((skey, " ".join(w.title() for w in words)))

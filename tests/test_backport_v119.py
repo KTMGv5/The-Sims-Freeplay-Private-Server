@@ -10,6 +10,8 @@ import pytest
 from sfp_server.cdn.backport import (
     MAX_U16_STRINGS,
     SbinDoc,
+    _pick_with_pins,
+    _read_v119_texture_overrides,
     extract_m3g_texture_refs,
     merge_objects_economy_v3,
     merge_objects_v3,
@@ -571,6 +573,79 @@ def test_patch_sbin_community_event_buildables_clears_date_locks() -> None:
     tbl = {k: v for k, _ft, _fe, v in SbinDoc(patched).read_ot1_table(0)}
     assert tbl["hide_while_date_locked"] == 0
     assert tbl["lock_until_date_event"] == ""
+
+
+def test_read_v119_texture_overrides_allows_safe_metadata_and_rejects_unsafe() -> None:
+    strs = [
+        "",
+        "height",
+        "ignore_overriding_appearances",
+        "texture_overrides",
+        "texture_override_id",
+        "texture_name",
+        "surface",
+        "tex_a.m3g",
+        "construction_layout",
+        "_hud_construct",
+    ]
+    chdr, cdat = _encode_str_table(strs)
+    s = {name: i for i, name in enumerate(strs)}
+
+    # obj 0: safe metadata + texture_overrides -> arr obj 1 -> subtable obj 2
+    d0 = bytearray(struct.pack("<HH", 3, 38))
+    d0.extend(struct.pack("<HHHHi", s["height"], 0x05, 12, 0, 2))
+    d0.extend(struct.pack("<HHHHBB", s["ignore_overriding_appearances"], 0x09, 24, 0, 1, 0))
+    d0.extend(struct.pack("<HHHHI", s["texture_overrides"], 0x0F, 34, 0, 1))
+    d1 = struct.pack("<III", 0x0000000F, 1, 2)
+    d2 = bytearray(struct.pack("<HH", 2, 24))
+    d2.extend(struct.pack("<HHHHH", s["texture_override_id"], 0x0D, 12, 0, s["surface"]))
+    d2.extend(struct.pack("<HHHHH", s["texture_name"], 0x0D, 22, 0, s["tex_a.m3g"]))
+    d2.extend(b"\x00\x00")
+
+    # obj 3: unsafe key `construction_layout`
+    d3 = bytearray(struct.pack("<HH", 1, 14))
+    d3.extend(struct.pack("<HHHHH", s["construction_layout"], 0x0D, 12, 0, s["_hud_construct"]))
+    d3.extend(b"\x00\x00")
+
+    data = bytearray()
+    ohdr: list[int] = []
+    for ot, chunk in ((1, d0), (2, d1), (1, d2), (1, d3)):
+        ohdr.append((len(data) << 3) | ot)
+        data.extend(chunk)
+
+    raw = serialize_sbin(
+        4,
+        [
+            (b"ENUM", b""),
+            (b"STRU", b""),
+            (b"FIEL", b""),
+            (b"OHDR", b"".join(struct.pack("<I", v) for v in ohdr)),
+            (b"DATA", bytes(data)),
+            (b"CHDR", chdr),
+            (b"CDAT", cdat),
+        ],
+    )
+    doc = SbinDoc(raw)
+    assert _read_v119_texture_overrides(doc, 0) == [("surface", "tex_a.m3g")]
+    assert _read_v119_texture_overrides(doc, 3) is None
+
+
+def test_pick_with_pins_preserves_pinned_items_first() -> None:
+    buckets = {
+        "Living": ["L1", "L2", "L3"],
+        "Bedroom": ["B1", "B2"],
+        "Kitchen": ["K1", "K2"],
+    }
+    picked = _pick_with_pins(
+        buckets,
+        ("Living", "Bedroom", "Kitchen"),
+        4,
+        {"K2", "L3"},
+        lambda x: x,
+    )
+    assert set(picked) >= {"K2", "L3"}
+    assert len(picked) == 4
+    assert picked[:2] == ["L3", "K2"]
 
 
 def test_remap_enum_bitmask_and_m3g_refs() -> None:
