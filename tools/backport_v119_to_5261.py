@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Clean-room CLI to backport compatible v119.0.286149 content into v5.26.1 manifest_400.
+
+Reuses all 5 existing heavy DataPush packs untouched, preserves every existing
+event/unlock/buildable/killswitch patch on the base IPA SBINs, merges curated
+v119 surfaces + Home Store objects + English localization strings into `SBIN v3`,
+converts their missing `.sba` ASTC textures to PVRTC4 `.m3g` in parallel, and
+emits compact incremental `.bin` packs + `manifest_400`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from sfp_server.cdn.backport import (
+    MAX_U16_STRINGS,
+    SbinDoc,
+    load_v119_english_strings,
+    merge_objects_economy_v3,
+    merge_objects_v3,
+    merge_strings_v3,
+    merge_surfaces_v3,
+    select_compatible_v119_objects,
+    select_compatible_v119_surfaces,
+)
+from sfp_server.cdn.converter import convert_sba_to_m3g
+from sfp_server.cdn.pack import build_datapush_pack, parse_asset_list_bytes, verify_pack_file
+from sfp_server.cdn.sbin import (
+    build_datapush_manifest_sb,
+    clear_sbin_unlock_symbols,
+    convert_sbin_event_buildable_costs_to_simoleons,
+    disable_sbin_killswitches,
+    fnv1_32,
+    patch_sbin_community_event_buildables,
+    shift_sbin_event_dates,
+)
+from tools.build_events_and_extra_tex_pack import (
+    COMMUNITY_BUILDABLE_LOT_FILES,
+    COMMUNITY_BUILDABLE_OBJECT_FILES,
+    DATE_SHIFT_FILES,
+    KILLSWITCH_DISABLE_FILES,
+    UNLOCK_CLEAR_FILES,
+)
+from tools.convert_dlc_assets import _HIGH_RES_PREFIXES, _load_existing_datapush_pack
+
+REUSED_BASE_PACKS: tuple[str, ...] = (
+    "datapush_dlc_models.txt",
+    "datapush_dlc_sku_texture_pvrtc.txt",
+    "datapush_dlc_extra.txt",
+    "datapush_dlc_extra_sku_texture_pvrtc.txt",
+    "datapush_dlc_extra_textures2_sku_texture_pvrtc.txt",
+)
+
+
+def _convert_sba_worker(task: tuple[str, str, int]) -> tuple[str, bytes]:
+    rel_path, src_path, max_dim = task
+    return rel_path, convert_sba_to_m3g(Path(src_path).read_bytes(), mode="pvrtc4", max_dim=max_dim)
+
+
+def validate_v3_sbin_integrity(name: str, raw: bytes) -> dict[str, int]:
+    """Verify SBIN v3 version, chunk FNV-1 CRCs, strictly ascending OHDR, ARMv7 alignment, & string cap."""
+    doc = SbinDoc(raw)
+    if doc.version != 3:
+        raise ValueError(f"{name}: expected SBIN v3, got v{doc.version}")
+    for chunk in doc.chunks:
+        actual = fnv1_32(chunk.payload)
+        if actual != chunk.crc:
+            raise ValueError(
+                f"{name}: CRC mismatch on {chunk.tag!r}: expected 0x{actual:08x}, got 0x{chunk.crc:08x}"
+            )
+    if len(doc.strs) >= MAX_U16_STRINGS:
+        raise ValueError(f"{name}: string count {len(doc.strs)} >= {MAX_U16_STRINGS}")
+
+    prev_off = -1
+    for oid, h in enumerate(doc.ohdr):
+        off, ot = h >> 3, h & 7
+        if off <= prev_off:
+            raise ValueError(f"{name}: non-ascending OHDR[{oid}] offset {off} <= {prev_off}")
+        if ot == 0 and (off % 4) != 2:
+            raise ValueError(f"{name}: ARMv7 misalignment on ot==0 oid={oid} off={off} (mod 4 = {off % 4})")
+        if ot in (1, 2) and (off % 4) != 0:
+            raise ValueError(f"{name}: ARMv7 misalignment on ot=={ot} oid={oid} off={off} (mod 4 = {off % 4})")
+        prev_off = off
+
+    return {
+        "bytes": len(raw),
+        "strings": len(doc.strs),
+        "objects": len(doc.ohdr),
+    }
+
+
+def _patch_base_event_sbins(ipa_root: Path, year_delta: int) -> dict[str, bytes]:
+    """Apply all base event date shifts, Day Spa/Island unlocks, buildables & killswitches."""
+    all_patch_rels = sorted(
+        set(DATE_SHIFT_FILES)
+        | set(UNLOCK_CLEAR_FILES)
+        | set(COMMUNITY_BUILDABLE_OBJECT_FILES)
+        | set(COMMUNITY_BUILDABLE_LOT_FILES)
+        | set(KILLSWITCH_DISABLE_FILES)
+    )
+    out: dict[str, bytes] = {}
+    for rel in all_patch_rels:
+        cur = (ipa_root / rel).read_bytes()
+        if rel in DATE_SHIFT_FILES:
+            cur, _ = shift_sbin_event_dates(cur, year_delta=year_delta)
+        if rel in UNLOCK_CLEAR_FILES:
+            cur, _ = clear_sbin_unlock_symbols(cur)
+        if rel in COMMUNITY_BUILDABLE_OBJECT_FILES:
+            cur, _ = patch_sbin_community_event_buildables(cur)
+        if rel in COMMUNITY_BUILDABLE_LOT_FILES:
+            cur, _ = convert_sbin_event_buildable_costs_to_simoleons(cur)
+        if rel in KILLSWITCH_DISABLE_FILES:
+            cur, _ = disable_sbin_killswitches(cur)
+        out["/" + rel] = cur
+    return out
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Backport v119.0.286149 content into v5.26.1 manifest_400.")
+    parser.add_argument("--ipa-root", type=Path, required=True, help="Path to extracted SIMS3_UNIVERSAL.app")
+    parser.add_argument(
+        "--v119-cache",
+        type=Path,
+        default=_REPO_ROOT / "assets" / "119.0.286149 (android)" / "cache",
+        help="Path to extracted v119 cache directory",
+    )
+    parser.add_argument("--output-dir", type=Path, default=_REPO_ROOT / "assets" / "fm-0036")
+    parser.add_argument("--data-push-id", type=int, default=7)
+    parser.add_argument("--max-surfaces", type=int, default=400)
+    parser.add_argument("--max-objects", type=int, default=400)
+    parser.add_argument("--max-dim", type=int, default=256)
+    parser.add_argument("--map-max-dim", type=int, default=512)
+    parser.add_argument("--year-delta", type=int, default=10)
+    args = parser.parse_args()
+
+    t0 = time.monotonic()
+    ipa_root: Path = args.ipa_root
+    v119_cache: Path = args.v119_cache
+    output_dir: Path = args.output_dir
+
+    print("[1/6] Loading 5 existing base DataPush packs (kept 100% untouched)...")
+    asset_lists = []
+    pack_summaries = []
+    already_covered: set[str] = set()
+    for pname in REUSED_BASE_PACKS:
+        lp = output_dir / pname
+        al, cov = _load_existing_datapush_pack(lp, output_dir)
+        asset_lists.append(al)
+        already_covered.update(cov)
+        pf = output_dir / f"{al.md5.hex()}.bin"
+        pack_summaries.append(
+            {
+                "name": pname,
+                "pack_filename": pf.name,
+                "pack_md5": al.md5.hex(),
+                "asset_count": len(al.assets),
+                "pack_bytes": pf.stat().st_size,
+                "reused": True,
+            }
+        )
+        print(f"      Reused {pf.name} ({len(al.assets):,} assets)")
+
+    print("[2/6] Applying base v5.26.1 event/unlock/buildable/killswitch patches...")
+    sbin_files = _patch_base_event_sbins(ipa_root, year_delta=args.year_delta)
+    base_econ_v3 = (ipa_root / "published" / "data" / "objects_economy.sb").read_bytes()
+    base_strings_v3 = (ipa_root / "published" / "strings" / "ENG_US" / "sims3_deluxe_ios.sb").read_bytes()
+    base_actions_v3 = (ipa_root / "published" / "data" / "actions.sb").read_bytes()
+
+    print("[3/6] Selecting compatible v119 surfaces, objects & English localization strings...")
+    v119_strings = load_v119_english_strings(v119_cache / "published" / "strings" / "ENG_US")
+
+    surf_rows, surf_models, surf_tex, surf_str_pairs, surf_stats = select_compatible_v119_surfaces(
+        ipa_surfaces_v3=sbin_files["/published/data/surfaces.sb"],
+        v119_surfaces_v4=(v119_cache / "published" / "data" / "surfaces.sb").read_bytes(),
+        v119_cache_root=v119_cache,
+        ipa_root=ipa_root,
+        v119_strings=v119_strings,
+        covered_paths=already_covered,
+        max_surfaces=args.max_surfaces,
+    )
+    print(f"      Selected {len(surf_rows):,} surfaces: {surf_stats}")
+
+    obj_rows, econ_rows, obj_models, obj_tex, obj_str_pairs, obj_stats = select_compatible_v119_objects(
+        ipa_objects_v3=sbin_files["/published/data/objects.sb"],
+        v119_objects_v4=(v119_cache / "published" / "data" / "objects.sb").read_bytes(),
+        v119_objects_economy_v4=(v119_cache / "published" / "data" / "objects_economy.sb").read_bytes(),
+        ipa_actions_v3=base_actions_v3,
+        v119_cache_root=v119_cache,
+        ipa_root=ipa_root,
+        v119_strings=v119_strings,
+        covered_paths=already_covered,
+        max_objects=args.max_objects,
+    )
+    print(f"      Selected {len(obj_rows):,} objects: {obj_stats}")
+
+    print("[4/6] Merging v119 items into SBIN v3 databases and validating alignment/CRCs...")
+    merged_surfaces, added_surfaces = merge_surfaces_v3(sbin_files["/published/data/surfaces.sb"], surf_rows)
+    merged_objects, added_objects = merge_objects_v3(sbin_files["/published/data/objects.sb"], obj_rows)
+    merged_econ, added_econ = merge_objects_economy_v3(base_econ_v3, econ_rows)
+    merged_strings, added_strings = merge_strings_v3(base_strings_v3, surf_str_pairs + obj_str_pairs)
+
+    sbin_files["/published/data/surfaces.sb"] = merged_surfaces
+    sbin_files["/published/data/objects.sb"] = merged_objects
+    sbin_files["/published/data/objects_economy.sb"] = merged_econ
+    sbin_files["/published/strings/ENG_US/sims3_deluxe_ios.sb"] = merged_strings
+
+    sbin_validation = {
+        path: validate_v3_sbin_integrity(path, blob)
+        for path, blob in (
+            ("/published/data/surfaces.sb", merged_surfaces),
+            ("/published/data/objects.sb", merged_objects),
+            ("/published/data/objects_economy.sb", merged_econ),
+            ("/published/strings/ENG_US/sims3_deluxe_ios.sb", merged_strings),
+        )
+    }
+    for path, metrics in sbin_validation.items():
+        print(f"      Validated {path}: {metrics}")
+
+    print("[5/6] Collecting new .m3g models and converting .sba textures -> PVRTC4 .m3g...")
+    all_models_map = {**surf_models, **obj_models}
+    model_entries: list[tuple[str, bytes]] = [
+        (dp_path, src_path.read_bytes()) for dp_path, src_path in sorted(all_models_map.items())
+    ]
+
+    all_tex_map = {**surf_tex, **obj_tex}
+    tex_tasks: list[tuple[str, str, int]] = []
+    for dp_path, src_path in sorted(all_tex_map.items()):
+        bname = os.path.basename(dp_path).lower()
+        dim = args.map_max_dim if bname.startswith(_HIGH_RES_PREFIXES) else args.max_dim
+        tex_tasks.append((dp_path, str(src_path), dim))
+
+    print(
+        f"      Staging {len(model_entries):,} new models and converting {len(tex_tasks):,} ASTC textures..."
+    )
+    tex_entries: list[tuple[str, bytes]] = []
+    if tex_tasks:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, os.cpu_count() or 4)) as pool:
+            for rel_path, m3g_bytes in pool.map(_convert_sba_worker, tex_tasks, chunksize=4):
+                tex_entries.append((rel_path, m3g_bytes))
+
+    data_entries = sorted(sbin_files.items())
+
+    print("[6/6] Packaging delta .bin packs, building manifest_400, and verifying all packs...")
+    for list_name, entries in (
+        ("datapush_dlc_events.txt", data_entries),
+        ("datapush_dlc_v119_models.txt", model_entries),
+        ("datapush_dlc_v119_sku_texture_pvrtc.txt", tex_entries),
+    ):
+        if not entries:
+            continue
+        al, list_txt, pack_bin = build_datapush_pack(list_name, entries, compress=True)
+        pf = output_dir / f"{al.md5.hex()}.bin"
+        pf.write_bytes(pack_bin)
+        (output_dir / list_name).write_bytes(list_txt)
+        asset_lists.append(al)
+        pack_summaries.append(
+            {
+                "name": list_name,
+                "pack_filename": pf.name,
+                "pack_md5": al.md5.hex(),
+                "asset_count": len(al.assets),
+                "pack_bytes": len(pack_bin),
+                "reused": False,
+            }
+        )
+        print(
+            f"      Wrote {pf.name} ({list_name}): {len(al.assets):,} assets, "
+            f"{sum(a.uncompressed_size for a in al.assets) / (1024 * 1024):.2f} MiB raw -> "
+            f"{len(pack_bin) / (1024 * 1024):.2f} MiB packed"
+        )
+
+    manifest_bytes = build_datapush_manifest_sb(asset_lists, data_push_id=args.data_push_id)
+    (output_dir / "manifest_400").write_bytes(manifest_bytes)
+    total_assets = sum(len(al.assets) for al in asset_lists)
+
+    for s in pack_summaries:
+        errs = verify_pack_file(
+            parse_asset_list_bytes((output_dir / s["name"]).read_bytes(), name=s["name"]),
+            output_dir / s["pack_filename"],
+        )
+        print(f"      Verified {s['pack_filename']}: {len(errs)} error(s)")
+        if errs:
+            raise RuntimeError(f"Verification failed for {s['pack_filename']}: {errs[:3]}")
+
+    report = {
+        "elapsed_seconds": round(time.monotonic() - t0, 2),
+        "data_push_id": args.data_push_id,
+        "total_manifest_assets": total_assets,
+        "manifest_400_bytes": len(manifest_bytes),
+        "backported": {
+            "surfaces_added": added_surfaces,
+            "surfaces_by_type": surf_stats,
+            "objects_added": added_objects,
+            "objects_economy_added": added_econ,
+            "objects_by_category": obj_stats,
+            "english_strings_added": added_strings,
+            "models_packed": len(model_entries),
+            "textures_converted": len(tex_entries),
+        },
+        "sbin_validation": sbin_validation,
+        "packs": pack_summaries,
+    }
+    (output_dir / "backport_v119_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"\nDone in {report['elapsed_seconds']}s! All {len(pack_summaries)} packs verified (0 errors).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
