@@ -23,6 +23,13 @@
     move-result-object v0
     iget-object v1, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$3;->mSku:Ljava/lang/String;
     iget-object v2, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$3;->mCb:Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;
+    sget-boolean v3, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->sPurchaseInFlight:Z
+    if-eqz v3, :cond_chk_act
+    const-string v3, "Purchase already in progress."
+    invoke-static {v2, v1, v3}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->finishFailedPurchase(Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;Ljava/lang/String;)V
+    return-void
+
+    :cond_chk_act
     if-nez v0, :cond_act
     const-string v3, "No active activity"
     invoke-static {v2, v1, v3}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->finishFailedPurchase(Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;Ljava/lang/String;)V
@@ -39,6 +46,8 @@
     return-void
 
     :cond_build_ui
+    const/4 v3, 0x1
+    sput-boolean v3, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->sPurchaseInFlight:Z
     iget-object v3, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$3;->mGp:Lcom/ea/nimble/mtx/googleplay/GooglePlay;
     const/4 v4, 0x0
     if-eqz v3, :cond_no_item
@@ -237,8 +246,32 @@
 
     invoke-virtual {v12, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
+    invoke-virtual {v0}, Landroid/app/Activity;->isFinishing()Z
+    move-result v6
+    if-eqz v6, :cond_try_dlg
+    const/4 v6, 0x0
+    sput-boolean v6, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->sPurchaseInFlight:Z
+    const-string v6, "Activity finishing"
+    invoke-static {v2, v1, v6}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->finishFailedPurchase(Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;Ljava/lang/String;)V
+    return-void
+
+    :cond_try_dlg
     invoke-virtual {v4, v12}, Landroid/app/Dialog;->setContentView(Landroid/view/View;)V
+    :try_start_dlg
     invoke-virtual {v4}, Landroid/app/Dialog;->show()V
+    :try_end_dlg
+    .catch Ljava/lang/Throwable; {:try_start_dlg .. :try_end_dlg} :catch_dlg
+
+    goto :cond_after_show
+
+    :catch_dlg
+    const/4 v6, 0x0
+    sput-boolean v6, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->sPurchaseInFlight:Z
+    const-string v6, "Unable to show confirmation dialog"
+    invoke-static {v2, v1, v6}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->finishFailedPurchase(Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;Ljava/lang/String;Ljava/lang/String;)V
+    return-void
+
+    :cond_after_show
 
     invoke-virtual {v4}, Landroid/app/Dialog;->getWindow()Landroid/view/Window;
     move-result-object v1

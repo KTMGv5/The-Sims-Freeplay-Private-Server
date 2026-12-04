@@ -31,22 +31,22 @@
 .field public static sPrefsLoaded:Z = false
 .field public static sSslInstalled:Z = false
 .field public static sLocalNetRequested:Z = false
-.field public static sCurrentActivity:Ljava/lang/ref/WeakReference;
-.field public static sHudPill:Landroid/widget/TextView;
-.field public static sActiveDialog:Landroid/app/Dialog;
-.field public static sActiveServerInput:Landroid/widget/EditText;
+.field public static volatile sCurrentActivity:Ljava/lang/ref/WeakReference;
+.field public static volatile sHudPill:Landroid/widget/TextView;
+.field public static volatile sActiveDialog:Landroid/app/Dialog;
+.field public static volatile sActiveServerInput:Landroid/widget/EditText;
 .field public static sHandler:Landroid/os/Handler;
 .field public static sHeartbeatRunnable:Ljava/lang/Runnable;
-.field public static sHeartbeatRunning:Z = false
-.field public static sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
-.field public static sPendingLoginCallback:J = 0L
+.field public static volatile sHeartbeatRunning:Z = false
+.field public static volatile sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+.field public static volatile sPendingLoginCallback:J = 0L
 .field public static volatile sSessionChanged:Z = false
-.field public static sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
-.field public static sPendingAccountCb:J = 0L
-.field public static sPendingAccountUser:J = 0L
-.field public static sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
-.field public static sPendingFbCb:J = 0L
-.field public static sPendingFbUser:J = 0L
+.field public static volatile sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+.field public static volatile sPendingAccountCb:J = 0L
+.field public static volatile sPendingAccountUser:J = 0L
+.field public static volatile sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+.field public static volatile sPendingFbCb:J = 0L
+.field public static volatile sPendingFbUser:J = 0L
 
 .method static constructor <clinit>()V
     .locals 2
@@ -369,7 +369,7 @@
     if-nez v0, :cond_yes
 
     const-string v0, "ea.com"
-    invoke-virtual {p0, v0}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
     move-result v0
     if-eqz v0, :cond_no
 
@@ -1373,6 +1373,62 @@
     return-void
 .end method
 
+.method public static cancelPendingLogins()V
+    .locals 14
+
+    const/4 v11, 0x0
+    const-wide/16 v12, 0x0
+
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    if-eqz v1, :cond_chk_acct
+    sget-wide v7, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
+    sput-object v11, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginWorker:Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingLoginCallback:J
+    const/4 v0, 0x0
+    const/4 v2, 0x0
+    const/4 v3, 0x0
+    const-string v4, ""
+    const-string v5, ""
+    const/4 v6, 0x0
+    const-wide/16 v9, 0x0
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+
+    :cond_chk_acct
+    sget-object v2, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+    if-eqz v2, :cond_chk_fb
+    sget-wide v7, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountCb:J
+    sget-wide v9, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountUser:J
+    sput-object v11, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountMgr:Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountCb:J
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingAccountUser:J
+    const/4 v0, 0x1
+    const/4 v1, 0x0
+    const/4 v3, 0x0
+    const/4 v4, 0x0
+    const/4 v5, 0x0
+    const/4 v6, 0x0
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+
+    :cond_chk_fb
+    sget-object v3, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    if-eqz v3, :cond_done
+    sget-wide v7, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbCb:J
+    sget-wide v9, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbUser:J
+    sput-object v11, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbCb:J
+    sput-wide v12, Lcom/sfp/privateclient/SFPPrivateClient;->sPendingFbUser:J
+    const/4 v0, 0x2
+    const/4 v1, 0x0
+    const/4 v2, 0x0
+    const-string v4, "0"
+    const-string v5, ""
+    const/4 v6, 0x0
+    invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+
+    :cond_done
+    return-void
+.end method
+
 .method public static applyAccountJson(Lorg/json/JSONObject;)V
     .locals 3
 
@@ -2230,14 +2286,36 @@
     invoke-virtual {v12, v2}, Landroid/widget/ScrollView;->addView(Landroid/view/View;)V
     invoke-virtual {v1, v12}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
+    invoke-virtual {p0}, Landroid/app/Activity;->isFinishing()Z
+    move-result v0
+    if-eqz v0, :cond_show_dlg
+    const/4 v0, 0x0
+    sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveServerInput:Landroid/widget/EditText;
+    return-void
+
+    :cond_show_dlg
+    const/4 v0, 0x1
     # Borderless dark Dialog
     new-instance v4, Landroid/app/Dialog;
     invoke-direct {v4, p0}, Landroid/app/Dialog;-><init>(Landroid/content/Context;)V
     invoke-virtual {v4, v0}, Landroid/app/Dialog;->requestWindowFeature(I)Z
     invoke-virtual {v4, v1}, Landroid/app/Dialog;->setContentView(Landroid/view/View;)V
     invoke-virtual {v4, v0}, Landroid/app/Dialog;->setCanceledOnTouchOutside(Z)V
+    :try_start_dlg
     sput-object v4, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveDialog:Landroid/app/Dialog;
     invoke-virtual {v4}, Landroid/app/Dialog;->show()V
+    :try_end_dlg
+    .catch Ljava/lang/Throwable; {:try_start_dlg .. :try_end_dlg} :catch_dlg
+
+    goto :cond_after_show
+
+    :catch_dlg
+    const/4 v0, 0x0
+    sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveDialog:Landroid/app/Dialog;
+    sput-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveServerInput:Landroid/widget/EditText;
+    return-void
+
+    :cond_after_show
 
     invoke-virtual {v4}, Landroid/app/Dialog;->getWindow()Landroid/view/Window;
     move-result-object v0

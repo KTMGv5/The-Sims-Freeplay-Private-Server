@@ -16,6 +16,7 @@ import base64
 from functools import lru_cache
 from pathlib import Path
 import re
+import secrets
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Request
@@ -31,12 +32,13 @@ _ANDROID_GP_SKU_RE = re.compile(rb"(?<=\x00)(\d{5,9})(?=\x00)")
 
 
 @lru_cache(maxsize=8)
-def _load_extra_mtx_skus(assets_dir_str: str) -> tuple[str, ...]:
-    """Scan any unpacked v119 `mtx.sb` under `assets_dir` for additional `com.ea.mtx.*` SKUs."""
+def _scan_mtx_skus(assets_dir_str: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Single-pass scan of unpacked `mtx.sb` files for `com.ea.mtx.*` & Google Play numeric SKUs."""
     assets_dir = Path(assets_dir_str)
     if not assets_dir.is_dir():
-        return ()
-    found: set[str] = set()
+        return (), ()
+    extra_found: set[str] = set()
+    gp_found: set[str] = set()
     for mtx_sb in assets_dir.glob("*/cache/published/data/mtx.sb"):
         try:
             raw = mtx_sb.read_bytes()
@@ -45,27 +47,20 @@ def _load_extra_mtx_skus(assets_dir_str: str) -> tuple[str, ...]:
         for match in _EXTRA_MTX_SKU_RE.findall(raw):
             sku = match.decode("ascii", errors="ignore")
             if sku:
-                found.add(sku)
-    return tuple(sorted(found))
-
-
-@lru_cache(maxsize=8)
-def _load_android_gp_skus(assets_dir_str: str) -> tuple[str, ...]:
-    """Scan any unpacked v119 `mtx.sb` under `assets_dir` for bare Google Play numeric SKUs."""
-    assets_dir = Path(assets_dir_str)
-    if not assets_dir.is_dir():
-        return ()
-    found: set[str] = set()
-    for mtx_sb in assets_dir.glob("*/cache/published/data/mtx.sb"):
-        try:
-            raw = mtx_sb.read_bytes()
-        except OSError:
-            continue
+                extra_found.add(sku)
         for match in _ANDROID_GP_SKU_RE.findall(raw):
             sku = match.decode("ascii", errors="ignore")
             if sku:
-                found.add(sku)
-    return tuple(sorted(found))
+                gp_found.add(sku)
+    return tuple(sorted(extra_found)), tuple(sorted(gp_found))
+
+
+def _load_extra_mtx_skus(assets_dir_str: str) -> tuple[str, ...]:
+    return _scan_mtx_skus(assets_dir_str)[0]
+
+
+def _load_android_gp_skus(assets_dir_str: str) -> tuple[str, ...]:
+    return _scan_mtx_skus(assets_dir_str)[1]
 
 
 def _build_server_data(
@@ -134,9 +129,12 @@ def _client_ip(request: Request) -> str:
 def _extract_device_key(request: Request) -> str:
     q = request.query_params
     for param in ("vendorID", "idfv", "eadeviceid", "deviceId", "macHash", "hwId", "uid"):
-        val = q.get(param)
-        if val:
-            return f"{param}:{val}"
+        val = (q.get(param) or "").strip()
+        if not val:
+            continue
+        if param in ("hwId", "uid") and _clean_positive_numeric_id(val) is None:
+            continue
+        return f"{param}:{val}"
     dev_str = q.get("deviceString")
     ip = _client_ip(request)
     if dev_str:
@@ -146,23 +144,25 @@ def _extract_device_key(request: Request) -> str:
 
 
 def _to_int_id(value: str | int, fallback: int = 100001) -> int:
-    """Convert stored ID to an integer for Nimble JSON fields read via ObjC `-stringValue`.
-
-    Verified in SIMS3_UNIVERSAL v5.26.1: Nimble calls `-stringValue` directly on
-    `sellId` (0xc04460), `productId` (0xc044c0), `hwId` (0xc04520), `resultCode`
-    (0xbfa116), and `uid` (0xc18618). Returning JSON strings causes an immediate
-    NSInvalidArgumentException (`-[__NSCFString stringValue]: unrecognized selector`).
-    """
+    """Convert stored ID to a positive <=63-bit integer for Nimble JSON `-stringValue`."""
     if isinstance(value, int):
-        return value
+        return value if 0 < value < 2**63 else fallback
     s = str(value).strip()
     if s.isdigit():
-        return int(s)
+        num = int(s)
+        return num if 0 < num < 2**63 else fallback
     # Deterministic positive 31-bit fallback for legacy non-numeric DB rows
     acc = 0
     for ch in s.encode("utf-8"):
         acc = (acc * 131 + ch) & 0x7FFFFFFF
     return acc or fallback
+
+
+def _clean_positive_numeric_id(raw: str | None) -> str | None:
+    s = (raw or "").strip()
+    if s.isdigit() and 0 < int(s) < 2**63:
+        return s
+    return None
 
 
 def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> APIRouter:
@@ -171,7 +171,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
     @router.get("/director/api/iphone/getDirectionByBundle")
     @router.get("/director/api/android/getDirectionByPackage")
     async def get_direction_by_bundle(request: Request) -> dict:
-        requested_hw = (request.query_params.get("hwId") or "").strip()
+        requested_hw = _clean_positive_numeric_id(request.query_params.get("hwId"))
         existing = storage.find_synergy_device_by_hw_id(requested_hw) if requested_hw else None
         if existing is not None:
             dev = existing
@@ -246,7 +246,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
     @router.api_route("/user/api/core/obtainAndVerifyIds", methods=["GET", "POST"])
     async def obtain_and_verify_ids(request: Request) -> dict:
         q = request.query_params
-        requested_uid = (q.get("uid") or "").strip() or None
+        requested_uid = _clean_positive_numeric_id(q.get("uid"))
         dev = storage.get_or_create_synergy_device(
             _extract_device_key(request),
             preferred_uid=requested_uid,
@@ -409,7 +409,7 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
     @router.get("/drm/api/core/getNonce")
     async def get_drm_nonce(request: Request) -> dict:
         request.state.capture_note = "Synergy drm getNonce"
-        return {"resultCode": 0, "nonce": "sfp-private-nonce-1"}
+        return {"resultCode": 0, "nonce": secrets.token_hex(16)}
 
     @router.get("/drm/api/core/getPurchasedItems")
     async def get_drm_purchased_items(request: Request) -> dict:
@@ -430,8 +430,9 @@ def create_synergy_router(settings: ServerSettings, storage: ServerStorage) -> A
         if receipt_raw:
             matched_tx = None
             tok = extract_playtime_receipt_token(receipt_raw)
+            req_sku = str(body.get("itemSellId") or body.get("productId") or "").strip() or None
             if tok:
-                matched_tx = storage.verify_store_receipt(tok)
+                matched_tx = storage.verify_store_receipt(tok, product_id=req_sku)
             if matched_tx is None:
                 request.state.capture_note = "Synergy DRM verify REJECTED (invalid Playtime receipt)"
                 return {

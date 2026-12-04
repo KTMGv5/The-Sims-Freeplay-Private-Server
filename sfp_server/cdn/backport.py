@@ -160,7 +160,7 @@ class SbinDoc:
         nxt = (self.ohdr[oid + 1] >> 3) if oid + 1 < len(self.ohdr) else len(self.data)
         return off, ot, nxt
 
-    def read_ot1_table(self, oid: int) -> list[tuple[str, int, int, Any]]:
+    def read_ot1_table(self, oid: int, *, strict: bool = False) -> list[tuple[str, int, int, Any]]:
         """Read an `ot == 1` dynamic dictionary as `(key, ftype, fextra, value)` entries."""
         off, ot, nxt = self.obj_bounds(oid)
         if ot != 1 or off + 4 > nxt:
@@ -171,10 +171,16 @@ class SbinDoc:
         obj_len = nxt - off
         for _ in range(fc):
             if pos + 8 > obj_len:
+                if strict:
+                    raise ValueError(f"Truncated ot==1 field header in object {oid} at pos={pos}")
                 break
             k_idx, ftype, voff, fextra = struct.unpack_from("<HHHH", self.data, off + pos)
             val_size = _OT1_FIELD_SIZES.get(ftype, 0)
             if val_size == 0 or voff < pos + 8 or off + voff + val_size > nxt:
+                if strict:
+                    raise ValueError(
+                        f"Unsupported or out-of-bounds ot==1 field ftype=0x{ftype:02x} in object {oid}"
+                    )
                 break
             key = self.strs[k_idx] if k_idx < len(self.strs) else ""
             val_abs = off + voff
@@ -183,12 +189,14 @@ class SbinDoc:
                 val: Any = self.strs[idx] if idx < len(self.strs) else ""
             elif ftype in (0x01, 0x09):
                 val = self.data[val_abs]
-            elif ftype == 0x03:
-                val = self.data[val_abs]
+            elif ftype in (0x03, 0x04):
+                val = struct.unpack_from("<H", self.data, val_abs)[0]
             elif ftype == 0x0A:
                 val = struct.unpack_from("<f", self.data, val_abs)[0]
-            elif ftype in (0x05, 0x0B):
+            elif ftype == 0x05:
                 val = struct.unpack_from("<i", self.data, val_abs)[0]
+            elif ftype == 0x0B:
+                val = struct.unpack_from("<q", self.data, val_abs)[0]
             else:
                 val = struct.unpack_from("<I", self.data, val_abs)[0]
             entries.append((key, ftype, fextra, val))
@@ -230,7 +238,7 @@ class SbinDoc:
             if ft in (0x0D, 0x14, 0x15):
                 idx = struct.unpack_from("<H", self.data, pos)[0]
                 rec[fn] = self.strs[idx] if idx < len(self.strs) else ""
-            elif ft == 0x03:
+            elif ft in (0x03, 0x04):
                 rec[fn] = struct.unpack_from("<H", self.data, pos)[0]
             elif ft in (0x01, 0x09):
                 rec[fn] = self.data[pos]
@@ -238,7 +246,9 @@ class SbinDoc:
                 rec[fn] = struct.unpack_from("<f", self.data, pos)[0]
             elif ft == 0x05:
                 rec[fn] = struct.unpack_from("<i", self.data, pos)[0]
-            elif ft in (0x0F, 0x11, 0x12, 0x13):
+            elif ft == 0x0B:
+                rec[fn] = struct.unpack_from("<q", self.data, pos)[0]
+            elif ft in (0x0F, 0x11, 0x12, 0x13, 0x16):
                 rec[fn] = struct.unpack_from("<I", self.data, pos)[0]
         return rec
 
@@ -1014,7 +1024,10 @@ def _read_v119_texture_overrides(
     _off, ot, _nxt = doc.obj_bounds(extra_oid)
     if ot != 1:
         return None
-    tbl = doc.read_ot1_table(extra_oid)
+    try:
+        tbl = doc.read_ot1_table(extra_oid, strict=True)
+    except ValueError:
+        return None
     tov_oid: int | None = None
     for k, _ft, _fe, val in tbl:
         if k not in SAFE_STRIP_V119_EXTRA_KEYS:
@@ -1028,7 +1041,10 @@ def _read_v119_texture_overrides(
         _ioff, iot, _inxt = doc.obj_bounds(item_oid)
         if iot != 1:
             return None
-        sub = {k: v for k, _ft, _fe, v in doc.read_ot1_table(item_oid)}
+        try:
+            sub = {k: v for k, _ft, _fe, v in doc.read_ot1_table(item_oid, strict=True)}
+        except ValueError:
+            return None
         ov_id = str(sub.get("texture_override_id", ""))
         tex_name = str(sub.get("texture_name", ""))
         if not ov_id or not tex_name:
@@ -1135,6 +1151,7 @@ def select_compatible_v119_objects(
         # (Child `actions` are not copied to v3; objects inherit native actions from `ipa_anc`.)
         unsafe = False
         chain_tex_ovs: list[tuple[str, str]] = []
+        seen_ov_ids: set[str] = set()
         for node in chain:
             cid = node.get("components", 0xFFFFFFFF)
             if cid != 0xFFFFFFFF and o4_doc.read_obj_ref_array_oids(cid):
@@ -1151,8 +1168,10 @@ def select_compatible_v119_objects(
             if ovs is None:
                 unsafe = True
                 break
-            if ovs and not chain_tex_ovs:
-                chain_tex_ovs = ovs
+            for ov_id, tex_name in ovs:
+                if ov_id not in seen_ov_ids:
+                    seen_ov_ids.add(ov_id)
+                    chain_tex_ovs.append((ov_id, tex_name))
         if unsafe:
             continue
 
@@ -1288,7 +1307,7 @@ def select_compatible_v119_objects(
             "action_icon_path": "",
             "inventory_icon_path": "",
             "special_icon_path": "",
-            "buy_category": buy_cat,
+            "buy_category": non_disabled_mask,
             "buy_category_ext": buy_cat_ext,
             "sell_category": sell_cat,
             "sell_category_ext": sell_cat_ext,

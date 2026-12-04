@@ -15,10 +15,12 @@ Provides two zero-dependency routing options for unpatched iOS IPAs:
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import socket
 from urllib.parse import urlsplit
 
-from sfp_server.config import GAME_DOMAINS
+from sfp_server.config import GAME_DOMAINS, strip_host_port
 from sfp_server.tls.ca import CertificateAuthority
 
 logger = logging.getLogger("sfp.proxy")
@@ -29,44 +31,116 @@ INTERCEPTED_SUFFIXES: tuple[str, ...] = (
     ".firemonkeys.com.au",
     ".tnt-ea.com",
     ".popcap.com",
+    ".glulive.com",
+    ".ea-mct-live.com",
 )
-INTERCEPTED_EXACT: frozenset[str] = frozenset(d.lower() for d in GAME_DOMAINS)
+INTERCEPTED_EXACT: frozenset[str] = frozenset(d.lower() for d in GAME_DOMAINS) | frozenset(
+    {"firemonkeys.akamaized.net"}
+)
 
 
 def is_game_domain(host: str) -> bool:
-    clean = host.strip().lower().split(":")[0]
+    clean = strip_host_port(host)
     if clean in INTERCEPTED_EXACT:
         return True
     return any(clean.endswith(sfx) for sfx in INTERCEPTED_SUFFIXES)
 
 
-async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+def _is_game_or_ip(host: str) -> bool:
+    clean = strip_host_port(host)
+    if is_game_domain(clean):
+        return True
+    try:
+        ipaddress.ip_address(clean)
+        return True
+    except ValueError:
+        return False
+
+
+async def _is_public_passthrough_target(host: str, port: int) -> bool:
+    """Allow direct passthrough only to public HTTP/HTTPS targets (blocks internal SSRF)."""
+    if port not in (80, 443):
+        return False
+    clean = strip_host_port(host)
+    if not clean:
+        return False
+    try:
+        ip_obj = ipaddress.ip_address(clean)
+        return bool(ip_obj.is_global)
+    except ValueError:
+        pass
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(clean, port, type=socket.SOCK_STREAM),
+            timeout=5.0,
+        )
+    except (OSError, asyncio.TimeoutError):
+        return False
+    if not infos:
+        return False
+    for _fam, _type, _proto, _canon, sockaddr in infos:
+        try:
+            ip_obj = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+        except ValueError:
+            return False
+        if not ip_obj.is_global:
+            return False
+    return True
+
+
+async def _close_writer(writer: asyncio.StreamWriter) -> None:
+    try:
+        if not writer.is_closing():
+            writer.close()
+        await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+    except (OSError, asyncio.TimeoutError, Exception):
+        pass
+
+
+async def _pipe(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    *,
+    idle_timeout: float = 120.0,
+) -> None:
     try:
         while True:
-            chunk = await reader.read(65536)
+            chunk = await asyncio.wait_for(reader.read(65536), timeout=idle_timeout)
             if not chunk:
+                try:
+                    if not writer.is_closing():
+                        if writer.can_write_eof():
+                            writer.write_eof()
+                        else:
+                            # SSL transports do not support half-close write_eof; close to send close_notify
+                            writer.close()
+                except (OSError, RuntimeError):
+                    pass
                 break
             writer.write(chunk)
             await writer.drain()
-    except (ConnectionError, asyncio.CancelledError, OSError):
+    except (ConnectionError, asyncio.CancelledError, asyncio.TimeoutError, OSError):
         pass
-    finally:
-        try:
-            writer.close()
-        except Exception:
-            pass
 
 
 def _inject_forwarded_for(chunk: bytes, client_ip: str) -> bytes:
-    """Inject `X-Forwarded-For` into the first HTTP/1.1 request head inside `chunk`."""
-    if not client_ip or b"\r\n\r\n" not in chunk:
+    """Inject `X-Forwarded-For` and `Connection: close` into the first HTTP/1.1 request head."""
+    if b"\r\n\r\n" not in chunk:
         return chunk
     head, rest = chunk.split(b"\r\n\r\n", 1)
     lines = head.split(b"\r\n")
     if not lines or b"HTTP/" not in lines[0]:
         return chunk
-    filtered = [line for line in lines[1:] if not line.lower().startswith(b"x-forwarded-for:")]
-    filtered.append(f"X-Forwarded-For: {client_ip}".encode("latin-1"))
+    filtered = [
+        line
+        for line in lines[1:]
+        if not line.lower().startswith(b"connection:")
+        and not line.lower().startswith(b"x-forwarded-for:")
+    ]
+    if client_ip:
+        filtered.append(f"X-Forwarded-For: {client_ip}".encode("latin-1"))
+    filtered.append(b"Connection: close")
     return b"\r\n".join([lines[0], *filtered]) + b"\r\n\r\n" + rest
 
 
@@ -82,34 +156,51 @@ async def _forward_http_to_backend(
     client_ip: str = "",
 ) -> None:
     """Forward an HTTP/1.1 stream (raw or already TLS-terminated) to the local FastAPI backend."""
+    up_writer: asyncio.StreamWriter | None = None
     try:
-        up_reader, up_writer = await asyncio.open_connection(backend_host, backend_port)
-    except OSError as exc:
-        logger.error("Failed connecting to backend %s:%d: %s", backend_host, backend_port, exc)
         try:
-            client_writer.write(
-                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
+            up_reader, up_writer = await asyncio.wait_for(
+                asyncio.open_connection(backend_host, backend_port), timeout=10.0
             )
-            await client_writer.drain()
-        except OSError:
-            pass
-        client_writer.close()
-        return
+        except (OSError, asyncio.TimeoutError) as exc:
+            logger.error("Failed connecting to backend %s:%d: %s", backend_host, backend_port, exc)
+            try:
+                client_writer.write(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
+                )
+                await client_writer.drain()
+            except OSError:
+                pass
+            return
 
-    if first_request_head:
-        rewritten = _rewrite_proxy_request_head(
-            first_request_head, default_host_header, force_close=True, client_ip=client_ip
-        )
-        up_writer.write(rewritten)
-        await up_writer.drain()
-    elif initial_payload:
-        payload = _inject_forwarded_for(initial_payload, client_ip)
-        up_writer.write(payload)
-        await up_writer.drain()
+        if first_request_head:
+            rewritten = _rewrite_proxy_request_head(
+                first_request_head, default_host_header, force_close=True, client_ip=client_ip
+            )
+            up_writer.write(rewritten)
+            await up_writer.drain()
+        elif initial_payload:
+            payload = _inject_forwarded_for(initial_payload, client_ip)
+            up_writer.write(payload)
+            await up_writer.drain()
 
-    t1 = asyncio.create_task(_pipe(client_reader, up_writer))
-    t2 = asyncio.create_task(_pipe(up_reader, client_writer))
-    await asyncio.gather(t1, t2, return_exceptions=True)
+        t1 = asyncio.create_task(_pipe(client_reader, up_writer))
+        t2 = asyncio.create_task(_pipe(up_reader, client_writer))
+        try:
+            # Wait for the backend->client pipe (`t2`) to complete; once backend closes its
+            # response after `Connection: close`, any lingering client->backend reader can stop.
+            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            if t1 in done and t2 in pending:
+                await t2
+        finally:
+            for t in (t1, t2):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(t1, t2, return_exceptions=True)
+    finally:
+        if up_writer is not None:
+            await _close_writer(up_writer)
+        await _close_writer(client_writer)
 
 
 def _rewrite_proxy_request_head(
@@ -229,11 +320,11 @@ class MitmProxyServer:
 
         # Plain HTTP request through proxy
         parsed = urlsplit(target)
-        host = parsed.hostname or ""
+        host = (parsed.hostname or "").lower()
         if not host:
             for line in raw_head.split(b"\r\n")[1:]:
                 if line.lower().startswith(b"host:"):
-                    host = line.split(b":", 1)[1].strip().decode("latin-1").split(":")[0]
+                    host = strip_host_port(line.split(b":", 1)[1].decode("latin-1"))
                     break
 
         peer = writer.get_extra_info("peername")
@@ -251,103 +342,138 @@ class MitmProxyServer:
             )
             return
 
-        if not self.passthrough_unknown:
+        if not self.passthrough_unknown or not await _is_public_passthrough_target(host, parsed.port or 80):
             logger.debug("PROXY HTTP BLOCKED non-game host=%s", host)
-            writer.write(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 23\r\nConnection: close\r\n\r\nBlocked non-game domain"
-            )
-            await writer.drain()
-            writer.close()
+            try:
+                writer.write(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 23\r\nConnection: close\r\n\r\nBlocked non-game domain"
+                )
+                await writer.drain()
+            except OSError:
+                pass
+            await _close_writer(writer)
             return
 
-        # Optional direct HTTP passthrough for non-game domains
+        # Optional direct HTTP passthrough for public non-game domains
         logger.info("PROXY HTTP PASSTHROUGH %s %s (host=%s)", method, target, host)
         port = parsed.port or 80
+        up_w: asyncio.StreamWriter | None = None
         try:
-            up_r, up_w = await asyncio.open_connection(host, port)
-        except OSError:
-            writer.write(
-                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
-            )
-            await writer.drain()
-            writer.close()
-            return
-        up_w.write(_rewrite_proxy_request_head(raw_head, parsed.netloc, force_close=True))
-        await up_w.drain()
-        await asyncio.gather(_pipe(reader, up_w), _pipe(up_r, writer), return_exceptions=True)
+            try:
+                up_r, up_w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=10.0)
+            except (OSError, asyncio.TimeoutError):
+                try:
+                    writer.write(
+                        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
+                    )
+                    await writer.drain()
+                except OSError:
+                    pass
+                return
+            up_w.write(_rewrite_proxy_request_head(raw_head, parsed.netloc, force_close=True))
+            await up_w.drain()
+            await asyncio.gather(_pipe(reader, up_w), _pipe(up_r, writer), return_exceptions=True)
+        finally:
+            if up_w is not None:
+                await _close_writer(up_w)
+            await _close_writer(writer)
 
     async def _handle_connect(
         self, target: str, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        if ":" in target:
+        if target.startswith("["):
+            host = strip_host_port(target)
+            after = target[target.find("]") + 1 :]
+            port = 443
+            if after.startswith(":"):
+                try:
+                    port = int(after[1:])
+                except ValueError:
+                    port = 443
+        elif ":" in target:
             host, port_s = target.rsplit(":", 1)
+            host = strip_host_port(host)
             try:
                 port = int(port_s)
             except ValueError:
                 port = 443
         else:
-            host, port = target, 443
+            host, port = strip_host_port(target), 443
 
         if is_game_domain(host):
             peer = writer.get_extra_info("peername")
             client_ip = str(peer[0]) if isinstance(peer, tuple) and peer else ""
             logger.info("PROXY HTTPS MITM %s:%d (client=%s)", host, port, client_ip)
-            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            await writer.drain()
-            ssl_ctx = self.ca.ssl_context_for_host(host, tls_profile=self.tls_profile)
             try:
+                ssl_ctx = await asyncio.to_thread(
+                    self.ca.ssl_context_for_host, host, tls_profile=self.tls_profile
+                )
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
                 await writer.start_tls(ssl_ctx)
             except Exception as exc:
                 logger.warning("TLS handshake failed for %s (client=%s): %s", host, client_ip, exc)
-                writer.close()
+                await _close_writer(writer)
                 return
             try:
-                first_chunk = await asyncio.wait_for(reader.read(65536), timeout=15.0)
-            except (asyncio.TimeoutError, ConnectionError, OSError):
-                writer.close()
+                first_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=15.0)
+            except asyncio.IncompleteReadError as exc:
+                if not exc.partial:
+                    logger.warning(
+                        "PROXY HTTPS CLOSED (0 HTTP bytes) for %s from %s — "
+                        "install and trust /profile.mobileconfig on this device",
+                        host,
+                        client_ip,
+                    )
+                await _close_writer(writer)
                 return
-            if not first_chunk:
-                logger.warning(
-                    "PROXY HTTPS CLOSED (0 HTTP bytes) for %s from %s — "
-                    "install and trust /profile.mobileconfig on this device",
-                    host,
-                    client_ip,
-                )
-                writer.close()
+            except (asyncio.TimeoutError, ConnectionError, OSError, asyncio.LimitOverrunError):
+                await _close_writer(writer)
                 return
             await _forward_http_to_backend(
                 reader,
                 writer,
                 self.backend_host,
                 self.backend_port,
-                initial_payload=first_chunk,
+                first_request_head=first_head,
                 default_host_header=host,
                 client_ip=client_ip,
             )
             return
 
-        if not self.passthrough_unknown:
+        if not self.passthrough_unknown or not await _is_public_passthrough_target(host, port):
             logger.debug("PROXY CONNECT BLOCKED non-game host=%s:%d", host, port)
-            writer.write(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 23\r\nConnection: close\r\n\r\nBlocked non-game domain"
-            )
-            await writer.drain()
-            writer.close()
+            try:
+                writer.write(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 23\r\nConnection: close\r\n\r\nBlocked non-game domain"
+                )
+                await writer.drain()
+            except OSError:
+                pass
+            await _close_writer(writer)
             return
 
         logger.info("PROXY CONNECT PASSTHROUGH %s:%d", host, port)
+        up_w: asyncio.StreamWriter | None = None
         try:
-            up_r, up_w = await asyncio.open_connection(host, port)
-        except OSError:
-            writer.write(
-                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
-            )
+            try:
+                up_r, up_w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=10.0)
+            except (OSError, asyncio.TimeoutError):
+                try:
+                    writer.write(
+                        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
+                    )
+                    await writer.drain()
+                except OSError:
+                    pass
+                return
+            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             await writer.drain()
-            writer.close()
-            return
-        writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        await writer.drain()
-        await asyncio.gather(_pipe(reader, up_w), _pipe(up_r, writer), return_exceptions=True)
+            await asyncio.gather(_pipe(reader, up_w), _pipe(up_r, writer), return_exceptions=True)
+        finally:
+            if up_w is not None:
+                await _close_writer(up_w)
+            await _close_writer(writer)
 
 
 class SniHttpsGateway:
@@ -372,7 +498,10 @@ class SniHttpsGateway:
         self._server: asyncio.AbstractServer | None = None
 
     async def start(self) -> int:
-        ssl_ctx = self.ca.build_sni_ssl_context(tls_profile=self.tls_profile)
+        ssl_ctx = self.ca.build_sni_ssl_context(
+            tls_profile=self.tls_profile,
+            allowed_host_fn=_is_game_or_ip,
+        )
         self._server = await asyncio.start_server(
             self._handle_client,
             host=self.bind_host,
@@ -406,25 +535,26 @@ class SniHttpsGateway:
         sni_host = self.ca.hostname_for_context(ssl_obj.context if ssl_obj is not None else None) or "unknown"
         logger.info("SNI HTTPS ACCEPT from %s (sni=%s, %s)", peer, sni_host, tls_ver)
         try:
-            first_chunk = await asyncio.wait_for(reader.read(65536), timeout=15.0)
-        except (asyncio.TimeoutError, ConnectionError, OSError):
-            writer.close()
+            first_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=15.0)
+        except asyncio.IncompleteReadError as exc:
+            if not exc.partial:
+                logger.warning(
+                    "SNI HTTPS CLOSED (0 HTTP bytes) from %s (sni=%s, %s) — "
+                    "client likely rejected CA certificate; install/trust /profile.mobileconfig on this device",
+                    peer,
+                    sni_host,
+                    tls_ver,
+                )
+            await _close_writer(writer)
             return
-        if not first_chunk:
-            logger.warning(
-                "SNI HTTPS CLOSED (0 HTTP bytes) from %s (sni=%s, %s) — "
-                "client likely rejected CA certificate; install/trust /profile.mobileconfig on this device",
-                peer,
-                sni_host,
-                tls_ver,
-            )
-            writer.close()
+        except (asyncio.TimeoutError, ConnectionError, OSError, asyncio.LimitOverrunError):
+            await _close_writer(writer)
             return
         await _forward_http_to_backend(
             reader,
             writer,
             self.backend_host,
             self.backend_port,
-            initial_payload=first_chunk,
+            first_request_head=first_head,
             client_ip=client_ip,
         )

@@ -43,6 +43,7 @@
     # Action 9: Dismiss dialog
     const/16 v2, 0x9
     if-ne v0, v2, :cond_chk_signout
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->cancelPendingLogins()V
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->dismissControlPanel()V
     return-void
 

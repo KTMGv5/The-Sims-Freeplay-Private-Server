@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import html
 import logging
 from typing import Any
 
@@ -10,7 +12,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
-from sfp_server.config import ServerSettings
+from sfp_server.config import ServerSettings, strip_host_port
 from sfp_server.private.catalog import resolve_product
 from sfp_server.storage import ServerStorage
 
@@ -125,7 +127,8 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
 
     @router.post("/private/login")
     async def private_login(body: LoginRequest, request: Request) -> dict[str, Any]:
-        acct = storage.authenticate_private_account(
+        acct = await asyncio.to_thread(
+            storage.authenticate_private_account,
             username=body.username,
             password=body.password,
         )
@@ -235,14 +238,23 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         overrides = {
             row["product_id"]: row for row in storage.list_store_price_overrides()
         }
+
+        def _ov_for(pid: str) -> dict[str, Any] | None:
+            bare = pid.removeprefix("com.ea.mtx.")
+            return (
+                overrides.get(pid)
+                or overrides.get(f"com.ea.mtx.{bare}")
+                or overrides.get(bare)
+            )
+
         products = [
             resolve_product(
-                pid,
+                pid.strip(),
                 points_per_usd=cfg.playtime_points_per_usd,
-                override=overrides.get(pid),
+                override=_ov_for(pid.strip()),
             )
-            for pid in body.product_ids
-            if pid
+            for pid in body.product_ids[:2000]
+            if pid and pid.strip()
         ]
         request.state.capture_note = f"Playtime Store CATALOG count={len(products)}"
         return {
@@ -259,31 +271,35 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         request: Request,
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
+        clean_pid = body.product_id.strip()
+        if not clean_pid:
+            raise HTTPException(status_code=400, detail="product_id cannot be empty")
         tok = _extract_token(explicit_token=body.token, authorization=authorization)
         acct = storage.get_private_account_by_token(tok)
         if acct is None:
-            request.state.capture_note = f"Playtime Store PURCHASE denied (not logged in) {body.product_id}"
+            request.state.capture_note = f"Playtime Store PURCHASE denied (not logged in) {clean_pid}"
             return {
                 "ok": False,
                 "error": "not_authenticated",
                 "message": "Please sign into your Private Server account first.",
             }
-        override = storage.get_store_price_override(body.product_id)
+        override = storage.lookup_store_override(clean_pid)
         item = resolve_product(
-            body.product_id,
+            clean_pid,
             points_per_usd=cfg.playtime_points_per_usd,
             override=override,
         )
+        eff_mid = int(acct["member_id"]) if acct.get("member_id") else None
         ok, res = storage.purchase_store_item(
             account_id=int(acct["account_id"]),
-            product_id=body.product_id,
+            product_id=clean_pid,
             points_cost=int(item["points_cost"]),
             item_title=str(item["title"]),
-            member_id=body.member_id,
+            member_id=eff_mid,
         )
         if not ok:
             request.state.capture_note = (
-                f"Playtime Store INSUFFICIENT user={acct['username']} {body.product_id} "
+                f"Playtime Store INSUFFICIENT user={acct['username']} {clean_pid} "
                 f"need={res.get('required')} have={res.get('balance')}"
             )
             return {
@@ -296,13 +312,13 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         receipt_token = str(res["receipt_token"])
         receipt_b64 = base64.b64encode(receipt_token.encode("utf-8")).decode("ascii")
         request.state.capture_note = (
-            f"Playtime Store PURCHASED user={acct['username']} {body.product_id} "
+            f"Playtime Store PURCHASED user={acct['username']} {clean_pid} "
             f"-{res['cost']}PT -> {res['balance']}PT tx={res['tx_id']}"
         )
         logger.info(
             "Playtime Store purchase: user=%s sku=%s cost=%d PT remaining=%d PT tx=%d",
             acct["username"],
-            body.product_id,
+            clean_pid,
             res["cost"],
             res["balance"],
             res["tx_id"],
@@ -312,7 +328,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             "tx_id": res["tx_id"],
             "receipt_token": receipt_token,
             "receipt_b64": receipt_b64,
-            "product_id": body.product_id,
+            "product_id": clean_pid,
             "title": item["title"],
             "cost": res["cost"],
             "balance": res["balance"],
@@ -332,12 +348,13 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
                 "error": "not_authenticated",
                 "message": "Please sign into your Private Server account first.",
             }
-        pack = PLAYTIME_REWARD_PACKS.get(body.reward_key.strip())
+        clean_key = body.reward_key.strip()
+        pack = PLAYTIME_REWARD_PACKS.get(clean_key)
         if pack is None:
             return {
                 "ok": False,
                 "error": "unknown_reward",
-                "message": f"Unknown reward pack '{body.reward_key}'.",
+                "message": f"Unknown reward pack '{clean_key}'.",
             }
         mid = acct.get("member_id")
         if not mid or int(mid) <= 0 or int(mid) >= 2147483647:
@@ -346,13 +363,15 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
                 "error": "no_linked_member",
                 "message": "Your account has no linked town member ID yet.",
             }
-        ok, res = storage.purchase_store_item(
+        ok, res = storage.redeem_reward_pack(
             account_id=int(acct["account_id"]),
-            product_id=f"sfp.reward.{body.reward_key}",
+            member_id=int(mid),
+            product_id=f"sfp.reward.{clean_key}",
             points_cost=int(pack["cost"]),
             item_title=str(pack["title"]),
-            member_id=int(mid),
-            auto_verify=True,
+            gift_title=str(pack["title"]),
+            reward_spec=str(pack["reward_spec"]),
+            message=str(pack["message"]),
         )
         if not ok:
             return {
@@ -361,32 +380,26 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
                 "title": pack["title"],
                 "points_per_minute": cfg.playtime_points_per_minute,
             }
-        gift = storage.create_adhoc_gift(
-            member_id=int(mid),
-            reward_spec=str(pack["reward_spec"]),
-            title=str(pack["title"]),
-            message=str(pack["message"]),
-        )
         request.state.capture_note = (
-            f"Playtime REDEEM user={acct['username']} {body.reward_key} "
-            f"-{res['cost']}PT -> {res['balance']}PT gift=#{gift['id']} mid={mid}"
+            f"Playtime REDEEM user={acct['username']} {clean_key} "
+            f"-{res['cost']}PT -> {res['balance']}PT gift=#{res['gift_id']} mid={mid}"
         )
         logger.info(
             "Playtime reward redeemed: user=%s pack=%s (-%d PT -> %d PT) queued gift #%d for member=%d",
             acct["username"],
-            body.reward_key,
+            clean_key,
             res["cost"],
             res["balance"],
-            gift["id"],
+            res["gift_id"],
             mid,
         )
         return {
             "ok": True,
-            "reward_key": body.reward_key,
+            "reward_key": clean_key,
             "title": pack["title"],
             "cost": res["cost"],
             "balance": res["balance"],
-            "gift_id": gift["id"],
+            "gift_id": res["gift_id"],
             "member_id": int(mid),
         }
 
@@ -397,15 +410,22 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
     @router.get("/tweak/", response_class=HTMLResponse)
     @router.get("/install", response_class=HTMLResponse)
     async def tweak_setup_page(request: Request) -> HTMLResponse:
-        deb_ready = (cfg.tweak_dir / "sfp-private.deb").is_file()
-        deb_kb = round((cfg.tweak_dir / "sfp-private.deb").stat().st_size / 1024, 1) if deb_ready else 0
-        host_display = request.headers.get("host") or "your-server-ip"
+        deb_ready = False
+        deb_kb = 0.0
+        try:
+            st = (cfg.tweak_dir / "sfp-private.deb").stat()
+            deb_ready = True
+            deb_kb = round(st.st_size / 1024, 1)
+        except OSError:
+            pass
+        host_only = strip_host_port(request.headers.get("host") or "") or "your-server-ip"
+        safe_host_html = html.escape(host_only, quote=True)
         deb_btn = (
             f'<a class="btn primary" href="/tweak/sfp-private.deb">Install iOS Tweak (.deb · {deb_kb} KB)</a>'
             if deb_ready
             else '<div class="warn">Tweak .deb not built yet — run <code>bash tweak/build.sh</code> on the server.</div>'
         )
-        html = f"""<!DOCTYPE html>
+        page_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -438,7 +458,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
 
     <div class="step">
       <h2>1. Point Wi-Fi DNS to this Server</h2>
-      <p>In iOS <b>Settings &rarr; Wi-Fi &rarr; (i) &rarr; DNS</b>, set DNS to <code>{host_display.split(":")[0]}</code>.</p>
+      <p>In iOS <b>Settings &rarr; Wi-Fi &rarr; (i) &rarr; DNS</b>, set DNS to <code>{safe_host_html}</code>.</p>
     </div>
 
     <div class="step">
@@ -469,7 +489,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
   </div>
 </body>
 </html>"""
-        return HTMLResponse(content=html)
+        return HTMLResponse(content=page_html)
 
     @router.get("/tweak/{filename}")
     async def download_tweak_artifact(filename: str) -> Response:

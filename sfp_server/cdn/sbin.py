@@ -17,16 +17,48 @@ Reverse-engineered from `SIMS3_UNIVERSAL` v5.26.1 (`0x46de14`, `0x857b30`, `0xd9
 
 from __future__ import annotations
 
+import ctypes
 import struct
+import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 FNV1_32_OFFSET_BASIS = 0x811C9DC5
 FNV1_32_PRIME = 0x01000193
 SBIN_V4_UNCOMPRESSED_BARG_PREFIX = b"\x00\x00\x00\x00\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00"
 
+_FNV1_C_FN = None
+_FNV1_C_LOCK = threading.Lock()
+_FNV1_C_INIT = False
+
+
+def _get_fnv1_c():
+    global _FNV1_C_FN, _FNV1_C_INIT
+    if _FNV1_C_INIT:
+        return _FNV1_C_FN
+    with _FNV1_C_LOCK:
+        if not _FNV1_C_INIT:
+            so_path = Path(__file__).with_name("_pvrtc.so")
+            if so_path.is_file():
+                try:
+                    lib = ctypes.CDLL(str(so_path))
+                    if hasattr(lib, "fnv1_32_buf"):
+                        lib.fnv1_32_buf.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                        lib.fnv1_32_buf.restype = ctypes.c_uint32
+                        _FNV1_C_FN = lib.fnv1_32_buf
+                except OSError:
+                    _FNV1_C_FN = None
+            _FNV1_C_INIT = True
+    return _FNV1_C_FN
+
 
 def fnv1_32(data: bytes) -> int:
     """Compute unsigned 32-bit FNV-1 hash (multiply then XOR) used by SBIN chunks."""
+    if len(data) >= 32:
+        fn = _get_fnv1_c()
+        if fn is not None:
+            buf = data if isinstance(data, bytes) else bytes(data)
+            return int(fn(buf, len(buf)))
     h = FNV1_32_OFFSET_BASIS
     for b in data:
         h = ((h * FNV1_32_PRIME) ^ b) & 0xFFFFFFFF
@@ -314,6 +346,8 @@ def build_datapush_manifest_sb(
         idx = str_to_idx.get(s)
         if idx is None:
             idx = len(str_list)
+            if idx >= 0xFFFF:
+                raise ValueError(f"SBIN manifest u16 string table overflow ({idx} >= 65535)")
             str_to_idx[s] = idx
             str_list.append(s)
         return idx
@@ -747,11 +781,12 @@ def disable_sbin_killswitches(
 # Fixed byte sizes for SBIN dynamic dictionary (ot == 1) field types.
 _OT1_FIELD_SIZES: dict[int, int] = {
     0x01: 1,
-    0x03: 1,
+    0x03: 2,
+    0x04: 2,
     0x05: 4,
     0x09: 1,
     0x0A: 4,
-    0x0B: 4,
+    0x0B: 8,
     0x0D: 2,
     0x0F: 4,
     0x11: 4,
@@ -759,6 +794,7 @@ _OT1_FIELD_SIZES: dict[int, int] = {
     0x13: 4,
     0x14: 2,
     0x15: 2,
+    0x16: 4,
 }
 
 

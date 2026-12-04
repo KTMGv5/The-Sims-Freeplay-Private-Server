@@ -1,6 +1,8 @@
 .class public Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;
 .super Ljava/lang/Object;
 
+.field public static volatile sPurchaseInFlight:Z = false
+
 .method public constructor <init>()V
     .locals 0
 

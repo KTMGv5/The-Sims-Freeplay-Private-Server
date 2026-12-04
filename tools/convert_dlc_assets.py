@@ -38,6 +38,7 @@ if str(_REPO_ROOT) not in sys.path:
 from sfp_server.cdn.converter import (
     IM3M3G_MAGIC,
     IM4M3G_MAGIC,
+    _get_pvrtc_lib,
     build_arc0_bar,
     build_empty_im4m3g,
     build_silent_mp3,
@@ -448,6 +449,7 @@ def run_conversion(
     new_pub_entries: list[tuple[str, bytes]] = []
     new_tex_entries: list[tuple[str, bytes]] = []
 
+    _get_pvrtc_lib()
     with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as pool:
         for rel_path, payload, status in pool.map(_convert_model_worker, model_tasks, chunksize=8):
             stats[status] = stats.get(status, 0) + 1

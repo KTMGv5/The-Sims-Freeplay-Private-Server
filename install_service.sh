@@ -27,6 +27,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=$SCRIPT_DIR
 ExecStart=$EXEC_LINE
+LimitNOFILE=65536
 Restart=always
 RestartSec=3
 StandardOutput=journal

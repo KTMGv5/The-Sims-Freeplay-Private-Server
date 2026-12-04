@@ -21,6 +21,9 @@
 .method public run()V
     .locals 9
 
+    const/4 v4, 0x0
+    sput-boolean v4, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->sPurchaseInFlight:Z
+
     iget-object v0, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$6;->mJson:Lorg/json/JSONObject;
     iget-object v1, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$6;->mSku:Ljava/lang/String;
     iget-object v2, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$6;->mCb:Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;

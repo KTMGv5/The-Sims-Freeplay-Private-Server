@@ -40,6 +40,7 @@ from sfp_server.cdn.backport import (
     select_compatible_v119_surfaces,
 )
 from sfp_server.cdn.converter import (
+    _get_pvrtc_lib,
     convert_sba_to_m3g,
     convert_texturepack_v4_to_v3,
     extract_v3_texturepack_sprite,
@@ -192,6 +193,7 @@ def _rebuild_universal_dlc_streaming_in_extra_pack(
         name_remap=name_remap,
         extra_sprites=extra_sprites,
     )
+    validate_v3_sbin_integrity("universal_dlc_streaming.sb", new_uni_v3)
 
     rebuilt_entries: list[tuple[str, bytes]] = []
     with old_bin_path.open("rb") as fh:
@@ -586,6 +588,7 @@ def main() -> int:
     )
     tex_entries: list[tuple[str, bytes]] = []
     if tex_tasks:
+        _get_pvrtc_lib()
         with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, os.cpu_count() or 4)) as pool:
             for rel_path, m3g_bytes in pool.map(_convert_sba_worker, tex_tasks, chunksize=4):
                 tex_entries.append((rel_path, m3g_bytes))

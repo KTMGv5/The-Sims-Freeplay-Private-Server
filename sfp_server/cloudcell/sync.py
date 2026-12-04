@@ -133,10 +133,11 @@ class SyncRequest:
 def decode_sync_request(raw_body: bytes) -> SyncRequest:
     """Unbox and parse a `POST /CC_Sync.php` request body."""
     # Production client double-boxes (XOR -> ZLIB); also tolerate single-boxed payloads in tests.
+    outer_plain, _ = unbox_data(raw_body)
     try:
-        plain = double_unbox(raw_body)
+        plain, _ = unbox_data(outer_plain)
     except BinaryBlobError:
-        plain, _ = unbox_data(raw_body)
+        plain = outer_plain
 
     r = BinaryReader(plain)
     protocol_version = r.read_u32()
@@ -365,13 +366,16 @@ class CloudcellSyncHandler:
         #   bool is_valid (1), bool extra_flag (0)
         if sid == SUBSYNC_STORE_RECEIPT:
             tokens_to_check: list[str] = []
+            req_product_id: str | None = None
             if sub.payload:
                 try:
                     pr = BinaryReader(sub.payload)
                     _store_type = pr.read_u32() if pr.remaining >= 4 else 0
-                    for _ in range(3):
+                    for idx in range(3):
                         if pr.remaining >= 4:
                             val = pr.read_string()
+                            if idx == 0 and val:
+                                req_product_id = val
                             if val:
                                 tokens_to_check.append(val)
                 except BinaryBlobError as exc:
@@ -381,7 +385,9 @@ class CloudcellSyncHandler:
             for cand in tokens_to_check:
                 tok = extract_playtime_receipt_token(cand)
                 if tok:
-                    matched_tx = self.storage.verify_store_receipt(tok)
+                    matched_tx = self.storage.verify_store_receipt(
+                        tok, product_id=req_product_id, member_id=member_id
+                    )
                     if matched_tx is not None:
                         break
 
@@ -578,13 +584,16 @@ class CloudcellSyncHandler:
         #   Req:  u32 count, count * (u32 item_len, bytes[item_len] starting with str class_name)
         #   Resp: u32 outer_err (0=OK), count * (u32 sub_err (0=OK), u32 sub_blob_len, bytes)
         if sid == SUBSYNC_BULK_REQUEST:
-            w.write_u32(0)  # outer_err = 0 (OK)
+            sub_responses: list[bytes] = []
+            handled_names: list[str] = []
+            decode_ok = True
             if sub.payload and len(sub.payload) >= 4:
                 try:
                     pr = BinaryReader(sub.payload)
                     count = pr.read_u32()
-                    handled_names: list[str] = []
-                    for _ in range(min(count, 64)):
+                    if count > 64:
+                        raise BinaryBlobError(f"BulkRequest count {count} > 64")
+                    for _ in range(count):
                         if pr.remaining < 4:
                             break
                         item_len = pr.read_u32()
@@ -595,14 +604,11 @@ class CloudcellSyncHandler:
                         sub_w = BinaryWriter()
 
                         if cls_name == "SFP_UpdateLeaderboardStat_Class":
-                            # Verified at 0x50a8d8 (req: 3x u32) & 0x50a9bc (resp: empty)
                             s1 = ir.read_u32() if ir.remaining >= 4 else 0
                             s2 = ir.read_u32() if ir.remaining >= 4 else 0
                             s3 = ir.read_u32() if ir.remaining >= 4 else 0
                             self.storage.upsert_leaderboard_stat(member_id, s1, s2, s3)
                         elif cls_name == "SFP_GetFriendsLeaderboard_Class":
-                            # Verified at 0x50a148 (req: u32 offset, u32 limit)
-                            # & 0x50a214 (resp: u32 count, count * 4x u32)
                             offset = ir.read_u32() if ir.remaining >= 4 else 0
                             limit = ir.read_u32() if ir.remaining >= 4 else 100
                             rows = self.storage.list_leaderboard_stats(offset=offset, limit=limit)
@@ -618,25 +624,26 @@ class CloudcellSyncHandler:
                             "SFP_LookUpFriendsByGooglePlusId_Class",
                             "SFP_LookUpFriendsByXboxLiveId_Class",
                         ):
-                            # Verified at 0x7cf0d0 (req: u32 count, count * str id)
-                            # & 0x7cf214 (resp: count * u32 member_id)
-                            n_ids = ir.read_u32() if ir.remaining >= 4 else 0
-                            for _j in range(min(n_ids, 500)):
-                                fid = ir.read_string() if ir.remaining >= 4 else ""
-                                acct = self.storage.get_private_account_by_gc_id(fid) if fid else None
-                                mid_val = (
-                                    int(acct["member_id"])
-                                    if (acct and acct.get("member_id") and 0 < int(acct["member_id"]) < 0x7FFFFFFF)
-                                    else 0
-                                )
+                            n_ids = min(ir.read_u32() if ir.remaining >= 4 else 0, 500)
+                            fids = [
+                                (ir.read_string() if ir.remaining >= 4 else "").strip()
+                                for _j in range(n_ids)
+                            ]
+                            parsed_aids: list[int] = []
+                            for fid in fids:
+                                suf = fid[6:] if fid.startswith("G:sfp_") else (fid[4:] if fid.startswith("sfp_") else "")
+                                if suf.isdigit():
+                                    parsed_aids.append(int(suf))
+                            aid_to_mid = self.storage.lookup_private_accounts_by_ids(parsed_aids)
+                            for fid in fids:
+                                suf = fid[6:] if fid.startswith("G:sfp_") else (fid[4:] if fid.startswith("sfp_") else "")
+                                mid_raw = aid_to_mid.get(int(suf), 0) if suf.isdigit() else 0
+                                mid_val = mid_raw if 0 < mid_raw < 0x7FFFFFFF else 0
                                 sub_w.write_u32(mid_val)
                         else:
                             logger.warning("BulkRequest (10499) unknown sub-request class=%s", cls_name)
 
-                        blob = sub_w.to_bytes()
-                        w.write_u32(0)  # sub_err = 0 (OK)
-                        w.write_u32(len(blob))
-                        w.write_bytes(blob)
+                        sub_responses.append(sub_w.to_bytes())
                     logger.info(
                         "BulkRequest (10499) member=%d handled=%s",
                         member_id,
@@ -644,6 +651,16 @@ class CloudcellSyncHandler:
                     )
                 except BinaryBlobError as exc:
                     logger.warning("Failed decoding BulkRequest (10499): %s", exc)
+                    decode_ok = False
+
+            if not decode_ok:
+                w.write_u32(1)  # outer_err = 1 (error; avoid truncated partial responses with outer_err=0)
+                return w.to_bytes()
+            w.write_u32(0)  # outer_err = 0 (OK)
+            for blob in sub_responses:
+                w.write_u32(0)  # sub_err = 0 (OK)
+                w.write_u32(len(blob))
+                w.write_bytes(blob)
             return w.to_bytes()
 
         # 10. Telemetry upload (68): v40+ expects u32(1) ack to clear queued telemetry events

@@ -15,8 +15,8 @@ while transparently forwarding all non-game domains to an upstream resolver.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
-import socket
 import struct
 
 from sfp_server.proxy.gateway import is_game_domain
@@ -36,7 +36,8 @@ def parse_dns_question(packet: bytes) -> tuple[int, int, str, int, int, int] | N
     if len(packet) < 12:
         return None
     tx_id, flags, qdcount, _ancount, _nscount, _arcount = struct.unpack_from("!6H", packet, 0)
-    if qdcount < 1:
+    # Ignore DNS responses (QR=1) and non-standard opcodes to avoid reflection loops
+    if (flags & 0xF800) != 0 or qdcount < 1:
         return None
 
     labels: list[str] = []
@@ -70,7 +71,7 @@ def build_dns_a_response(
     req_flags: int,
     qtype: int,
     q_end: int,
-    target_ip: str,
+    target_ip: str | bytes,
     ttl: int = 60,
 ) -> bytes:
     """Build an RFC 1035 DNS response pointing to `target_ip` (or empty NOERROR for AAAA)."""
@@ -79,13 +80,24 @@ def build_dns_a_response(
     question = packet[12:q_end]
 
     if qtype in (QTYPE_A, QTYPE_ANY):
+        ip_bytes = (
+            target_ip
+            if isinstance(target_ip, (bytes, bytearray))
+            else ipaddress.IPv4Address(target_ip).packed
+        )
         header = struct.pack("!6H", tx_id, resp_flags, 1, 1, 0, 0)
-        answer = struct.pack("!HHHIH", 0xC00C, QTYPE_A, 1, ttl, 4) + socket.inet_aton(target_ip)
+        answer = struct.pack("!HHHIH", 0xC00C, QTYPE_A, 1, ttl, 4) + bytes(ip_bytes)
         return header + question + answer
 
     # NOERROR empty answer for AAAA / HTTPS / etc. so iOS immediately falls back to IPv4 A
     header = struct.pack("!6H", tx_id, resp_flags, 1, 0, 0, 0)
     return header + question
+
+
+def _build_servfail(packet: bytes, *, tx_id: int, req_flags: int, q_end: int) -> bytes:
+    rd = req_flags & 0x0100
+    resp_flags = 0x8082 | rd  # QR=1, RA=1, RCODE=2 (SERVFAIL)
+    return struct.pack("!6H", tx_id, resp_flags, 1, 0, 0, 0) + packet[12:q_end]
 
 
 class _UpstreamClientProtocol(asyncio.DatagramProtocol):
@@ -109,17 +121,20 @@ async def _forward_udp_dns(
 ) -> bytes | None:
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[bytes] = loop.create_future()
-    transport, _ = await loop.create_datagram_endpoint(
-        lambda: _UpstreamClientProtocol(fut),
-        remote_addr=(upstream_host, upstream_port),
-    )
+    transport: asyncio.DatagramTransport | None = None
     try:
+        t, _ = await loop.create_datagram_endpoint(
+            lambda: _UpstreamClientProtocol(fut),
+            remote_addr=(upstream_host, upstream_port),
+        )
+        transport = t  # type: ignore[assignment]
         transport.sendto(query)
         return await asyncio.wait_for(fut, timeout=timeout)
     except (asyncio.TimeoutError, OSError):
         return None
     finally:
-        transport.close()
+        if transport is not None:
+            transport.close()
 
 
 class _GameDnsProtocol(asyncio.DatagramProtocol):
@@ -127,17 +142,37 @@ class _GameDnsProtocol(asyncio.DatagramProtocol):
         self,
         *,
         target_ip: str,
+        target_ip_bytes: bytes,
         upstream_host: str,
         upstream_port: int,
     ) -> None:
         self.target_ip = target_ip
+        self.target_ip_bytes = target_ip_bytes
         self.upstream_host = upstream_host
         self.upstream_port = upstream_port
         self.transport: asyncio.DatagramTransport | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._sem = asyncio.Semaphore(64)
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         assert isinstance(transport, asyncio.DatagramTransport)
         self.transport = transport
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self.transport = None
+        for task in list(self._tasks):
+            task.cancel()
+
+    def error_received(self, exc: Exception) -> None:
+        logger.debug("DNS socket error: %s", exc)
+
+    def _safe_sendto(self, payload: bytes, addr) -> None:
+        if self.transport is None:
+            return
+        try:
+            self.transport.sendto(payload, addr)
+        except OSError as exc:
+            logger.debug("DNS sendto failed for %s: %s", addr, exc)
 
     def datagram_received(self, data: bytes, addr) -> None:
         parsed = parse_dns_question(data)
@@ -153,20 +188,29 @@ class _GameDnsProtocol(asyncio.DatagramProtocol):
                 req_flags=flags,
                 qtype=qtype,
                 q_end=q_end,
-                target_ip=self.target_ip,
+                target_ip=self.target_ip_bytes,
             )
-            if self.transport is not None:
-                self.transport.sendto(resp, addr)
+            self._safe_sendto(resp, addr)
             return
 
-        asyncio.create_task(self._relay_upstream(data, addr, qname))
+        if len(self._tasks) >= 128:
+            self._safe_sendto(_build_servfail(data, tx_id=tx_id, req_flags=flags, q_end=q_end), addr)
+            return
 
-    async def _relay_upstream(self, data: bytes, addr, qname: str) -> None:
-        reply = await _forward_udp_dns(data, self.upstream_host, self.upstream_port)
-        if reply is not None and self.transport is not None:
-            self.transport.sendto(reply, addr)
+        task = asyncio.create_task(self._relay_upstream(data, addr, qname, tx_id, flags, q_end))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _relay_upstream(
+        self, data: bytes, addr, qname: str, tx_id: int, flags: int, q_end: int
+    ) -> None:
+        async with self._sem:
+            reply = await _forward_udp_dns(data, self.upstream_host, self.upstream_port)
+        if reply is not None:
+            self._safe_sendto(reply, addr)
         else:
-            logger.debug("DNS upstream timeout for %s", qname)
+            logger.debug("DNS upstream timeout/error for %s", qname)
+            self._safe_sendto(_build_servfail(data, tx_id=tx_id, req_flags=flags, q_end=q_end), addr)
 
 
 class GameDnsServer:
@@ -183,7 +227,8 @@ class GameDnsServer:
     ) -> None:
         self.bind_host = bind_host
         self.bind_port = bind_port
-        self.target_ip = target_ip
+        self.target_ip = str(ipaddress.IPv4Address(target_ip))
+        self.target_ip_bytes = ipaddress.IPv4Address(self.target_ip).packed
         self.upstream_host = upstream_host
         self.upstream_port = upstream_port
         self._transport: asyncio.DatagramTransport | None = None
@@ -193,6 +238,7 @@ class GameDnsServer:
         transport, _ = await loop.create_datagram_endpoint(
             lambda: _GameDnsProtocol(
                 target_ip=self.target_ip,
+                target_ip_bytes=self.target_ip_bytes,
                 upstream_host=self.upstream_host,
                 upstream_port=self.upstream_port,
             ),

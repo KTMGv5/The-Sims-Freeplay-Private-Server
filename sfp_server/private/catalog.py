@@ -389,7 +389,7 @@ SKU_TIERS: dict[str, tuple[str, float]] = {
     'com.ea.mtx.872520': ('Oscars Outfits', 0.00),
     'com.ea.mtx.872535': ('Jacuzzi', 3.99),
     'com.ea.mtx.872539': ('Jacuzzi', 3.99),
-    'com.ea.mtx.87254': ('Jacuzzi', 3.99),
+    'com.ea.mtx.872542': ('Jacuzzi', 3.99),
     'com.ea.mtx.872546': ('Designer Furniture', 4.99),
     'com.ea.mtx.872547': ('Designer Furniture', 4.99),
     'com.ea.mtx.872548': ('Designer Furniture', 4.99),
@@ -449,10 +449,11 @@ def resolve_product(
     override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return clean-room Playtime Store metadata for a requested StoreKit or Google Play product identifier."""
-    fallback_title = f'Store Pack #{product_id}' if product_id.isdigit() else product_id
+    clean_pid = (product_id or "").strip()
+    fallback_title = f'Store Pack #{clean_pid}' if clean_pid.isdigit() else clean_pid
     base_title, base_tier = (
-        SKU_TIERS.get(product_id)
-        or SKU_TIERS.get(f'com.ea.mtx.{product_id}')
+        SKU_TIERS.get(clean_pid)
+        or SKU_TIERS.get(f'com.ea.mtx.{clean_pid}')
         or (fallback_title, 2.00)
     )
     default_pts = compute_default_points(base_tier, points_per_usd=points_per_usd)
@@ -467,7 +468,7 @@ def resolve_product(
     if not desc:
         desc = 'Free Playtime Reward' if pts == 0 else f'Redeem with {pts} Playtime Points (no real money)'
     return {
-        'product_id': product_id,
+        'product_id': clean_pid,
         'title': title,
         'description': desc,
         'points_cost': pts,

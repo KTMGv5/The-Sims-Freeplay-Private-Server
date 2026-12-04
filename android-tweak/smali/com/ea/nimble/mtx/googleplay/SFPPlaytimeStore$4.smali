@@ -35,6 +35,8 @@
     iget-boolean v0, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$4;->mIsBuy:Z
     if-nez v0, :cond_buy
 
+    const/4 v0, 0x0
+    sput-boolean v0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore;->sPurchaseInFlight:Z
     iget-object v0, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$4;->mCb:Lcom/ea/nimble/mtx/INimbleMTX$PurchaseTransactionCallback;
     iget-object v1, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$4;->mSku:Ljava/lang/String;
     const-string v2, "Purchase canceled."

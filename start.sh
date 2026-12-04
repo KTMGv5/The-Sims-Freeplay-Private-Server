@@ -22,11 +22,11 @@ if [ -z "$LAN_IP" ]; then
   LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
 fi
 if [ -z "$LAN_IP" ]; then
-  LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
+  LAN_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -n1 || echo '127.0.0.1')"
 fi
 
 # Auto-initialize Root CA if missing
-if [ ! -f "certs/ca.crt" ]; then
+if [ ! -f "certs/ca.crt" ] || [ ! -f "certs/ca.key" ]; then
   echo "[init] Generating private server Root CA..."
   .venv/bin/python run.py init-ca --pre-mint
 fi

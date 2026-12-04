@@ -36,7 +36,7 @@ async def _run_serve(args: argparse.Namespace) -> None:
         if args.no_https
         else (True if args.with_https else args.mode == "multi_domain")
     )
-    passthrough_unknown = not args.block_unknown
+    passthrough_unknown = bool(args.passthrough and not args.block_unknown)
 
     settings = ServerSettings(
         routing_mode=args.mode,
@@ -57,12 +57,14 @@ async def _run_serve(args: argparse.Namespace) -> None:
 
     app = create_app(settings)
     ca: CertificateAuthority = app.state.ca
+    backend_connect_host = "127.0.0.1" if settings.host in ("0.0.0.0", "::") else settings.host
 
     uv_config = uvicorn.Config(
         app=app,
         host=settings.host,
         port=settings.port,
         log_level="debug" if args.verbose else "info",
+        forwarded_allow_ips=backend_connect_host,
     )
     uv_server = uvicorn.Server(uv_config)
 
@@ -70,54 +72,52 @@ async def _run_serve(args: argparse.Namespace) -> None:
     https_srv: SniHttpsGateway | None = None
     dns_srv: GameDnsServer | None = None
 
-    backend_connect_host = "127.0.0.1" if settings.host in ("0.0.0.0", "::") else settings.host
-
-    if enable_proxy:
-        proxy_srv = MitmProxyServer(
-            bind_host=settings.host,
-            bind_port=settings.proxy_port,
-            backend_host=backend_connect_host,
-            backend_port=settings.port,
-            ca=ca,
-            tls_profile=settings.tls_profile,
-            passthrough_unknown=settings.proxy_passthrough_unknown,
-        )
-        await proxy_srv.start()
-
-    if enable_https:
-        https_srv = SniHttpsGateway(
-            bind_host=settings.host,
-            bind_port=settings.https_port,
-            backend_host=backend_connect_host,
-            backend_port=settings.port,
-            ca=ca,
-            tls_profile=settings.tls_profile,
-        )
-        await https_srv.start()
-
-    if args.with_dns:
-        dns_target_ip = args.dns_ip
-        if not dns_target_ip:
-            raise SystemExit("Error: --with-dns requires --dns-ip <your-lan-ip> (e.g. 192.168.1.100)")
-        dns_bind_host = args.dns_host or dns_target_ip
-        dns_srv = GameDnsServer(
-            bind_host=dns_bind_host,
-            bind_port=args.dns_port,
-            target_ip=dns_target_ip,
-            upstream_host=args.dns_upstream,
-        )
-        await dns_srv.start()
-
-    logging.getLogger("sfp.cli").info(
-        "Listeners active -> HTTP :%d | MITM Proxy :%s (passthrough=%s) | SNI HTTPS :%s | DNS :%s",
-        settings.port,
-        settings.proxy_port if enable_proxy else "OFF",
-        settings.proxy_passthrough_unknown,
-        settings.https_port if enable_https else "OFF",
-        f"{args.dns_host or args.dns_ip}:{args.dns_port}" if dns_srv else "OFF",
-    )
-
     try:
+        if enable_proxy:
+            proxy_srv = MitmProxyServer(
+                bind_host=settings.host,
+                bind_port=settings.proxy_port,
+                backend_host=backend_connect_host,
+                backend_port=settings.port,
+                ca=ca,
+                tls_profile=settings.tls_profile,
+                passthrough_unknown=settings.proxy_passthrough_unknown,
+            )
+            await proxy_srv.start()
+
+        if enable_https:
+            https_srv = SniHttpsGateway(
+                bind_host=settings.host,
+                bind_port=settings.https_port,
+                backend_host=backend_connect_host,
+                backend_port=settings.port,
+                ca=ca,
+                tls_profile=settings.tls_profile,
+            )
+            await https_srv.start()
+
+        if args.with_dns:
+            dns_target_ip = args.dns_ip
+            if not dns_target_ip:
+                raise SystemExit("Error: --with-dns requires --dns-ip <your-lan-ip> (e.g. 192.168.1.100)")
+            dns_bind_host = args.dns_host or dns_target_ip
+            dns_srv = GameDnsServer(
+                bind_host=dns_bind_host,
+                bind_port=args.dns_port,
+                target_ip=dns_target_ip,
+                upstream_host=args.dns_upstream,
+            )
+            await dns_srv.start()
+
+        logging.getLogger("sfp.cli").info(
+            "Listeners active -> HTTP :%d | MITM Proxy :%s (passthrough=%s) | SNI HTTPS :%s | DNS :%s",
+            settings.port,
+            settings.proxy_port if enable_proxy else "OFF",
+            settings.proxy_passthrough_unknown,
+            settings.https_port if enable_https else "OFF",
+            f"{args.dns_host or args.dns_ip}:{args.dns_port}" if dns_srv else "OFF",
+        )
+
         await uv_server.serve()
     finally:
         if proxy_srv is not None:
@@ -237,8 +237,8 @@ def main() -> None:
     p_serve.add_argument("--with-proxy", action="store_true", help="Enable HTTP/HTTPS MITM proxy (default ON in multi_domain mode)")
     p_serve.add_argument("--no-proxy", action="store_true", help="Disable HTTP/HTTPS MITM proxy")
     p_serve.add_argument("--proxy-port", type=int, default=8888, help="MITM proxy port")
-    p_serve.add_argument("--passthrough", action="store_true", help="Pass through non-game domains in MITM proxy (default ON)")
-    p_serve.add_argument("--block-unknown", action="store_true", help="Block non-game domains with 403 in MITM proxy")
+    p_serve.add_argument("--passthrough", action="store_true", help="Pass through public HTTP/HTTPS non-game domains in MITM proxy (default OFF)")
+    p_serve.add_argument("--block-unknown", action="store_true", help="Explicitly block non-game domains with 403 in MITM proxy")
     p_serve.add_argument("--with-https", action="store_true", help="Enable direct multi-domain SNI HTTPS server (default ON in multi_domain mode)")
     p_serve.add_argument("--no-https", action="store_true", help="Disable direct multi-domain SNI HTTPS server")
     p_serve.add_argument("--https-port", type=int, default=8443, help="SNI HTTPS port (use 443 with DNS/hosts)")
@@ -268,7 +268,12 @@ def main() -> None:
     _configure_logging(args.verbose)
 
     if args.command == "serve":
-        asyncio.run(_run_serve(args))
+        try:
+            import uvloop
+
+            uvloop.run(_run_serve(args))
+        except ImportError:
+            asyncio.run(_run_serve(args))
     elif args.command == "init-ca":
         _run_init_ca(args)
     elif args.command == "check-assets":

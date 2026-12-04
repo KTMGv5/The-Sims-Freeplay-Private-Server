@@ -19,7 +19,14 @@
 
     :cond_act
     sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHudPill:Landroid/widget/TextView;
-    if-nez v1, :cond_text
+    if-eqz v1, :cond_create_hud
+    invoke-virtual {v1}, Landroid/widget/TextView;->getContext()Landroid/content/Context;
+    move-result-object v2
+    if-eq v2, v0, :cond_text
+    const/4 v1, 0x0
+    sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHudPill:Landroid/widget/TextView;
+
+    :cond_create_hud
 
     :try_start_0
     invoke-virtual {v0}, Landroid/app/Activity;->getWindow()Landroid/view/Window;

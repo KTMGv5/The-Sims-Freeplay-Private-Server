@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Pure-Python 4-byte/4096-byte APK zipalign + APK Signature Scheme v1 (JAR) & v2 signer.
+"""Pure-Python 4-byte/16384-byte APK zipalign + APK Signature Scheme v1 (JAR) & v2 signer.
 
 Produces Android 5..15+ installable APKs with:
   - 4-byte alignment for stored entries (e.g. `resources.arsc`)
-  - 4096-byte page alignment for stored uncompressed native `.so` libraries
+  - 16384-byte (16 KiB) page alignment for stored uncompressed native `.so` libraries
   - Standard JAR v1 (`META-INF/MANIFEST.MF`, `CERT.SF`, `CERT.RSA` PKCS#7 SHA-256/RSA)
   - Spec-compliant APK Signature Scheme v2 block (`0x7109871a`, RSA-PKCS1-v1.5 SHA-256)
 """
@@ -20,6 +20,7 @@ import zlib
 from pathlib import Path
 
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import pkcs7
@@ -118,7 +119,7 @@ def _desired_alignment(filename: str, compress_type: int) -> int:
     if compress_type != zipfile.ZIP_STORED:
         return 1
     if filename.endswith(".so"):
-        return 4096
+        return 16384
     return 4
 
 
@@ -176,26 +177,34 @@ def _write_zip_entry(
     src_zip: zipfile.ZipFile | None = None,
     src_info: zipfile.ZipInfo | None = None,
     compress_type: int = zipfile.ZIP_DEFLATED,
+    compressed_payload: bytes | None = None,
+    crc32_val: int | None = None,
+    uncomp_size: int | None = None,
 ) -> None:
     """Write one aligned ZIP local header + payload, and append its Central Directory record."""
-    if raw_bytes is None:
-        assert src_zip is not None and src_info is not None
-        with src_zip.open(src_info, "r") as zf_in:
-            raw_bytes = zf_in.read()
-        compress_type = src_info.compress_type
-
-    # Keep resources.arsc and existing stored entries uncompressed & aligned cleanly
-    if filename == "resources.arsc":
-        compress_type = zipfile.ZIP_STORED
-
-    crc = zlib.crc32(raw_bytes) & 0xFFFFFFFF
-    uncomp_size = len(raw_bytes)
-    if compress_type == zipfile.ZIP_DEFLATED:
-        comp_obj = zlib.compressobj(level=6, wbits=-zlib.MAX_WBITS)
-        payload = comp_obj.compress(raw_bytes) + comp_obj.flush()
+    if compressed_payload is not None:
+        assert crc32_val is not None and uncomp_size is not None
+        payload = compressed_payload
+        crc = crc32_val & 0xFFFFFFFF
     else:
-        compress_type = zipfile.ZIP_STORED
-        payload = raw_bytes
+        if raw_bytes is None:
+            assert src_zip is not None and src_info is not None
+            with src_zip.open(src_info, "r") as zf_in:
+                raw_bytes = zf_in.read()
+            compress_type = src_info.compress_type
+
+        # Keep resources.arsc and existing stored entries uncompressed & aligned cleanly
+        if filename == "resources.arsc":
+            compress_type = zipfile.ZIP_STORED
+
+        crc = zlib.crc32(raw_bytes) & 0xFFFFFFFF
+        uncomp_size = len(raw_bytes)
+        if compress_type == zipfile.ZIP_DEFLATED:
+            comp_obj = zlib.compressobj(level=6, wbits=-zlib.MAX_WBITS)
+            payload = comp_obj.compress(raw_bytes) + comp_obj.flush()
+        else:
+            compress_type = zipfile.ZIP_STORED
+            payload = raw_bytes
     comp_size = len(payload)
 
     name_bytes = filename.encode("utf-8")
@@ -370,22 +379,56 @@ def sign_apk_v1_v2(
     entry_digests: list[tuple[str, str]] = []
     cd_records: list[bytes] = []
 
-    with zipfile.ZipFile(input_apk, "r") as src_zf, tmp_out.open("wb") as out_fh:
+    with zipfile.ZipFile(input_apk, "r") as src_zf, input_apk.open("rb") as raw_in, tmp_out.open("wb") as out_fh:
         for info in src_zf.infolist():
             if info.is_dir() or _is_stripped_sig_entry(info.filename):
                 continue
-            with src_zf.open(info, "r") as zf_in:
-                raw = zf_in.read()
-            b64 = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
-            entry_digests.append((info.filename, b64))
-            _write_zip_entry(
-                out_fh,
-                cd_records,
-                filename=info.filename,
-                raw_bytes=raw,
-                src_info=info,
-                compress_type=info.compress_type,
-            )
+            copied = False
+            if (
+                info.compress_type == zipfile.ZIP_DEFLATED
+                and info.filename != "resources.arsc"
+                and (info.flag_bits & 0x01) == 0
+                and info.compress_size > 0
+            ):
+                try:
+                    raw_in.seek(info.header_offset)
+                    lfh = raw_in.read(30)
+                    if len(lfh) == 30 and lfh[:4] == b"PK\x03\x04":
+                        fn_len, ex_len = struct.unpack_from("<HH", lfh, 26)
+                        raw_in.seek(info.header_offset + 30 + fn_len + ex_len)
+                        raw_comp = raw_in.read(info.compress_size)
+                        if len(raw_comp) == info.compress_size:
+                            raw = zlib.decompress(raw_comp, -zlib.MAX_WBITS)
+                            if len(raw) == info.file_size and (zlib.crc32(raw) & 0xFFFFFFFF) == info.CRC:
+                                b64 = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
+                                entry_digests.append((info.filename, b64))
+                                _write_zip_entry(
+                                    out_fh,
+                                    cd_records,
+                                    filename=info.filename,
+                                    src_info=info,
+                                    compress_type=zipfile.ZIP_DEFLATED,
+                                    compressed_payload=raw_comp,
+                                    crc32_val=info.CRC,
+                                    uncomp_size=info.file_size,
+                                )
+                                copied = True
+                except (zlib.error, OSError, struct.error):
+                    copied = False
+
+            if not copied:
+                with src_zf.open(info, "r") as zf_in:
+                    raw = zf_in.read()
+                b64 = base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii")
+                entry_digests.append((info.filename, b64))
+                _write_zip_entry(
+                    out_fh,
+                    cd_records,
+                    filename=info.filename,
+                    raw_bytes=raw,
+                    src_info=info,
+                    compress_type=info.compress_type,
+                )
 
         manifest_bytes, sf_bytes, cert_rsa_bytes = _build_manifest_and_sf(entry_digests, key, cert)
         for meta_name, meta_bytes in (
@@ -466,13 +509,15 @@ def verify_apk_v2_signature(apk_path: Path) -> bool:
         _sig, _d0, _d1, _c1, _c2, cd_size, cd_offset, comment_len = struct.unpack("<IHHHHIIH", eocd)
         if comment_len != len(tail) - eocd_rel - 22:
             return False
+        if cd_offset + cd_size != eocd_off:
+            return False
 
         # Footer directly before Central Directory: u64 size_of_block + "APK Sig Block 42"
         if cd_offset < 32:
             return False
         fh.seek(cd_offset - 24)
         footer_size, magic = struct.unpack("<Q16s", fh.read(24))
-        if magic != _APK_SIG_BLOCK_MAGIC:
+        if magic != _APK_SIG_BLOCK_MAGIC or footer_size < 24:
             return False
         sig_block_start = cd_offset - footer_size - 8
         if sig_block_start < 0:
@@ -482,9 +527,13 @@ def verify_apk_v2_signature(apk_path: Path) -> bool:
         if header_size != footer_size:
             return False
         pairs_raw = fh.read(footer_size - 24)
+        if len(pairs_raw) != footer_size - 24:
+            return False
 
         fh.seek(cd_offset)
         cd_bytes = fh.read(cd_size)
+        if len(cd_bytes) != cd_size:
+            return False
 
     eocd_for_digest = bytearray(eocd)
     struct.pack_into("<I", eocd_for_digest, 16, sig_block_start)
@@ -500,38 +549,70 @@ def verify_apk_v2_signature(apk_path: Path) -> bool:
     v2_val = None
     while pos + 12 <= len(pairs_raw):
         plen, pid = struct.unpack_from("<QI", pairs_raw, pos)
+        if plen < 4 or pos + 8 + plen > len(pairs_raw):
+            return False
         val = pairs_raw[pos + 12 : pos + 8 + plen]
         if pid == _APK_SIG_V2_BLOCK_ID:
             v2_val = val
-            break
         pos += 8 + plen
-    if not v2_val or len(v2_val) < 8:
+    if pos != len(pairs_raw) or not v2_val or len(v2_val) < 8:
         return False
 
     def read_lp32(buf: bytes, off: int) -> tuple[bytes, int]:
+        if off < 0 or off + 4 > len(buf):
+            raise ValueError("Truncated length-prefixed APK v2 field")
         ln = struct.unpack_from("<I", buf, off)[0]
-        return buf[off + 4 : off + 4 + ln], off + 4 + ln
+        end = off + 4 + ln
+        if end > len(buf):
+            raise ValueError("APK v2 field exceeds buffer bounds")
+        return buf[off + 4 : end], end
 
-    signers_seq, _ = read_lp32(v2_val, 0)
-    signer, _ = read_lp32(signers_seq, 0)
-    signed_data, p = read_lp32(signer, 0)
-    sigs_seq, p = read_lp32(signer, p)
-    spki_der, _ = read_lp32(signer, p)
+    try:
+        signers_seq, _ = read_lp32(v2_val, 0)
+        if not signers_seq:
+            return False
+        signer, _ = read_lp32(signers_seq, 0)
+        signed_data, p = read_lp32(signer, 0)
+        sigs_seq, p = read_lp32(signer, p)
+        spki_der, p = read_lp32(signer, p)
+        if p != len(signer):
+            return False
 
-    digests_seq, sp = read_lp32(signed_data, 0)
-    digest_elem, _ = read_lp32(digests_seq, 0)
-    alg_id = struct.unpack_from("<I", digest_elem, 0)[0]
-    digest_bytes, _ = read_lp32(digest_elem, 4)
-    if alg_id != _SIG_ALG_RSA_PKCS1_V15_SHA256 or digest_bytes != expected_digest:
+        digests_seq, sp = read_lp32(signed_data, 0)
+        certs_seq, sp = read_lp32(signed_data, sp)
+        attrs_seq, sp = read_lp32(signed_data, sp)
+        if sp != len(signed_data):
+            return False
+
+        cert_der, _ = read_lp32(certs_seq, 0)
+        cert = x509.load_der_x509_certificate(cert_der)
+        cert_spki = cert.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        if cert_spki != spki_der:
+            return False
+
+        digest_elem, _ = read_lp32(digests_seq, 0)
+        if len(digest_elem) < 8:
+            return False
+        alg_id = struct.unpack_from("<I", digest_elem, 0)[0]
+        digest_bytes, _ = read_lp32(digest_elem, 4)
+        if alg_id != _SIG_ALG_RSA_PKCS1_V15_SHA256 or digest_bytes != expected_digest:
+            return False
+
+        sig_entry, _ = read_lp32(sigs_seq, 0)
+        if len(sig_entry) < 8:
+            return False
+        sig_alg = struct.unpack_from("<I", sig_entry, 0)[0]
+        sig_bytes, _ = read_lp32(sig_entry, 4)
+        if sig_alg != _SIG_ALG_RSA_PKCS1_V15_SHA256:
+            return False
+
+        pub = serialization.load_der_public_key(spki_der)
+        if not isinstance(pub, rsa.RSAPublicKey):
+            return False
+        pub.verify(sig_bytes, signed_data, padding.PKCS1v15(), hashes.SHA256())
+    except (InvalidSignature, struct.error, ValueError):
         return False
-
-    sig_entry, _ = read_lp32(sigs_seq, 0)
-    sig_alg = struct.unpack_from("<I", sig_entry, 0)[0]
-    sig_bytes, _ = read_lp32(sig_entry, 4)
-    if sig_alg != _SIG_ALG_RSA_PKCS1_V15_SHA256:
-        return False
-
-    pub = serialization.load_der_public_key(spki_der)
-    assert isinstance(pub, rsa.RSAPublicKey)
-    pub.verify(sig_bytes, signed_data, padding.PKCS1v15(), hashes.SHA256())
     return True

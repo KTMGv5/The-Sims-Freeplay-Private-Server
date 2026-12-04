@@ -561,9 +561,9 @@ def _patch_game_activity(stage_dir: Path) -> None:
     ga = _find_smali_file(stage_dir, "com/ea/games/simsfreeplay/GameActivity.smali")
     txt = ga.read_text(encoding="utf-8")
 
-    create_anchor = ".method public onCreate(Landroid/os/Bundle;)V\n    .registers 5"
+    create_anchor = "    invoke-super {p0, p1}, Lcom/ea/ironmonkey/GameActivity;->onCreate(Landroid/os/Bundle;)V"
     if create_anchor not in txt:
-        raise RuntimeError("Missing onCreate header in GameActivity.smali")
+        raise RuntimeError("Missing onCreate invoke-super in GameActivity.smali")
     txt = txt.replace(
         create_anchor,
         create_anchor
@@ -581,9 +581,9 @@ def _patch_game_activity(stage_dir: Path) -> None:
         1,
     )
 
-    pause_anchor = ".method public onPause()V\n    .registers 2"
+    pause_anchor = "    invoke-super {p0}, Lcom/ea/ironmonkey/GameActivity;->onPause()V"
     if pause_anchor not in txt:
-        raise RuntimeError("Missing onPause header in GameActivity.smali")
+        raise RuntimeError("Missing onPause invoke-super in GameActivity.smali")
     txt = txt.replace(
         pause_anchor,
         pause_anchor
@@ -591,6 +591,46 @@ def _patch_game_activity(stage_dir: Path) -> None:
         1,
     )
     ga.write_text(txt, encoding="utf-8")
+
+
+_AD_PROVIDER_PREFIXES = (
+    "com.facebook.ads.",
+    "com.applovin.",
+    "io.bidmachine.",
+    "com.google.android.gms.ads.",
+    "com.vungle.",
+    "com.ironsource.",
+    "com.mbridge.",
+    "com.unity3d.ads.",
+    "com.chartboost.",
+    "com.inmobi.",
+    "com.fyber.",
+    "com.bytedance.sdk.openadsdk.",
+)
+
+
+def _disable_manifest_ad_providers(stage_dir: Path) -> None:
+    manifest_path = stage_dir / "AndroidManifest.xml"
+    if not manifest_path.is_file():
+        return
+    txt = manifest_path.read_text(encoding="utf-8")
+
+    def _patch_provider(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        name_m = re.search(r'android:name="([^"]+)"', tag)
+        if not name_m or not name_m.group(1).startswith(_AD_PROVIDER_PREFIXES):
+            return tag
+        if "android:enabled=" in tag:
+            return re.sub(r'android:enabled="[^"]*"', 'android:enabled="false"', tag)
+        return tag.replace("<provider", '<provider\n            android:enabled="false"', 1)
+
+    updated = re.sub(
+        r"<provider\b(?:(?!</provider>)[\s\S])*?(?:/>|</provider>)",
+        _patch_provider,
+        txt,
+    )
+    if updated != txt:
+        manifest_path.write_text(updated, encoding="utf-8")
 
 
 def _patch_disable_ads(stage_dir: Path) -> None:
@@ -653,6 +693,7 @@ def _patch_disable_ads(stage_dir: Path) -> None:
         ".end method",
     )
     anzu_path.write_text(anzu_txt, encoding="utf-8")
+    _disable_manifest_ad_providers(stage_dir)
 
 
 def _patch_google_play_mtx(stage_dir: Path) -> None:

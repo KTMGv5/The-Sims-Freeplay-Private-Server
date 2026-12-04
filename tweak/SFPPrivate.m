@@ -25,6 +25,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <math.h>
+#import <pthread.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
@@ -41,6 +42,7 @@ static NSString *const kSFPPrefPlaySeconds  = @"sfp_priv_playtime_seconds";
 static NSString *const kSFPPrefPtsPerMin    = @"sfp_priv_pts_per_min";
 
 static char kSFPRequestedProductIDsKey;
+static char kSFPCancelledRequestKey;
 static NSBundle *sSFPMainBundle = nil;
 static CFAbsoluteTime sSFPLaunchTime = 0.0;
 static BOOL sSFPIsLegacyIOS6 = NO;
@@ -68,6 +70,9 @@ static void SFPSwizzleClass(Class cls, SEL origSel, SEL swizSel) {
 }
 
 static UIViewController *SFPTopViewController(void) {
+    if (![NSThread isMainThread]) {
+        return nil;
+    }
     UIApplication *app = [UIApplication sharedApplication];
     UIWindow *win = [app keyWindow];
     if (!win && [[app windows] count] > 0) {
@@ -454,6 +459,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     UIButton *_regBtn;
     SFPLoginDoneBlock _completion;
     BOOL _notifyGCOnSuccess;
+    BOOL _dismissing;
 }
 @property (nonatomic, assign) BOOL notifyGCOnSuccess;
 - (id)initWithCompletion:(SFPLoginDoneBlock)completion;
@@ -471,6 +477,9 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     return self;
 }
 - (void)dealloc {
+    _serverField.delegate = nil;
+    _userField.delegate = nil;
+    _passField.delegate = nil;
     [_scrollView release];
     [_cardView release];
     [_serverField release];
@@ -668,6 +677,10 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         [[SFPPrivateManager shared] fetchFriendsWithCompletion:nil];
 
         SFPLoginDoneBlock done = [[_completion copy] autorelease];
+        [_completion release];
+        _completion = nil;
+        if (_dismissing) return;
+        _dismissing = YES;
         BOOL shouldNotifyGC = _notifyGCOnSuccess;
         [self dismissViewControllerAnimated:YES completion:^{
             if (shouldNotifyGC) {
@@ -683,7 +696,14 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)onLogin { [self submitAuthPath:@"/private/login"]; }
 - (void)onRegister { [self submitAuthPath:@"/private/register"]; }
 - (void)onCancel {
+    if (_dismissing) return;
+    _dismissing = YES;
+    [_userField resignFirstResponder];
+    [_passField resignFirstResponder];
+    [_serverField resignFirstResponder];
     SFPLoginDoneBlock done = [[_completion copy] autorelease];
+    [_completion release];
+    _completion = nil;
     [self dismissViewControllerAnimated:YES completion:^{
         if (done) {
             done(NO);
@@ -700,6 +720,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     UIView *_cardView;
     UILabel *_infoLabel;
     UILabel *_rewardStatusLabel;
+    BOOL _redeeming;
 }
 @end
 
@@ -870,8 +891,13 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         _rewardStatusLabel.text = @"Sign in first to redeem Playtime Points!";
         return;
     }
+    if (_redeeming) {
+        return;
+    }
+    _redeeming = YES;
     _rewardStatusLabel.text = @"Redeeming Playtime reward...";
     [[SFPPrivateManager shared] redeemRewardKey:key completion:^(BOOL ok, NSString *msg) {
+        _redeeming = NO;
         [self updateInfoText];
         _rewardStatusLabel.text = msg ?: (ok ? @"Gift queued! Reopen game to collect." : @"Redemption failed.");
     }];
@@ -1003,7 +1029,11 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [ud synchronize];
 }
 
-- (NSString *)serverURL { return _serverURL ?: kSFPDefaultServerURL; }
+- (NSString *)serverURL {
+    @synchronized (self) {
+        return [[(_serverURL ?: kSFPDefaultServerURL) retain] autorelease];
+    }
+}
 - (void)setServerURL:(NSString *)url {
     NSString *clean = [url stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     while ([clean hasSuffix:@"/"]) clean = [clean substringToIndex:clean.length - 1];
@@ -1011,63 +1041,114 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     if (![clean hasPrefix:@"http://"] && ![clean hasPrefix:@"https://"]) {
         clean = [@"http://" stringByAppendingString:clean];
     }
-    [_serverURL release];
-    _serverURL = [clean copy];
-    [self persistPrefs];
+    @synchronized (self) {
+        [_serverURL release];
+        _serverURL = [clean copy];
+        [self persistPrefs];
+    }
 }
 
-- (BOOL)isLoggedIn { return (_authToken.length > 0 && _gcPlayerID.length > 0); }
-- (NSString *)authToken { return _authToken; }
-- (NSInteger)accountID { return _accountID; }
-- (NSString *)gcPlayerID { return _gcPlayerID; }
-- (NSString *)username { return _username; }
-- (NSString *)displayName { return _displayName.length ? _displayName : (_username ?: @"Player"); }
-- (NSInteger)playtimePoints { return _playtimePoints; }
-- (NSInteger)playtimeSeconds { return _playtimeSeconds; }
-- (NSInteger)pointsPerMinute { return _pointsPerMinute; }
-- (NSURL *)lastReceiptFileURL { return _lastReceiptFileURL; }
+- (BOOL)isLoggedIn {
+    @synchronized (self) {
+        return (_authToken.length > 0 && _gcPlayerID.length > 0);
+    }
+}
+- (NSString *)authToken {
+    @synchronized (self) {
+        return [[_authToken retain] autorelease];
+    }
+}
+- (NSInteger)accountID {
+    @synchronized (self) {
+        return _accountID;
+    }
+}
+- (NSString *)gcPlayerID {
+    @synchronized (self) {
+        return [[_gcPlayerID retain] autorelease];
+    }
+}
+- (NSString *)username {
+    @synchronized (self) {
+        return [[_username retain] autorelease];
+    }
+}
+- (NSString *)displayName {
+    @synchronized (self) {
+        NSString *res = _displayName.length ? _displayName : (_username ?: @"Player");
+        return [[res retain] autorelease];
+    }
+}
+- (NSInteger)playtimePoints {
+    @synchronized (self) {
+        return _playtimePoints;
+    }
+}
+- (NSInteger)playtimeSeconds {
+    @synchronized (self) {
+        return _playtimeSeconds;
+    }
+}
+- (NSInteger)pointsPerMinute {
+    @synchronized (self) {
+        return _pointsPerMinute;
+    }
+}
+- (NSURL *)lastReceiptFileURL {
+    @synchronized (self) {
+        return [[_lastReceiptFileURL retain] autorelease];
+    }
+}
 
 - (void)saveAccountDict:(NSDictionary *)acct pointsPerMin:(NSInteger)ppm {
     if (![acct isKindOfClass:[NSDictionary class]]) return;
-    NSString *tok = [acct objectForKey:@"auth_token"];
-    if (tok.length > 0) {
-        [_authToken release];
-        _authToken = [tok copy];
-    }
-    NSNumber *aid = [acct objectForKey:@"account_id"];
-    if (aid) _accountID = [aid integerValue];
-    NSString *gcid = [acct objectForKey:@"gc_player_id"];
-    if (gcid.length > 0) {
-        [_gcPlayerID release];
-        _gcPlayerID = [gcid copy];
-    }
-    NSString *u = [acct objectForKey:@"username"];
-    if (u.length > 0) {
-        [_username release];
-        _username = [u copy];
-    }
-    NSString *d = [acct objectForKey:@"display_name"];
-    if (d.length > 0) {
-        [_displayName release];
-        _displayName = [d copy];
-    }
-    NSNumber *pts = [acct objectForKey:@"playtime_points"];
-    if (pts) _playtimePoints = [pts integerValue];
-    NSNumber *sec = [acct objectForKey:@"playtime_seconds"];
-    if (sec) _playtimeSeconds = [sec integerValue];
-    if (ppm > 0) _pointsPerMinute = ppm;
+    @synchronized (self) {
+        id tokObj = [acct objectForKey:@"auth_token"];
+        NSString *tok = [tokObj isKindOfClass:[NSString class]] ? (NSString *)tokObj : nil;
+        if (tok.length > 0) {
+            [_authToken release];
+            _authToken = [tok copy];
+        }
+        id aid = [acct objectForKey:@"account_id"];
+        if ([aid isKindOfClass:[NSNumber class]]) _accountID = [aid integerValue];
+        id gidObj = [acct objectForKey:@"gc_player_id"];
+        NSString *gcid = [gidObj isKindOfClass:[NSString class]] ? (NSString *)gidObj : nil;
+        if (gcid.length > 0) {
+            [_gcPlayerID release];
+            _gcPlayerID = [gcid copy];
+        }
+        id uObj = [acct objectForKey:@"username"];
+        NSString *u = [uObj isKindOfClass:[NSString class]] ? (NSString *)uObj : nil;
+        if (u.length > 0) {
+            [_username release];
+            _username = [u copy];
+        }
+        id dObj = [acct objectForKey:@"display_name"];
+        NSString *d = [dObj isKindOfClass:[NSString class]] ? (NSString *)dObj : nil;
+        if (d.length > 0) {
+            [_displayName release];
+            _displayName = [d copy];
+        }
+        id pts = [acct objectForKey:@"playtime_points"];
+        if ([pts isKindOfClass:[NSNumber class]]) _playtimePoints = [pts integerValue];
+        id sec = [acct objectForKey:@"playtime_seconds"];
+        if ([sec isKindOfClass:[NSNumber class]]) _playtimeSeconds = [sec integerValue];
+        if (ppm > 0) _pointsPerMinute = ppm;
 
-    [self persistPrefs];
+        [self persistPrefs];
+    }
     [self updateHUDPill];
 }
 
 - (void)logout {
-    [_authToken release]; _authToken = nil;
-    [_gcPlayerID release]; _gcPlayerID = nil;
-    _accountID = 0;
-    _playtimePoints = 0;
-    _playtimeSeconds = 0;
-    [self persistPrefs];
+    @synchronized (self) {
+        [_authToken release]; _authToken = nil;
+        [_gcPlayerID release]; _gcPlayerID = nil;
+        _accountID = 0;
+        _playtimePoints = 0;
+        _playtimeSeconds = 0;
+        [self persistPrefs];
+    }
     [self updateHUDPill];
 }
 
@@ -1075,6 +1156,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
              method:(NSString *)method
                body:(NSDictionary *)body
          completion:(SFPJSONCallback)completion {
+    NSString *tok = [self authToken];
     NSString *fullURL = [NSString stringWithFormat:@"%@%@", [self serverURL], path];
     NSURL *url = [NSURL URLWithString:fullURL];
     if (!url) {
@@ -1093,8 +1175,8 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
                                       timeoutInterval:12.0];
     [req setHTTPMethod:method];
     [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    if (_authToken.length > 0) {
-        [req setValue:[NSString stringWithFormat:@"Bearer %@", _authToken] forHTTPHeaderField:@"Authorization"];
+    if (tok.length > 0) {
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", tok] forHTTPHeaderField:@"Authorization"];
     }
     if (body) {
         NSData *jsonData = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
@@ -1103,10 +1185,18 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     }
 
     SFPJSONCallback cbCopy = [[completion copy] autorelease];
+    BOOL canClearAuth = (tok.length > 0 && ![path hasPrefix:@"/private/login"] && ![path hasPrefix:@"/private/register"]);
     Class connCls = objc_getClass("NSURLConnection");
     [connCls sendAsynchronousRequest:req queue:_netQueue completionHandler:^(NSURLResponse *resp, NSData *data, NSError *err) {
         NSDictionary *parsed = nil;
         NSError *parseErr = err;
+        BOOL isUnauthorized = NO;
+        if ([resp isKindOfClass:[NSHTTPURLResponse class]]) {
+            NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
+            if (status == 401 && canClearAuth) {
+                isUnauthorized = YES;
+            }
+        }
         if (!err && data.length > 0) {
             id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseErr];
             if ([obj isKindOfClass:[NSDictionary class]]) {
@@ -1114,6 +1204,9 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (isUnauthorized) {
+                [self logout];
+            }
             if (cbCopy) {
                 cbCopy(parsed, parseErr);
             }
@@ -1480,34 +1573,41 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 }
 
 - (void)presentControlPanel {
-    if (_panelVisible) return;
-    UIViewController *host = SFPTopViewController();
-    if (!host || [host isKindOfClass:[SFPLoginViewController class]] || [host isKindOfClass:[SFPControlPanelViewController class]]) {
-        return;
-    }
-    _panelVisible = YES;
-    SFPControlPanelViewController *vc = [[SFPControlPanelViewController alloc] init];
-    vc.modalPresentationStyle = UIModalPresentationFormSheet;
-    [host presentViewController:vc animated:YES completion:^{
-        _panelVisible = NO;
-    }];
-    [vc release];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (_panelVisible) return;
+        UIViewController *host = SFPTopViewController();
+        if (!host || [host isKindOfClass:[SFPLoginViewController class]] || [host isKindOfClass:[SFPControlPanelViewController class]]) {
+            return;
+        }
+        _panelVisible = YES;
+        SFPControlPanelViewController *vc = [[SFPControlPanelViewController alloc] init];
+        vc.modalPresentationStyle = UIModalPresentationFormSheet;
+        [host presentViewController:vc animated:YES completion:^{
+            _panelVisible = NO;
+        }];
+        [vc release];
+    });
 }
 
 - (void (^)(UIViewController *, NSError *))storedGCAuthHandler {
-    return _storedGCAuthHandler;
+    @synchronized (self) {
+        return [[_storedGCAuthHandler retain] autorelease];
+    }
 }
 
 - (void)setStoredGCAuthHandler:(void (^)(UIViewController *, NSError *))handler {
-    [_storedGCAuthHandler release];
-    _storedGCAuthHandler = [handler copy];
+    @synchronized (self) {
+        [_storedGCAuthHandler release];
+        _storedGCAuthHandler = [handler copy];
+    }
 }
 
 - (void)notifyGCAuthStateChanged {
-    if (_storedGCAuthHandler && [self isLoggedIn]) {
-        void (^h)(UIViewController *, NSError *) = [[_storedGCAuthHandler copy] autorelease];
+    void (^h)(UIViewController *, NSError *) = [self storedGCAuthHandler];
+    if (h && [self isLoggedIn]) {
+        void (^hCopy)(UIViewController *, NSError *) = [[h copy] autorelease];
         dispatch_async(dispatch_get_main_queue(), ^{
-            h(nil, nil);
+            hCopy(nil, nil);
         });
     }
 }
@@ -1539,6 +1639,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
 - (void)finishStoreTransaction:(SKPaymentTransaction *)tx {
     if (!tx) return;
+    [[tx retain] autorelease];
     @synchronized (_activeTransactions) {
         [_activeTransactions removeObject:tx];
     }
@@ -1547,9 +1648,10 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         obsCopy = [[NSArray alloc] initWithArray:_storeObservers];
     }
     SKPaymentQueue *q = [SKPaymentQueue defaultQueue];
+    NSArray *removedList = [NSArray arrayWithObject:tx];
     for (id<SKPaymentTransactionObserver> obs in obsCopy) {
         if ([obs respondsToSelector:@selector(paymentQueue:removedTransactions:)]) {
-            [obs paymentQueue:q removedTransactions:[NSArray arrayWithObject:tx]];
+            [obs paymentQueue:q removedTransactions:removedList];
         }
     }
     [obsCopy release];
@@ -1586,12 +1688,19 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
 - (void)handleStoreProductsRequest:(SKProductsRequest *)req productIDs:(NSSet *)pids {
     NSArray *pidArray = pids ? [pids allObjects] : [NSArray array];
+    NSString *tok = [self authToken];
     NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
-                          _authToken ?: @"", @"token",
+                          tok ?: @"", @"token",
                           pidArray, @"product_ids",
                           nil];
     [self requestPath:@"/private/store/catalog" method:@"POST" body:body completion:^(NSDictionary *json, NSError *err) {
+        if (objc_getAssociatedObject(req, &kSFPCancelledRequestKey) != nil) {
+            return;
+        }
         id<SKProductsRequestDelegate> del = [req delegate];
+        if (!del) {
+            return;
+        }
         if (err || !json || ![[json objectForKey:@"ok"] boolValue]) {
             if ([del respondsToSelector:@selector(request:didFailWithError:)]) {
                 NSError *outErr = err ?: [NSError errorWithDomain:@"SFPPlaytimeStore" code:-2 userInfo:nil];
@@ -1600,14 +1709,17 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
             return;
         }
 
-        NSNumber *bal = [json objectForKey:@"balance"];
-        if (bal && [self isLoggedIn]) {
-            _playtimePoints = [bal integerValue];
-            [self persistPrefs];
+        id bal = [json objectForKey:@"balance"];
+        if ([bal isKindOfClass:[NSNumber class]] && [self isLoggedIn]) {
+            @synchronized (self) {
+                _playtimePoints = [bal integerValue];
+                [self persistPrefs];
+            }
             [self updateHUDPill];
         }
 
-        NSArray *rawProds = [json objectForKey:@"products"];
+        id rawProdsObj = [json objectForKey:@"products"];
+        NSArray *rawProds = [rawProdsObj isKindOfClass:[NSArray class]] ? (NSArray *)rawProdsObj : nil;
         NSMutableArray *skProds = [NSMutableArray arrayWithCapacity:[rawProds count]];
         for (NSDictionary *d in rawProds) {
             if (![d isKindOfClass:[NSDictionary class]]) continue;
@@ -1877,7 +1989,8 @@ static BOOL SFPHasDownloadedDataPushDLC(void) {
     [[SFPPrivateManager shared] handleStoreProductsRequest:self productIDs:pids];
 }
 - (void)sfp_cancel {
-    // No-op: handled cleanly by private server request
+    objc_setAssociatedObject(self, &kSFPCancelledRequestKey, [NSNumber numberWithBool:YES], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [self setDelegate:nil];
 }
 @end
 
@@ -1958,7 +2071,7 @@ static BOOL SFPHasDownloadedDataPushDLC(void) {
         }];
         return;
     }
-    [[SFPPrivateManager shared] presentLoginFrom:SFPTopViewController() completion:^(BOOL loggedIn) {
+    [[SFPPrivateManager shared] presentLoginFrom:nil completion:^(BOOL loggedIn) {
         if (cbCopy) {
             NSError *err = loggedIn ? nil : [NSError errorWithDomain:GKErrorDomain code:GKErrorCancelled userInfo:nil];
             cbCopy(err);
@@ -2066,8 +2179,11 @@ typedef CFIndex (*SFPCFHTTPMessageGetResponseStatusCodeFn)(CFHTTPMessageRef resp
 
 static SFPCFReadStreamCreateForHTTPRequestFn sOrigCFReadStreamCreateForHTTPRequest = NULL;
 static SFPCFHTTPMessageGetResponseStatusCodeFn sOrigCFHTTPMessageGetResponseStatusCode = NULL;
-static volatile CFAbsoluteTime sLastDLCHitTime = 0.0;
-static volatile CFAbsoluteTime sLastProgressUpdate = 0.0;
+static pthread_mutex_t sSFPDLMutex = PTHREAD_MUTEX_INITIALIZER;
+static CFAbsoluteTime sLastDLCHitTime = 0.0;
+static CFAbsoluteTime sLastProgressUpdate = 0.0;
+static long long sCurrentDLTotal = 0;
+static long long sCurrentDLHighWater = 0;
 
 static void SFPPostHUDStatusC(const char *cstr, double duration, BOOL isError) {
     if (!cstr || !cstr[0]) return;
@@ -2097,7 +2213,11 @@ static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc
                     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
                     size_t plen = strlen(pathBuf);
                     if (strstr(pathBuf, "/fm-0036/manifest") != NULL) {
+                        pthread_mutex_lock(&sSFPDLMutex);
                         sLastDLCHitTime = now;
+                        sCurrentDLTotal = 0;
+                        sCurrentDLHighWater = 0;
+                        pthread_mutex_unlock(&sSFPDLMutex);
                         SFPPostHUDStatusC("DLC Check...", 4.0, NO);
                     } else if (strstr(pathBuf, "/fm-0036/") != NULL &&
                                plen >= 4 &&
@@ -2105,8 +2225,11 @@ static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc
                                pathBuf[plen - 3] == 'b' &&
                                pathBuf[plen - 2] == 'i' &&
                                pathBuf[plen - 1] == 'n') {
+                        pthread_mutex_lock(&sSFPDLMutex);
                         sLastDLCHitTime = now;
-                        if ((now - sLastProgressUpdate) > 0.6) {
+                        BOOL showFetch = ((now - sLastProgressUpdate) > 0.6 && sCurrentDLHighWater == 0);
+                        pthread_mutex_unlock(&sSFPDLMutex);
+                        if (showFetch) {
                             SFPPostHUDStatusC("DLC Fetching...", 4.0, NO);
                         }
                     } else if (strstr(pathBuf, "/cloudsave/upload/") != NULL) {
@@ -2114,10 +2237,13 @@ static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc
                     } else if (strstr(pathBuf, "/cloudsave/download/") != NULL &&
                                strstr(pathBuf, "legacy_p") == NULL) {
                         SFPPostHUDStatusC("Cloud Loading...", 3.0, NO);
-                    } else if (strstr(pathBuf, "/CC_Sync.php") != NULL &&
-                               (now - sSFPLaunchTime) < 20.0 &&
-                               (now - sLastDLCHitTime) > 3.0) {
-                        SFPPostHUDStatusC("Syncing...", 3.0, NO);
+                    } else if (strstr(pathBuf, "/CC_Sync.php") != NULL) {
+                        pthread_mutex_lock(&sSFPDLMutex);
+                        BOOL recentDL = ((now - sLastDLCHitTime) <= 3.0);
+                        pthread_mutex_unlock(&sSFPDLMutex);
+                        if ((now - sSFPLaunchTime) < 20.0 && !recentDL) {
+                            SFPPostHUDStatusC("Syncing...", 3.0, NO);
+                        }
                     }
                 }
                 CFRelease(pathCF);
@@ -2134,7 +2260,11 @@ static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response)
         : 0;
     if (response) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-        if ((now - sLastDLCHitTime) < 15.0) {
+        pthread_mutex_lock(&sSFPDLMutex);
+        CFAbsoluteTime lastHit = sLastDLCHitTime;
+        pthread_mutex_unlock(&sSFPDLMutex);
+
+        if ((now - lastHit) < 15.0) {
             CFStringRef cr = CFHTTPMessageCopyHeaderFieldValue(response, CFSTR("Content-Range"));
             if (cr) {
                 char buf[128];
@@ -2144,12 +2274,29 @@ static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response)
                         long long done = end + 1;
                         if (done < 0) done = 0;
                         if (done > total) done = total;
-                        int pct = (int)((done * 100LL) / total);
+
+                        BOOL shouldEmit = NO;
+                        long long emitDone = 0;
+                        pthread_mutex_lock(&sSFPDLMutex);
+                        if (total != sCurrentDLTotal || (now - sLastProgressUpdate) > 10.0) {
+                            sCurrentDLTotal = total;
+                            sCurrentDLHighWater = 0;
+                        }
+                        if (done >= sCurrentDLHighWater) {
+                            sCurrentDLHighWater = done;
+                        }
+                        emitDone = sCurrentDLHighWater;
+                        int pct = (int)((emitDone * 100LL) / total);
                         if (pct < 0) pct = 0;
                         if (pct > 100) pct = 100;
                         if (pct >= 100 || (now - sLastProgressUpdate) >= 0.25) {
                             sLastProgressUpdate = now;
-                            double doneMB = (double)done / 1048576.0;
+                            shouldEmit = YES;
+                        }
+                        pthread_mutex_unlock(&sSFPDLMutex);
+
+                        if (shouldEmit) {
+                            double doneMB = (double)emitDone / 1048576.0;
                             double totalMB = (double)total / 1048576.0;
                             char msgBuf[96];
                             if (totalMB >= 2.0) {
@@ -2162,7 +2309,7 @@ static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response)
                     }
                 }
                 CFRelease(cr);
-            } else if (code >= 400 && code != 404 && (now - sLastDLCHitTime) < 5.0) {
+            } else if (code >= 400 && code != 404 && (now - lastHit) < 5.0) {
                 char msgBuf[64];
                 snprintf(msgBuf, sizeof(msgBuf), "DLC HTTP %ld", (long)code);
                 SFPPostHUDStatusC(msgBuf, 4.0, YES);

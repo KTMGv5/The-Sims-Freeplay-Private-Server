@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import math
+import os
+import re
+import secrets
 import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
 from sfp_server import __version__
 from sfp_server.config import GAME_DOMAINS, ServerSettings
 from sfp_server.storage import ServerStorage
+from sfp_server.vpn.routes import require_local_access
 
 _UI_HTML_PATH = Path(__file__).resolve().parent / "ui.html"
+_SAFE_SLOT_KEY_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
 
 # Known stock v5.26.1 DLC pack metadata (MD5s of dist/assets/asset_list_*.txt)
 STOCK_5261_PACKS: tuple[dict[str, Any], ...] = (
@@ -181,7 +189,7 @@ def _enrich_member(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRouter:
-    router = APIRouter(tags=["admin"])
+    router = APIRouter(tags=["admin"], dependencies=[Depends(require_local_access)])
 
     @router.get("/admin", response_class=HTMLResponse)
     @router.get("/admin/", response_class=HTMLResponse)
@@ -235,8 +243,12 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         if body.unfreeze:
             cfg.frozen_unix_time = None
         if body.frozen_unix_time is not None:
+            if not math.isfinite(body.frozen_unix_time) or body.frozen_unix_time < 0:
+                raise HTTPException(status_code=400, detail="frozen_unix_time must be a finite non-negative number")
             cfg.frozen_unix_time = body.frozen_unix_time
         if body.time_offset_seconds is not None:
+            if not math.isfinite(body.time_offset_seconds):
+                raise HTTPException(status_code=400, detail="time_offset_seconds must be a finite number")
             cfg.time_offset_seconds = body.time_offset_seconds
         return {
             "server_time": cfg.current_server_time(),
@@ -247,11 +259,15 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
     @router.post("/admin/config")
     async def admin_update_config(body: ConfigUpdateRequest) -> dict[str, Any]:
         if body.app_upgrade_mode is not None:
+            if body.app_upgrade_mode not in (0, 1, 2):
+                raise HTTPException(status_code=400, detail="app_upgrade_mode must be 0, 1, or 2")
             cfg.app_upgrade_mode = body.app_upgrade_mode
-        if body.routing_mode in ("multi_domain", "single_host"):
+        if body.routing_mode is not None:
+            if body.routing_mode not in ("multi_domain", "single_host"):
+                raise HTTPException(status_code=400, detail="routing_mode must be multi_domain or single_host")
             cfg.routing_mode = body.routing_mode  # type: ignore[assignment]
         if body.public_base_url is not None:
-            cfg.public_base_url = body.public_base_url
+            cfg.public_base_url = body.public_base_url.strip()
         return {
             "app_upgrade_mode": cfg.app_upgrade_mode,
             "routing_mode": cfg.routing_mode,
@@ -314,16 +330,14 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         members = storage.list_members()
         if not members:
             raise HTTPException(status_code=400, detail="No registered players to broadcast to.")
-        created = [
-            storage.create_adhoc_gift(
-                member_id=int(m["member_id"]),
-                reward_spec=spec,
-                title=body.title or "Server-Wide Gift",
-                message=body.message or "Enjoy your rewards!",
-            )
-            for m in members
-        ]
-        return {"count": len(created), "gifts": created}
+        member_ids = [int(m["member_id"]) for m in members]
+        count = storage.create_adhoc_gifts_bulk(
+            member_ids,
+            reward_spec=spec,
+            title=body.title or "Server-Wide Gift",
+            message=body.message or "Enjoy your rewards!",
+        )
+        return {"count": count}
 
     @router.post("/admin/gifts/{gift_id}/requeue")
     async def requeue_gift(gift_id: int) -> dict[str, Any]:
@@ -376,8 +390,12 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         save = storage.get_cloud_save_by_id(save_id)
         if save is None:
             raise HTTPException(status_code=404, detail=f"Save {save_id} not found")
-        path = Path(save["file_path"])
-        if not path.is_file():
+        saves_root = (cfg.data_dir / "saves").resolve()
+        try:
+            path = Path(save["file_path"]).resolve()
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=404, detail="Invalid save file path") from exc
+        if not path.is_relative_to(saves_root) or not path.is_file():
             raise HTTPException(status_code=404, detail="Save file missing on disk")
         fname = f"sfp-member-{save['member_id']}-{save['slot_key']}.sav"
         return FileResponse(path=path, filename=fname, media_type="application/octet-stream")
@@ -389,24 +407,43 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
             raise HTTPException(status_code=404, detail=f"Save {save_id} not found")
         if storage.get_member(body.target_member_id) is None:
             raise HTTPException(status_code=404, detail=f"Target member {body.target_member_id} not found")
-        src_path = Path(src["file_path"])
-        if not src_path.is_file():
+        saves_root = (cfg.data_dir / "saves").resolve()
+        try:
+            src_path = Path(src["file_path"]).resolve()
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=404, detail="Invalid source save path") from exc
+        if not src_path.is_relative_to(saves_root) or not src_path.is_file():
             raise HTTPException(status_code=404, detail="Source save file missing on disk")
 
         target_slot = (body.target_slot_key or src["slot_key"]).strip() or "ios"
-        dest_dir = cfg.data_dir / "saves" / str(body.target_member_id)
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = dest_dir / f"{target_slot}.sav"
-        shutil.copyfile(src_path, dest_path)
+        if target_slot in (".", "..") or not _SAFE_SLOT_KEY_RE.match(target_slot):
+            raise HTTPException(status_code=400, detail="Invalid target_slot_key")
+        dest_dir = (saves_root / str(body.target_member_id)).resolve()
+        dest_path = (dest_dir / f"{target_slot}.sav").resolve()
+        if not dest_path.is_relative_to(saves_root):
+            raise HTTPException(status_code=400, detail="Invalid target save path")
+        if src_path == dest_path:
+            raise HTTPException(status_code=400, detail="Source and destination save slot are identical")
 
-        import json
+        def _atomic_clone() -> int:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = dest_dir / f".{target_slot}.sav.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            shutil.copyfile(src_path, tmp_path)
+            os.replace(tmp_path, dest_path)
+            return dest_path.stat().st_size
 
-        extra_meta = json.loads(src.get("meta_json") or "{}")
+        dest_size = await asyncio.to_thread(_atomic_clone)
+        try:
+            extra_meta = json.loads(src.get("meta_json") or "{}")
+            if not isinstance(extra_meta, dict):
+                extra_meta = {}
+        except ValueError:
+            extra_meta = {}
         cloned = storage.upsert_cloud_save(
             member_id=body.target_member_id,
             slot_key=target_slot,
             file_path=str(dest_path),
-            size_bytes=dest_path.stat().st_size,
+            size_bytes=dest_size,
             md5_hex=src["md5_hex"],
             device_name=src["device_name"] or f"Cloned from #{src['member_id']}",
             uploaded_header=src["uploaded_header"],
@@ -420,9 +457,13 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         removed = storage.delete_cloud_save(save_id)
         if removed is None:
             raise HTTPException(status_code=404, detail=f"Save {save_id} not found")
-        path = Path(removed["file_path"])
-        if path.is_file():
-            path.unlink(missing_ok=True)
+        saves_root = (cfg.data_dir / "saves").resolve()
+        try:
+            path = Path(removed["file_path"]).resolve()
+            if path.is_relative_to(saves_root) and path.is_file():
+                path.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            pass
         return {"deleted": True, "save_id": save_id}
 
     # ------------------------------------------------------------------
@@ -441,14 +482,17 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
     async def update_private_account(
         account_id: int, body: PrivateAccountUpdateRequest
     ) -> dict[str, Any]:
-        updated = storage.update_private_account(
-            account_id,
-            display_name=body.display_name,
-            playtime_points=body.playtime_points,
-            delta_points=body.delta_points,
-            new_password=body.new_password,
-            member_id=body.member_id,
-        )
+        try:
+            updated = storage.update_private_account(
+                account_id,
+                display_name=body.display_name,
+                playtime_points=body.playtime_points,
+                delta_points=body.delta_points,
+                new_password=body.new_password,
+                member_id=body.member_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Account {account_id} not found")
         return {"account": updated}

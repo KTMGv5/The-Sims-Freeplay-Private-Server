@@ -13,13 +13,76 @@
  *   gcc -O3 -march=native -shared -fPIC -o _pvrtc.so _pvrtc.c -lm
  */
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 
+/* Unsigned 32-bit FNV-1 hash (multiply then XOR), matching Firemonkeys SBIN chunk CRCs. */
+uint32_t fnv1_32_buf(const uint8_t *data, size_t len) {
+    uint32_t h = 0x811C9DC5u;
+    if (!data) return h;
+    for (size_t i = 0; i < len; i++) {
+        h = (h * 0x01000193u) ^ (uint32_t)data[i];
+    }
+    return h;
+}
+
+/* Auto-detecting RGBA8888 premultiplication matching converter._ensure_premultiplied_rgba. */
+void premultiply_rgba_buf(const uint8_t *src, uint8_t *dst, size_t npixels) {
+    if (!src || !dst || npixels == 0) return;
+    int needs_premul = 0;
+    for (size_t i = 0; i < npixels; i++) {
+        const uint8_t *p = src + i * 4;
+        uint8_t a = p[3];
+        if (a > 0 && a < 255 && (p[0] > a + 2 || p[1] > a + 2 || p[2] > a + 2)) {
+            needs_premul = 1;
+            break;
+        }
+    }
+    if (needs_premul) {
+        for (size_t i = 0; i < npixels; i++) {
+            const uint8_t *p = src + i * 4;
+            uint8_t *q = dst + i * 4;
+            uint8_t a = p[3];
+            if (a == 0) {
+                q[0] = 0; q[1] = 0; q[2] = 0; q[3] = 0;
+            } else if (a == 255) {
+                q[0] = p[0]; q[1] = p[1]; q[2] = p[2]; q[3] = 255;
+            } else {
+                q[0] = (uint8_t)(((uint32_t)p[0] * a + 127u) / 255u);
+                q[1] = (uint8_t)(((uint32_t)p[1] * a + 127u) / 255u);
+                q[2] = (uint8_t)(((uint32_t)p[2] * a + 127u) / 255u);
+                q[3] = a;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < npixels; i++) {
+            const uint8_t *p = src + i * 4;
+            uint8_t *q = dst + i * 4;
+            uint8_t a = p[3];
+            if (a == 0) {
+                q[0] = 0; q[1] = 0; q[2] = 0; q[3] = 0;
+            } else if (a == 255) {
+                q[0] = p[0]; q[1] = p[1]; q[2] = p[2]; q[3] = 255;
+            } else {
+                q[0] = p[0] > a ? a : p[0];
+                q[1] = p[1] > a ? a : p[1];
+                q[2] = p[2] > a ? a : p[2];
+                q[3] = a;
+            }
+        }
+    }
+}
+
 static inline int clampi(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline int round_u8_f(float x) {
+    int v = x >= 0.0f ? (int)(x + 0.5f) : (int)(x - 0.5f);
+    return v < 0 ? 0 : (v > 255 ? 255 : v);
 }
 
 static inline float clampf(float v, float lo, float hi) {
@@ -90,10 +153,10 @@ static inline void decode_color_b(uint32_t cb16, uint8_t out[4]) {
 }
 
 static inline uint32_t encode_color_a(float r, float g, float b, float a, int allow_alpha) {
-    int ri = clampi((int)lroundf(r), 0, 255);
-    int gi = clampi((int)lroundf(g), 0, 255);
-    int bi = clampi((int)lroundf(b), 0, 255);
-    int ai = clampi((int)lroundf(a), 0, 255);
+    int ri = round_u8_f(r);
+    int gi = round_u8_f(g);
+    int bi = round_u8_f(b);
+    int ai = round_u8_f(a);
     if (!allow_alpha || ai >= 247) {
         uint32_t r5 = (uint32_t)((ri * 31 + 127) / 255);
         uint32_t g5 = (uint32_t)((gi * 31 + 127) / 255);
@@ -109,10 +172,10 @@ static inline uint32_t encode_color_a(float r, float g, float b, float a, int al
 }
 
 static inline uint32_t encode_color_b(float r, float g, float b, float a, int allow_alpha) {
-    int ri = clampi((int)lroundf(r), 0, 255);
-    int gi = clampi((int)lroundf(g), 0, 255);
-    int bi = clampi((int)lroundf(b), 0, 255);
-    int ai = clampi((int)lroundf(a), 0, 255);
+    int ri = round_u8_f(r);
+    int gi = round_u8_f(g);
+    int bi = round_u8_f(b);
+    int ai = round_u8_f(a);
     if (!allow_alpha || ai >= 247) {
         uint32_t r5 = (uint32_t)((ri * 31 + 127) / 255);
         uint32_t g5 = (uint32_t)((gi * 31 + 127) / 255);
@@ -127,38 +190,6 @@ static inline uint32_t encode_color_b(float r, float g, float b, float a, int al
     }
 }
 
-/* Bilinearly sample low-res endpoint plane (bw x bh, 4 channels each) at pixel (x, y). */
-static inline void sample_bilinear(
-    const float *plane,
-    int bw, int bh,
-    int x, int y,
-    float out[4]
-) {
-    int xm = x - 2;
-    int ym = y - 2;
-    int bx0 = (xm >> 2) & (bw - 1);
-    int by0 = (ym >> 2) & (bh - 1);
-    int bx1 = (bx0 + 1) & (bw - 1);
-    int by1 = (by0 + 1) & (bh - 1);
-    int fx = xm & 3;
-    int fy = ym & 3;
-
-    float w00 = (float)((4 - fx) * (4 - fy)) * 0.0625f;
-    float w10 = (float)(fx * (4 - fy)) * 0.0625f;
-    float w01 = (float)((4 - fx) * fy) * 0.0625f;
-    float w11 = (float)(fx * fy) * 0.0625f;
-
-    const float *p00 = plane + ((by0 * bw + bx0) << 2);
-    const float *p10 = plane + ((by0 * bw + bx1) << 2);
-    const float *p01 = plane + ((by1 * bw + bx0) << 2);
-    const float *p11 = plane + ((by1 * bw + bx1) << 2);
-
-    out[0] = w00 * p00[0] + w10 * p10[0] + w01 * p01[0] + w11 * p11[0];
-    out[1] = w00 * p00[1] + w10 * p10[1] + w01 * p01[1] + w11 * p11[1];
-    out[2] = w00 * p00[2] + w10 * p10[2] + w01 * p01[2] + w11 * p11[2];
-    out[3] = w00 * p00[3] + w10 * p10[3] + w01 * p01[3] + w11 * p11[3];
-}
-
 static inline float dist4(const float a[4], const uint8_t b[4], int use_alpha) {
     float dr = a[0] - (float)b[0];
     float dg = a[1] - (float)b[1];
@@ -171,12 +202,78 @@ static inline float dist4(const float a[4], const uint8_t b[4], int use_alpha) {
     return d;
 }
 
+static void build_bilinear_plane(
+    const float *plane,
+    int bw, int bh,
+    int width, int height,
+    float *up
+) {
+    for (int y = 0; y < height; y++) {
+        int ym = y - 2;
+        int by0 = (ym >> 2) & (bh - 1);
+        int by1 = (by0 + 1) & (bh - 1);
+        int fy = ym & 3;
+        float wy0 = (float)(4 - fy) * 0.25f;
+        float wy1 = (float)fy * 0.25f;
+
+        float *row_out = up + (size_t)y * width * 4;
+        for (int bx0 = 0; bx0 < bw; bx0++) {
+            int bx1 = (bx0 + 1) & (bw - 1);
+            const float *p00 = plane + ((by0 * bw + bx0) << 2);
+            const float *p10 = plane + ((by0 * bw + bx1) << 2);
+            const float *p01 = plane + ((by1 * bw + bx0) << 2);
+            const float *p11 = plane + ((by1 * bw + bx1) << 2);
+
+            float v0[4], dv[4];
+            for (int c = 0; c < 4; c++) {
+                float left = wy0 * p00[c] + wy1 * p01[c];
+                float right = wy0 * p10[c] + wy1 * p11[c];
+                v0[c] = left;
+                dv[c] = (right - left) * 0.25f;
+            }
+            for (int fx = 0; fx < 4; fx++) {
+                int x = (bx0 * 4 + 2 + fx) & (width - 1);
+                float *dst = row_out + x * 4;
+                dst[0] = v0[0] + (float)fx * dv[0];
+                dst[1] = v0[1] + (float)fx * dv[1];
+                dst[2] = v0[2] + (float)fx * dv[2];
+                dst[3] = v0[3] + (float)fx * dv[3];
+            }
+        }
+    }
+}
+
+static inline uint32_t pick_mod_1d(
+    const float a_up[4],
+    const float b_up[4],
+    const uint8_t px[4],
+    int use_alpha
+) {
+    float d0 = b_up[0] - a_up[0];
+    float d1 = b_up[1] - a_up[1];
+    float d2 = b_up[2] - a_up[2];
+    float d3 = use_alpha ? (b_up[3] - a_up[3]) : 0.0f;
+    float den = d0 * d0 + d1 * d1 + d2 * d2 + (use_alpha ? 2.0f * d3 * d3 : 0.0f);
+    if (den <= 1e-6f) {
+        return 0u;
+    }
+    float num = ((float)px[0] - a_up[0]) * d0
+              + ((float)px[1] - a_up[1]) * d1
+              + ((float)px[2] - a_up[2]) * d2
+              + (use_alpha ? 2.0f * ((float)px[3] - a_up[3]) * d3 : 0.0f);
+    float proj = num / den;
+    if (proj < 0.1875f) return 0u;
+    if (proj < 0.5000f) return 1u;
+    if (proj < 0.8125f) return 2u;
+    return 3u;
+}
+
 /*
- * Encode an RGBA8888 image (width x height, both powers of 2, >= 8) into PVRTC1 4bpp.
+ * Encode an RGBA8888 image (square, width == height, power of 2 >= 8) into PVRTC1 4bpp.
  *
  * rgba:      width * height * 4 bytes (top-down R,G,B,A)
  * width:     power of 2 >= 8
- * height:    power of 2 >= 8
+ * height:    must equal width (square PowerVR SGX constraint & Morton addressing)
  * has_alpha: 0 for RGB (0x7c), 1 for RGBA (0x7d)
  * out_bytes: caller-allocated buffer of (width * height) / 2 bytes
  *
@@ -189,8 +286,8 @@ int encode_pvrtc_4bpp(
     int has_alpha,
     uint8_t *out_bytes
 ) {
-    if (!rgba || !out_bytes || width < 8 || height < 8) return -1;
-    if ((width & (width - 1)) != 0 || (height & (height - 1)) != 0) return -1;
+    if (!rgba || !out_bytes || width < 8 || width != height) return -1;
+    if ((width & (width - 1)) != 0) return -1;
 
     int bw = width >> 2;
     int bh = height >> 2;
@@ -201,13 +298,13 @@ int encode_pvrtc_4bpp(
     float *colB = (float *)malloc((size_t)nblocks * 4 * sizeof(float));
     uint32_t *ca15_arr = (uint32_t *)malloc((size_t)nblocks * sizeof(uint32_t));
     uint32_t *cb16_arr = (uint32_t *)malloc((size_t)nblocks * sizeof(uint32_t));
-    uint8_t *mod_mode = (uint8_t *)calloc((size_t)nblocks, 1);
     float *t_map = (float *)malloc((size_t)npix * sizeof(float));
-    uint8_t *m_map = (uint8_t *)malloc((size_t)npix);
+    float *A_up = (float *)malloc((size_t)npix * 4 * sizeof(float));
+    float *B_up = (float *)malloc((size_t)npix * 4 * sizeof(float));
 
-    if (!colA || !colB || !ca15_arr || !cb16_arr || !mod_mode || !t_map || !m_map) {
+    if (!colA || !colB || !ca15_arr || !cb16_arr || !t_map || !A_up || !B_up) {
         free(colA); free(colB); free(ca15_arr); free(cb16_arr);
-        free(mod_mode); free(t_map); free(m_map);
+        free(t_map); free(A_up); free(B_up);
         return -1;
     }
 
@@ -235,7 +332,7 @@ int encode_pvrtc_4bpp(
             }
             for (int c = 0; c < 4; c++) mean[c] *= (1.0f / 16.0f);
 
-            /* Dominant axis via power iteration on 4x4 covariance (2 steps). */
+            /* Dominant axis via power iteration on 4x4 covariance (3 steps). */
             float axis[4] = {0.5f, 0.7f, 0.3f, has_alpha ? 0.5f : 0.0f};
             for (int it = 0; it < 3; it++) {
                 float nxt[4] = {0, 0, 0, 0};
@@ -290,39 +387,21 @@ int encode_pvrtc_4bpp(
 
     static const float MOD_T[4] = {0.0f, 0.375f, 0.625f, 1.0f};
 
+    /* Precompute upsampled bilinear planes once; maintained incrementally in Stage 2b. */
+    build_bilinear_plane(colA, bw, bh, width, height, A_up);
+    build_bilinear_plane(colB, bw, bh, width, height, B_up);
+
     /* Stage 2: Iterative modulation selection + bilinear 2x2 least-squares endpoint refinement. */
     int iters = (width <= 256) ? 4 : 3;
     for (int iter = 0; iter < iters; iter++) {
-        /* 2a. Optimal modulation per pixel against current bilinear A/B planes. */
-        for (int y = 0; y < height; y++) {
-            for (int x = 0; x < width; x++) {
-                float a_up[4], b_up[4];
-                sample_bilinear(colA, bw, bh, x, y, a_up);
-                sample_bilinear(colB, bw, bh, x, y, b_up);
-                const uint8_t *p = rgba + (y * width + x) * 4;
-                uint8_t px[4] = {p[0], p[1], p[2], has_alpha ? p[3] : 255u};
-
-                float best_err = 1e30f;
-                int best_m = 0;
-                for (int m = 0; m < 4; m++) {
-                    float t = MOD_T[m];
-                    float s = 1.0f - t;
-                    float cand[4] = {
-                        s * a_up[0] + t * b_up[0],
-                        s * a_up[1] + t * b_up[1],
-                        s * a_up[2] + t * b_up[2],
-                        s * a_up[3] + t * b_up[3]
-                    };
-                    float err = dist4(cand, px, has_alpha);
-                    if (err < best_err) {
-                        best_err = err;
-                        best_m = m;
-                    }
-                }
-                int pi = y * width + x;
-                m_map[pi] = (uint8_t)best_m;
-                t_map[pi] = MOD_T[best_m];
-            }
+        /* 2a. Optimal modulation per pixel via 1D projection onto current A_up/B_up. */
+        for (int pi = 0; pi < npix; pi++) {
+            const float *a_up = A_up + (size_t)pi * 4;
+            const float *b_up = B_up + (size_t)pi * 4;
+            const uint8_t *p = rgba + (size_t)pi * 4;
+            uint8_t px[4] = {p[0], p[1], p[2], has_alpha ? p[3] : 255u};
+            uint32_t best_m = pick_mod_1d(a_up, b_up, px, has_alpha);
+            t_map[pi] = MOD_T[best_m];
         }
 
         /* 2b. Gauss-Seidel bilinear 2x2 least-squares refinement of (colA, colB) per block. */
@@ -342,16 +421,16 @@ int encode_pvrtc_4bpp(
                 for (int dy = -3; dy <= 3; dy++) {
                     int wy = 4 - (dy < 0 ? -dy : dy);
                     int y = (cy + dy) & (height - 1);
+                    int row_base = y * width;
                     for (int dx = -3; dx <= 3; dx++) {
                         int wx = 4 - (dx < 0 ? -dx : dx);
                         int x = (cx + dx) & (width - 1);
                         float w = (float)(wx * wy) * 0.0625f;
 
-                        float a_up[4], b_up[4];
-                        sample_bilinear(colA, bw, bh, x, y, a_up);
-                        sample_bilinear(colB, bw, bh, x, y, b_up);
+                        int pi = row_base + x;
+                        const float *a_up = A_up + (size_t)pi * 4;
+                        const float *b_up = B_up + (size_t)pi * 4;
 
-                        int pi = y * width + x;
                         float t = t_map[pi];
                         float s = 1.0f - t;
                         float u = w * s;
@@ -361,7 +440,7 @@ int encode_pvrtc_4bpp(
                         suv += u * v;
                         svv += v * v;
 
-                        const uint8_t *p = rgba + pi * 4;
+                        const uint8_t *p = rgba + (size_t)pi * 4;
                         float px[4] = {(float)p[0], (float)p[1], (float)p[2], has_alpha ? (float)p[3] : 255.0f};
                         for (int c = 0; c < 4; c++) {
                             float other = s * (a_up[c] - w * curA[c]) + t * (b_up[c] - w * curB[c]);
@@ -387,9 +466,38 @@ int encode_pvrtc_4bpp(
                     uint8_t da[4], db[4];
                     decode_color_a(ca, da);
                     decode_color_b(cb, db);
-                    for (int c = 0; c < 4; c++) {
-                        curA[c] = (float)da[c];
-                        curB[c] = (float)db[c];
+
+                    float dA[4] = {
+                        (float)da[0] - curA[0], (float)da[1] - curA[1],
+                        (float)da[2] - curA[2], (float)da[3] - curA[3]
+                    };
+                    float dB[4] = {
+                        (float)db[0] - curB[0], (float)db[1] - curB[1],
+                        (float)db[2] - curB[2], (float)db[3] - curB[3]
+                    };
+                    if (dA[0] != 0.0f || dA[1] != 0.0f || dA[2] != 0.0f || dA[3] != 0.0f ||
+                        dB[0] != 0.0f || dB[1] != 0.0f || dB[2] != 0.0f || dB[3] != 0.0f) {
+                        for (int c = 0; c < 4; c++) {
+                            curA[c] = (float)da[c];
+                            curB[c] = (float)db[c];
+                        }
+                        for (int dy = -3; dy <= 3; dy++) {
+                            int wy = 4 - (dy < 0 ? -dy : dy);
+                            int y = (cy + dy) & (height - 1);
+                            int row_base = y * width;
+                            for (int dx = -3; dx <= 3; dx++) {
+                                int wx = 4 - (dx < 0 ? -dx : dx);
+                                int x = (cx + dx) & (width - 1);
+                                float w = (float)(wx * wy) * 0.0625f;
+                                size_t off4 = (size_t)(row_base + x) * 4;
+                                float *a_up = A_up + off4;
+                                float *b_up = B_up + off4;
+                                for (int c = 0; c < 4; c++) {
+                                    a_up[c] += w * dA[c];
+                                    b_up[c] += w * dB[c];
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -406,19 +514,19 @@ int encode_pvrtc_4bpp(
 
             for (int py = 0; py < 4; py++) {
                 int y = by * 4 + py;
+                int row_base = y * width;
                 for (int px_i = 0; px_i < 4; px_i++) {
                     int x = bx * 4 + px_i;
-                    float a_up[4], b_up[4];
-                    sample_bilinear(colA, bw, bh, x, y, a_up);
-                    sample_bilinear(colB, bw, bh, x, y, b_up);
-                    const uint8_t *p = rgba + (y * width + x) * 4;
+                    size_t pi = (size_t)(row_base + x);
+                    const float *a_up = A_up + pi * 4;
+                    const float *b_up = B_up + pi * 4;
+                    const uint8_t *p = rgba + pi * 4;
                     uint8_t px[4] = {p[0], p[1], p[2], has_alpha ? p[3] : 255u};
                     if (has_alpha && px[3] < 32) has_zero_alpha = 1;
 
-                    float best_e = 1e30f;
-                    uint32_t best_m = 0;
-                    for (uint32_t m = 0; m < 4; m++) {
-                        float t = MOD_T[m];
+                    uint32_t best_m = pick_mod_1d(a_up, b_up, px, has_alpha);
+                    if (has_alpha) {
+                        float t = MOD_T[best_m];
                         float s = 1.0f - t;
                         float cand[4] = {
                             s * a_up[0] + t * b_up[0],
@@ -426,13 +534,8 @@ int encode_pvrtc_4bpp(
                             s * a_up[2] + t * b_up[2],
                             s * a_up[3] + t * b_up[3]
                         };
-                        float e = dist4(cand, px, has_alpha);
-                        if (e < best_e) {
-                            best_e = e;
-                            best_m = m;
-                        }
+                        err0 += dist4(cand, px, 1);
                     }
-                    err0 += best_e;
                     mod0 |= (best_m << ((py * 4 + px_i) * 2));
                 }
             }
@@ -446,12 +549,13 @@ int encode_pvrtc_4bpp(
                 float err1 = 0.0f;
                 for (int py = 0; py < 4; py++) {
                     int y = by * 4 + py;
+                    int row_base = y * width;
                     for (int px_i = 0; px_i < 4; px_i++) {
                         int x = bx * 4 + px_i;
-                        float a_up[4], b_up[4];
-                        sample_bilinear(colA, bw, bh, x, y, a_up);
-                        sample_bilinear(colB, bw, bh, x, y, b_up);
-                        const uint8_t *p = rgba + (y * width + x) * 4;
+                        size_t pi = (size_t)(row_base + x);
+                        const float *a_up = A_up + pi * 4;
+                        const float *b_up = B_up + pi * 4;
+                        const uint8_t *p = rgba + pi * 4;
                         uint8_t px[4] = {p[0], p[1], p[2], p[3]};
 
                         float cands[4][4] = {
@@ -494,6 +598,6 @@ int encode_pvrtc_4bpp(
     }
 
     free(colA); free(colB); free(ca15_arr); free(cb16_arr);
-    free(mod_mode); free(t_map); free(m_map);
+    free(t_map); free(A_up); free(B_up);
     return 0;
 }

@@ -13,9 +13,12 @@ Exact wire format reverse-engineered from `SIMS3_UNIVERSAL` v5.26.1:
 
 from __future__ import annotations
 
+import concurrent.futures
 import gzip
 import hashlib
+import os
 import struct
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -83,6 +86,8 @@ def parse_asset_list_bytes(raw_bytes: bytes, *, name: str = "asset_list.txt") ->
         rel_path, md5_hex, comp_s, uncomp_s = parts[0], parts[1].lower(), parts[2], parts[3]
         comp_size = int(comp_s)
         uncomp_size = int(uncomp_s)
+        if not (0 <= comp_size <= 0xFFFFFFFF) or not (0 <= uncomp_size <= 0xFFFFFFFF):
+            raise ValueError(f"{name}:{line_no}: out-of-range size ({comp_size}, {uncomp_size})")
         entries.append(
             AssetListEntry(
                 path=rel_path,
@@ -128,18 +133,32 @@ def build_pack_from_files(
 
 
 def compress_fmasz3(raw: bytes, *, compresslevel: int = 6) -> bytes:
-    """Wrap raw asset bytes in Firemonkeys `FMASZ3` (6-byte magic + standard gzip stream).
-
-    Verified in `SIMS3_UNIVERSAL` v5.26.1 (`0x81b2cc..0x81b5a0`, `0xd7105c`: `inflateInit2_(31)`).
-    """
-    return FMASZ3_MAGIC + gzip.compress(raw, compresslevel=compresslevel, mtime=0)
+    """Wrap raw asset bytes in Firemonkeys `FMASZ3` (6-byte magic + gzip stream)."""
+    comp = zlib.compressobj(compresslevel, zlib.DEFLATED, 31)
+    return FMASZ3_MAGIC + comp.compress(raw) + comp.flush()
 
 
 def decompress_fmasz3(payload: bytes) -> bytes:
     """Decompress a `FMASZ3` payload back to raw asset bytes (or return raw if uncompressed)."""
     if payload.startswith(FMASZ3_MAGIC):
-        return gzip.decompress(payload[6:])
+        return zlib.decompress(payload[6:], 31)
     return payload
+
+
+def _prepare_datapush_item(item: tuple[str, bytes, bool, int]) -> tuple[str, bytes, bytes, bytes, int]:
+    rel_path, raw_bytes, compress, compresslevel = item
+    uncomp_size = len(raw_bytes)
+    uncomp_md5 = hashlib.md5(raw_bytes).digest()
+
+    payload = raw_bytes
+    comp_md5 = uncomp_md5
+    if compress and not rel_path.lower().endswith(".bar") and uncomp_size >= 128:
+        z = compress_fmasz3(raw_bytes, compresslevel=compresslevel)
+        if len(z) < uncomp_size:
+            payload = z
+            comp_md5 = hashlib.md5(payload).digest()
+
+    return rel_path, payload, comp_md5, uncomp_md5, uncomp_size
 
 
 def build_datapush_pack(
@@ -149,31 +168,21 @@ def build_datapush_pack(
     compress: bool = True,
     compresslevel: int = 6,
 ) -> tuple[DataPushAssetList, bytes, bytes]:
-    """Build a DataPush `(DataPushAssetList, asset_list_txt_bytes, pack_bin_bytes)` triple.
+    """Build a DataPush `(DataPushAssetList, asset_list_txt_bytes, pack_bin_bytes)` triple."""
+    tasks = [(rel_path, raw_bytes, compress, compresslevel) for rel_path, raw_bytes in entries]
+    if compress and len(tasks) >= 16:
+        max_workers = min(8, os.cpu_count() or 4)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            prepared = list(pool.map(_prepare_datapush_item, tasks))
+    else:
+        prepared = [_prepare_datapush_item(t) for t in tasks]
 
-    - Uses `FMASZ3` gzip compression when `compress=True` and it actually shrinks the asset
-      (skipping `.bar` archives which are already LZMA-compressed).
-    - Records exact `compressed_md5`, `uncompressed_md5`, `compressed_size`, and
-      `uncompressed_size` for `manifest_400`, plus a matching tab-delimited `asset_list.txt`
-      whose MD5 matches `DataPushAssetList.md5` (so `verify_pack_file` works seamlessly!).
-    """
     assets: list[DataPushAsset] = []
     list_lines: list[str] = []
     pack_buf = bytearray()
 
-    for rel_path, raw_bytes in entries:
-        uncomp_size = len(raw_bytes)
-        uncomp_md5 = hashlib.md5(raw_bytes).digest()
-
-        payload = raw_bytes
-        if compress and not rel_path.lower().endswith(".bar") and uncomp_size >= 128:
-            z = compress_fmasz3(raw_bytes, compresslevel=compresslevel)
-            if len(z) < uncomp_size:
-                payload = z
-
+    for rel_path, payload, comp_md5, uncomp_md5, uncomp_size in prepared:
         comp_size = len(payload)
-        comp_md5 = hashlib.md5(payload).digest()
-
         assets.append(
             DataPushAsset(
                 path=rel_path,
@@ -193,10 +202,7 @@ def build_datapush_pack(
 
 
 def verify_pack_file(manifest: AssetListManifest, pack_path: Path) -> list[str]:
-    """Verify every entry's 8-byte header, size, and payload MD5 in a `.bin` pack.
-
-    Returns a list of error strings (empty list means 100% valid).
-    """
+    """Verify every entry's 8-byte header, size, and payload MD5 in a `.bin` pack."""
     errors: list[str] = []
     if not pack_path.exists():
         return [f"Pack file does not exist: {pack_path}"]
@@ -207,10 +213,15 @@ def verify_pack_file(manifest: AssetListManifest, pack_path: Path) -> list[str]:
             f"Size mismatch for {pack_path.name}: got {actual_size}, expected {manifest.total_pack_bytes}"
         )
 
+    cur_pos = 0
+    buf_chunk = 262144
     with pack_path.open("rb") as fh:
         for entry in manifest.entries:
-            fh.seek(entry.pack_offset)
+            if cur_pos != entry.pack_offset:
+                fh.seek(entry.pack_offset)
+                cur_pos = entry.pack_offset
             hdr = fh.read(8)
+            cur_pos += len(hdr)
             if len(hdr) < 8:
                 errors.append(f"{entry.path}: truncated header at offset {entry.pack_offset}")
                 break
@@ -223,11 +234,21 @@ def verify_pack_file(manifest: AssetListManifest, pack_path: Path) -> list[str]:
                 errors.append(
                     f"{entry.path}: header size {got_len} != expected {entry.compressed_size}"
                 )
-            payload = fh.read(entry.compressed_size)
-            if len(payload) != entry.compressed_size:
-                errors.append(f"{entry.path}: truncated payload ({len(payload)}/{entry.compressed_size})")
+            rem = entry.compressed_size
+            md5 = hashlib.md5()
+            truncated = False
+            while rem > 0:
+                chunk = fh.read(min(buf_chunk, rem))
+                if not chunk:
+                    truncated = True
+                    break
+                md5.update(chunk)
+                cur_pos += len(chunk)
+                rem -= len(chunk)
+            if truncated:
+                errors.append(f"{entry.path}: truncated payload ({entry.compressed_size - rem}/{entry.compressed_size})")
                 break
-            got_md5 = hashlib.md5(payload).hexdigest()
+            got_md5 = md5.hexdigest()
             if got_md5 != entry.md5_hex:
                 errors.append(f"{entry.path}: md5 {got_md5} != expected {entry.md5_hex}")
     return errors

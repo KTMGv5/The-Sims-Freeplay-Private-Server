@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import email.utils
 import mimetypes
+import os
 import re
 from pathlib import Path
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from sfp_server.cdn.sbin import build_empty_manifest_sb
 from sfp_server.config import ServerSettings
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _DEFAULT_EMPTY_MANIFEST_SB = build_empty_manifest_sb()
-_STREAM_CHUNK_SIZE = 65536
+_STREAM_CHUNK_SIZE = 524288  # 512 KiB reduces per-chunk threadpool round-trips by 8x
 
 
 def _iter_file_range(file_path: Path, start: int, length: int):
-    """Stream `length` bytes from `file_path` starting at `start` in 64 KiB chunks."""
+    """Stream `length` bytes from `file_path` starting at `start` in 512 KiB chunks."""
     with file_path.open("rb") as fh:
         fh.seek(start)
         remaining = length
@@ -32,25 +34,30 @@ def _iter_file_range(file_path: Path, start: int, length: int):
 
 
 def _safe_join(root: Path, rel_path: str) -> Path | None:
-    """Resolve `rel_path` strictly inside `root`, preventing path traversal."""
+    """Resolve `rel_path` strictly inside `root`, preventing path traversal & NUL/ENAMETOOLONG 500s."""
+    if not rel_path or "\x00" in rel_path:
+        return None
     clean = rel_path.lstrip("/")
     if not clean or ".." in Path(clean).parts:
         return None
-    resolved_root = root.resolve()
-    candidate = (resolved_root / clean).resolve()
     try:
+        resolved_root = root.resolve()
+        candidate = (resolved_root / clean).resolve()
         candidate.relative_to(resolved_root)
-    except ValueError:
+    except (ValueError, OSError):
         return None
     return candidate
 
 
 def _serve_file_with_range(request: Request, file_path: Path) -> Response:
     """Serve a local file with `Last-Modified`, `If-Modified-Since`, `HEAD`, and `Range` (206)."""
+    try:
+        st = file_path.stat()
+    except OSError:
+        return Response(status_code=404, content=b"Not Found")
     if not file_path.is_file():
         return Response(status_code=404, content=b"Not Found")
 
-    st = file_path.stat()
     file_size = st.st_size
     last_mod = email.utils.formatdate(st.st_mtime, usegmt=True)
     content_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
@@ -66,82 +73,97 @@ def _serve_file_with_range(request: Request, file_path: Path) -> Response:
     if ims:
         try:
             ims_dt = email.utils.parsedate_to_datetime(ims)
+            if ims_dt.tzinfo is None:
+                ims_dt = ims_dt.replace(tzinfo=dt.timezone.utc)
             if int(st.st_mtime) <= int(ims_dt.timestamp()):
                 return Response(status_code=304, headers=base_headers)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
     range_header = request.headers.get("range")
     if range_header:
-        m = _RANGE_RE.match(range_header.strip())
-        if not m:
-            return Response(
-                status_code=416,
-                headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
-            )
-        start_s, end_s = m.group(1), m.group(2)
-        if not start_s and not end_s:
-            return Response(
-                status_code=416,
-                headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
-            )
-        if start_s and end_s:
-            start, end = int(start_s), int(end_s)
-        elif start_s:
-            start, end = int(start_s), file_size - 1
-        else:
-            suffix = int(end_s)
-            start, end = max(0, file_size - suffix), file_size - 1
+        raw_range = range_header.strip()
+        # RFC 9110 §14.1.2: fall back to full 200 representation on unsupported multi-range specs
+        if "," not in raw_range:
+            m = _RANGE_RE.match(raw_range)
+            if not m:
+                return Response(
+                    status_code=416,
+                    headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                )
+            start_s, end_s = m.group(1), m.group(2)
+            if not start_s and not end_s:
+                return Response(
+                    status_code=416,
+                    headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                )
+            if start_s and end_s:
+                start, end = int(start_s), int(end_s)
+            elif start_s:
+                start, end = int(start_s), file_size - 1
+            else:
+                suffix = int(end_s)
+                if suffix == 0:
+                    return Response(
+                        status_code=416,
+                        headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                    )
+                start, end = max(0, file_size - suffix), file_size - 1
 
-        if start >= file_size or end < start:
-            return Response(
-                status_code=416,
-                headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+            if start >= file_size or end < start:
+                return Response(
+                    status_code=416,
+                    headers={**base_headers, "Content-Range": f"bytes */{file_size}"},
+                )
+            end = min(end, file_size - 1)
+            length = end - start + 1
+
+            headers = {
+                **base_headers,
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Content-Length": str(length),
+            }
+            if request.method == "HEAD":
+                return Response(status_code=206, media_type=content_type, headers=headers)
+
+            return StreamingResponse(
+                _iter_file_range(file_path, start, length),
+                status_code=206,
+                media_type=content_type,
+                headers=headers,
             )
-        end = min(end, file_size - 1)
-        length = end - start + 1
-
-        headers = {
-            **base_headers,
-            "Content-Range": f"bytes {start}-{end}/{file_size}",
-            "Content-Length": str(length),
-        }
-        if request.method == "HEAD":
-            return Response(status_code=206, media_type=content_type, headers=headers)
-
-        return StreamingResponse(
-            _iter_file_range(file_path, start, length),
-            status_code=206,
-            media_type=content_type,
-            headers=headers,
-        )
 
     headers = {**base_headers, "Content-Length": str(file_size)}
     if request.method == "HEAD":
         return Response(status_code=200, media_type=content_type, headers=headers)
 
-    return StreamingResponse(
-        _iter_file_range(file_path, 0, file_size),
+    return FileResponse(
+        file_path,
         status_code=200,
         media_type=content_type,
         headers=headers,
+        stat_result=st,
     )
 
 
 def create_cdn_router(settings: ServerSettings) -> APIRouter:
     router = APIRouter(tags=["cdn"])
+    fm_root = (settings.assets_dir / "fm-0036").resolve()
+    skum_root = (settings.assets_dir / "skumasset" / "gameasset").resolve()
+    adc_root = (settings.assets_dir / "adc").resolve()
+    sfp_live_root = (settings.assets_dir / "sfp-live").resolve()
 
     def _fm_root() -> Path:
-        return settings.assets_dir / "fm-0036"
+        return fm_root
 
     def _skum_root() -> Path:
-        return settings.assets_dir / "skumasset" / "gameasset"
+        return skum_root
 
     def _adc_root() -> Path:
-        return settings.assets_dir / "adc"
+        return adc_root
 
     def _sfp_live_root() -> Path:
-        return settings.assets_dir / "sfp-live"
+        return sfp_live_root
 
     @router.api_route("/sfp/live/{asset_path:path}", methods=["GET", "HEAD"])
     @router.api_route("/sfp/stage/{asset_path:path}", methods=["GET", "HEAD"])

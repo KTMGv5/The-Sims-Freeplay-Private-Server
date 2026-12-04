@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import logging
+import os
 import re
+import secrets
+import shutil
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Request, Response
 
 from sfp_server.cloudcell.blob import BinaryBlobError
 from sfp_server.cloudcell.sync import CloudcellSyncHandler
+from sfp_server.config import strip_host_port
 
 logger = logging.getLogger("sfp.cloudcell.routes")
 _SAFE_SLOT_RE = re.compile(r"[^a-zA-Z0-9._-]")
+_MAX_SAVE_BYTES = 32 * 1024 * 1024
 _LEGACY_EA_HOST_SUFFIXES = (
     "cloudcell.com",
     "eamobile.com",
@@ -29,14 +36,15 @@ _LEGACY_EA_HOST_SUFFIXES = (
 def _direct_request_base_url(request: Request) -> str | None:
     """Return `scheme://host` if the client connected directly (IP/custom domain), else None."""
     raw_host = request.headers.get("host", "").strip()
-    if not raw_host:
+    if not raw_host or any(c in raw_host for c in " \t\r\n/@\\"):
         return None
-    hostname = raw_host.split(":", 1)[0].lower()
-    if hostname == "testserver" or any(
+    hostname = strip_host_port(raw_host)
+    if not hostname or hostname == "testserver" or any(
         hostname == s or hostname.endswith("." + s) for s in _LEGACY_EA_HOST_SUFFIXES
     ):
         return None
-    scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip()
+    raw_scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme or "http").split(",")[0].strip().lower()
+    scheme = raw_scheme if raw_scheme in ("http", "https") else "http"
     return f"{scheme}://{raw_host}"
 
 # Valid 1x1 transparent GIF for http://www.firemonkeys.com.au/_.gif
@@ -56,13 +64,17 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
         if not body:
             return Response(status_code=400, content=b"empty sync payload")
         try:
-            resp_bytes, parsed_req, member_id = sync_handler.handle_sync(
+            resp_bytes, parsed_req, member_id = await asyncio.to_thread(
+                sync_handler.handle_sync,
                 body,
                 request_base_url=_direct_request_base_url(request),
             )
         except BinaryBlobError as exc:
             logger.warning("Invalid CC_Sync.php payload (%d bytes): %s", len(body), exc)
             return Response(status_code=400, content=f"invalid blob: {exc}".encode("utf-8"))
+        except Exception:
+            logger.exception("Unhandled error during CC_Sync.php (%d bytes)", len(body))
+            return Response(status_code=500, content=b"internal sync error")
 
         subsync_summary = ",".join(
             f"{s.subsync_type}:{s.name}" for s in parsed_req.subsyncs
@@ -117,19 +129,58 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
     # ------------------------------------------------------------------
     @router.put("/cloudsave/upload/{member_id}/{slot_key}")
     async def upload_cloud_save(request: Request, member_id: int, slot_key: str) -> Response:
+        if member_id <= 0 or member_id >= 0x7FFFFFFF:
+            return Response(status_code=400, content=b"invalid member_id")
         safe_slot = _SAFE_SLOT_RE.sub("_", slot_key.strip())[:64] or "ios"
+        if safe_slot in (".", ".."):
+            safe_slot = "ios"
+
+        cl_hdr = request.headers.get("content-length")
+        if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > _MAX_SAVE_BYTES:
+            return Response(status_code=413, content=b"save file too large")
+
         body = await request.body()
         if not body:
             return Response(status_code=400, content=b"empty save body")
+        if len(body) > _MAX_SAVE_BYTES:
+            return Response(status_code=413, content=b"save file too large")
 
         digest = hashlib.md5(body)
         md5_hex = digest.hexdigest()
         md5_b64 = base64.b64encode(digest.digest()).decode("ascii")
 
-        save_dir = sync_handler.settings.data_dir / "saves" / str(member_id)
-        save_dir.mkdir(parents=True, exist_ok=True)
-        save_path = save_dir / f"{safe_slot}.sav"
-        save_path.write_bytes(body)
+        req_md5 = (request.headers.get("content-md5") or "").strip()
+        if req_md5 and req_md5 != md5_b64:
+            logger.warning(
+                "CloudSave Content-MD5 mismatch member=%d slot=%s got=%s expected=%s",
+                member_id,
+                safe_slot,
+                md5_b64,
+                req_md5,
+            )
+            return Response(status_code=400, content=b"BadDigest: Content-MD5 mismatch")
+
+        saves_root = (sync_handler.settings.data_dir / "saves").resolve()
+        save_dir = (saves_root / str(member_id)).resolve()
+        save_path = (save_dir / f"{safe_slot}.sav").resolve()
+        if not save_path.is_relative_to(saves_root):
+            return Response(status_code=400, content=b"invalid save path")
+
+        def _atomic_write_save() -> None:
+            save_dir.mkdir(parents=True, exist_ok=True)
+            if save_path.is_file():
+                try:
+                    shutil.copyfile(save_path, save_path.with_suffix(".sav.bak"))
+                except OSError:
+                    pass
+            tmp_path = save_dir / f".{safe_slot}.sav.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            with tmp_path.open("wb") as fh:
+                fh.write(body)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, save_path)
+
+        await asyncio.to_thread(_atomic_write_save)
 
         extra_meta = {
             k.lower(): v
@@ -193,26 +244,22 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
 
     @router.api_route("/cloudsave/download/{member_id}/{slot_key}", methods=["GET", "HEAD"])
     async def download_cloud_save(request: Request, member_id: int, slot_key: str) -> Response:
+        if member_id <= 0 or member_id >= 0x7FFFFFFF:
+            return Response(status_code=400, content=b"invalid member_id")
         safe_slot = _SAFE_SLOT_RE.sub("_", slot_key.strip())[:64] or "ios"
-        save = sync_handler.storage.get_cloud_save(member_id, safe_slot)
+        save = await asyncio.to_thread(sync_handler.storage.get_cloud_save, member_id, safe_slot)
         if save is None:
             request.state.capture_note = f"CloudSave MISS member={member_id} slot={safe_slot}"
             return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Not Found")
 
-        save_path = Path(save["file_path"])
-        if not save_path.is_file():
+        saves_root = (sync_handler.settings.data_dir / "saves").resolve()
+        try:
+            save_path = Path(save["file_path"]).resolve()
+        except (ValueError, OSError):
+            return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Invalid save path")
+        if not save_path.is_relative_to(saves_root) or not save_path.is_file():
             return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Save file missing on disk")
 
-        raw = save_path.read_bytes()
-        digest = hashlib.md5(raw)
-        md5_hex = digest.hexdigest()
-        md5_b64 = base64.b64encode(digest.digest()).decode("ascii")
-
-        headers: dict[str, str] = {
-            "Content-Length": str(len(raw)),
-            "ETag": f'"{md5_hex}"',
-            "Content-MD5": md5_b64,
-        }
         stored_meta: dict[str, Any] = {}
         try:
             parsed_meta = json.loads(save.get("meta_json") or "{}")
@@ -221,22 +268,52 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
         except (TypeError, ValueError):
             pass
 
-        if stored_meta.get("x-amz-meta-db"):
-            # Echo the exact SBIN metadata blob uploaded by v5.26.1 (contains Base64
-            # content-md5, device-name, uploaded timestamp, version, platform, tiny-build).
-            # Do NOT inject a synthetic hex x-amz-meta-content-md5 header, which would
-            # overwrite the Base64 MD5 and trigger "MD5 mismatch in downloaded file."
+        if request.method == "HEAD":
+            file_len = save_path.stat().st_size
+            md5_hex = str(save.get("md5_hex") or "")
+            if len(md5_hex) == 32:
+                try:
+                    md5_b64 = base64.b64encode(bytes.fromhex(md5_hex)).decode("ascii")
+                except ValueError:
+                    md5_b64 = ""
+            else:
+                raw_head = await asyncio.to_thread(save_path.read_bytes)
+                digest = hashlib.md5(raw_head)
+                md5_hex = digest.hexdigest()
+                md5_b64 = base64.b64encode(digest.digest()).decode("ascii")
+            body_out = b""
+        else:
+            raw = await asyncio.to_thread(save_path.read_bytes)
+            file_len = len(raw)
+            digest = hashlib.md5(raw)
+            md5_hex = digest.hexdigest()
+            md5_b64 = base64.b64encode(digest.digest()).decode("ascii")
+            body_out = raw
+
+        headers: dict[str, str] = {
+            "Content-Length": str(file_len),
+            "ETag": f'"{md5_hex}"',
+            "Content-MD5": md5_b64,
+        }
+
+        has_meta_db = bool(stored_meta.get("x-amz-meta-db"))
+        if has_meta_db:
+            # Echo the exact SBIN metadata blob uploaded by v5.26.1 and keep any extra
+            # custom x-amz-meta-* headers while omitting synthetic x-amz-meta-content-md5.
             headers["x-amz-meta-db"] = str(stored_meta["x-amz-meta-db"])
         else:
             headers["x-amz-meta-content-md5"] = md5_b64
-            for k, v in stored_meta.items():
-                if (
-                    isinstance(k, str)
-                    and isinstance(v, str)
-                    and k.lower().startswith("x-amz-meta-")
-                    and k.lower() != "x-amz-meta-content-md5"
-                ):
-                    headers[k] = v
+
+        for k, v in stored_meta.items():
+            if (
+                isinstance(k, str)
+                and isinstance(v, str)
+                and k.lower().startswith("x-amz-meta-")
+                and k.lower() not in ("x-amz-meta-db", "x-amz-meta-content-md5")
+            ):
+                headers[k] = v
+
+        if not has_meta_db:
             if save.get("device_name"):
                 headers.setdefault("x-amz-meta-device-name", str(save["device_name"]))
             if save.get("uploaded_header"):
@@ -245,11 +322,11 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
                 headers.setdefault("x-amz-meta-savegame-version-number", str(save["savegame_version"]))
 
         request.state.capture_note = (
-            f"CloudSave {request.method} member={member_id} slot={safe_slot} bytes={len(raw)}"
+            f"CloudSave {request.method} member={member_id} slot={safe_slot} bytes={file_len}"
         )
         return Response(
             status_code=200,
-            content=b"" if request.method == "HEAD" else raw,
+            content=body_out,
             media_type="application/octet-stream",
             headers=headers,
         )

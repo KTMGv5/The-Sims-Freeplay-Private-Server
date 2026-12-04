@@ -139,3 +139,17 @@ class ServerSettings(BaseSettings):
         (self.assets_dir / "skumasset" / "gameasset").mkdir(parents=True, exist_ok=True)
         (self.assets_dir / "adc").mkdir(parents=True, exist_ok=True)
         self.certs_dir.mkdir(parents=True, exist_ok=True)
+
+
+def strip_host_port(raw_host: str) -> str:
+    """Extract lowercase hostname/IP from a `Host` or `CONNECT` string, handling `[ipv6]:port`."""
+    host = (raw_host or "").strip()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        if end != -1:
+            return host[1:end].strip().lower()
+    if host.count(":") == 1:
+        return host.split(":", 1)[0].strip().lower()
+    return host.lower()

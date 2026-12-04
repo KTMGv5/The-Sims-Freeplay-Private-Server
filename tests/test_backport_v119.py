@@ -19,7 +19,11 @@ from sfp_server.cdn.backport import (
     merge_surfaces_v3,
     remap_enum_bitmask,
 )
-from sfp_server.cdn.sbin import patch_sbin_community_event_buildables, serialize_sbin
+from sfp_server.cdn.sbin import (
+    SBIN_V4_UNCOMPRESSED_BARG_PREFIX,
+    patch_sbin_community_event_buildables,
+    serialize_sbin,
+)
 from sfp_server.cdn.converter import convert_texturepack_v4_to_v3, extract_v3_texturepack_sprite
 from tools.backport_v119_to_5261 import validate_v3_sbin_integrity
 
@@ -519,6 +523,7 @@ def test_convert_texturepack_v4_remap_and_extra_sprites() -> None:
     data.extend(struct.pack("<IIH", 0x0000000D, 1, s["PNG"]))
 
     enum = struct.pack("<II", s["ImageFormatType"], 5)
+    v4_barg = SBIN_V4_UNCOMPRESSED_BARG_PREFIX + png_bytes
     v4_raw = serialize_sbin(
         4,
         [
@@ -529,8 +534,8 @@ def test_convert_texturepack_v4_remap_and_extra_sprites() -> None:
             (b"DATA", bytes(data)),
             (b"CHDR", chdr),
             (b"CDAT", cdat),
-            (b"BULK", struct.pack("<II", 0, len(png_bytes))),
-            (b"BARG", png_bytes),
+            (b"BULK", struct.pack("<II", 0, len(v4_barg))),
+            (b"BARG", v4_barg),
         ],
     )
 

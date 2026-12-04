@@ -19,6 +19,7 @@
 
     new-instance v0, Ljava/util/HashMap;
     invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+    const/4 v7, 0x0
 
     :try_start_0
     new-instance v1, Lorg/json/JSONArray;
@@ -55,8 +56,24 @@
     const-string v4, "POST"
     invoke-static {v3, v4, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
     move-result-object v1
-    if-eqz v1, :cond_apply_items
+    if-nez v1, :cond_chk_ok
+    new-instance v7, Ljava/lang/Exception;
+    const-string v2, "Private server catalog request failed"
+    invoke-direct {v7, v2}, Ljava/lang/Exception;-><init>(Ljava/lang/String;)V
+    goto :cond_apply_items
 
+    :cond_chk_ok
+    const-string v2, "ok"
+    const/4 v3, 0x1
+    invoke-virtual {v1, v2, v3}, Lorg/json/JSONObject;->optBoolean(Ljava/lang/String;Z)Z
+    move-result v2
+    if-nez v2, :cond_parse_prods
+    new-instance v7, Ljava/lang/Exception;
+    const-string v2, "Private server catalog error"
+    invoke-direct {v7, v2}, Ljava/lang/Exception;-><init>(Ljava/lang/String;)V
+    goto :cond_apply_items
+
+    :cond_parse_prods
     const-string v2, "products"
     invoke-virtual {v1, v2}, Lorg/json/JSONObject;->optJSONArray(Ljava/lang/String;)Lorg/json/JSONArray;
     move-result-object v1
@@ -86,6 +103,11 @@
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_cat
 
     :catch_cat
+    move-exception v8
+    new-instance v7, Ljava/lang/Exception;
+    const-string v1, "Catalog fetch failed"
+    invoke-direct {v7, v1, v8}, Ljava/lang/Exception;-><init>(Ljava/lang/String;Ljava/lang/Throwable;)V
+
     :cond_apply_items
     iget-object v1, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$1;->mItems:Ljava/util/List;
     invoke-interface {v1}, Ljava/util/List;->iterator()Ljava/util/Iterator;
@@ -163,7 +185,7 @@
     new-instance v1, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$2;
     iget-object v2, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$1;->mItems:Ljava/util/List;
     iget-object v3, p0, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$1;->mCb:Lcom/ea/nimble/mtx/googleplay/GooglePlay$CatalogItemCallback;
-    invoke-direct {v1, v2, v3}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$2;-><init>(Ljava/util/List;Lcom/ea/nimble/mtx/googleplay/GooglePlay$CatalogItemCallback;)V
+    invoke-direct {v1, v2, v3, v7}, Lcom/ea/nimble/mtx/googleplay/SFPPlaytimeStore$2;-><init>(Ljava/util/List;Lcom/ea/nimble/mtx/googleplay/GooglePlay$CatalogItemCallback;Ljava/lang/Exception;)V
     invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
     return-void
 .end method

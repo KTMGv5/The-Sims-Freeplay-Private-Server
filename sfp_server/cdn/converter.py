@@ -25,15 +25,18 @@ import array
 import ctypes
 import io
 import lzma
+import os
 import re
 import struct
 import subprocess
+import threading
 from pathlib import Path
 from typing import Literal
 
 from PIL import Image
 
 from sfp_server.cdn.sbin import (
+    _OT1_FIELD_SIZES,
     SBIN_V4_UNCOMPRESSED_BARG_PREFIX,
     parse_sba_texture,
     parse_sbin_chunks,
@@ -58,40 +61,81 @@ _ASTC_RE = re.compile(r"^ASTC_LDR_(\d+)x(\d+)$")
 TextureMode = Literal["pvrtc4", "rgb24_rgba32", "compact16"]
 
 _PVRTC_LIB: ctypes.CDLL | None = None
+_PVRTC_LOCK = threading.Lock()
 
 
 def _get_pvrtc_lib() -> ctypes.CDLL:
-    """Load (or compile on demand) the clean-room C PVRTC1 4bpp encoder library."""
+    """Load (or atomically compile on demand) the clean-room C PVRTC1 / asset helper library."""
     global _PVRTC_LIB
     if _PVRTC_LIB is not None:
         return _PVRTC_LIB
-    here = Path(__file__).resolve().parent
-    so_path = here / "_pvrtc.so"
-    c_path = here / "_pvrtc.c"
-    if not so_path.is_file() or (c_path.is_file() and c_path.stat().st_mtime > so_path.stat().st_mtime):
-        subprocess.run(
-            ["gcc", "-O3", "-shared", "-fPIC", "-o", str(so_path), str(c_path), "-lm"],
-            check=True,
-        )
-    lib = ctypes.CDLL(str(so_path))
-    lib.encode_pvrtc_4bpp.argtypes = [
-        ctypes.c_char_p,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_char_p,
-    ]
-    lib.encode_pvrtc_4bpp.restype = ctypes.c_int
-    _PVRTC_LIB = lib
-    return lib
+    with _PVRTC_LOCK:
+        if _PVRTC_LIB is not None:
+            return _PVRTC_LIB
+        here = Path(__file__).resolve().parent
+        so_path = here / "_pvrtc.so"
+        c_path = here / "_pvrtc.c"
+        if not so_path.is_file() or (
+            c_path.is_file() and c_path.stat().st_mtime > so_path.stat().st_mtime
+        ):
+            tmp_so = here / f"_pvrtc.{os.getpid()}.{threading.get_ident()}.tmp.so"
+            try:
+                try:
+                    subprocess.run(
+                        [
+                            "gcc",
+                            "-O3",
+                            "-march=native",
+                            "-shared",
+                            "-fPIC",
+                            "-o",
+                            str(tmp_so),
+                            str(c_path),
+                            "-lm",
+                        ],
+                        check=True,
+                    )
+                except subprocess.CalledProcessError:
+                    subprocess.run(
+                        ["gcc", "-O3", "-shared", "-fPIC", "-o", str(tmp_so), str(c_path), "-lm"],
+                        check=True,
+                    )
+                os.replace(tmp_so, so_path)
+            finally:
+                try:
+                    if tmp_so.exists():
+                        tmp_so.unlink()
+                except OSError:
+                    pass
+        lib = ctypes.CDLL(str(so_path))
+        lib.encode_pvrtc_4bpp.argtypes = [
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_char_p,
+        ]
+        lib.encode_pvrtc_4bpp.restype = ctypes.c_int
+        if hasattr(lib, "fnv1_32_buf"):
+            lib.fnv1_32_buf.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            lib.fnv1_32_buf.restype = ctypes.c_uint32
+        if hasattr(lib, "premultiply_rgba_buf"):
+            lib.premultiply_rgba_buf.argtypes = [
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+            ]
+            lib.premultiply_rgba_buf.restype = None
+        _PVRTC_LIB = lib
+        return lib
 
 
 def encode_pvrtc_4bpp_level(img: Image.Image, *, has_alpha: bool) -> bytes:
-    """Encode a single power-of-two (`>= 8x8`) RGBA image into PVRTC1 4bpp bytes."""
+    """Encode a single square power-of-two (`>= 8x8`) RGBA image into PVRTC1 4bpp bytes."""
     rgba_img = img.convert("RGBA")
     w, h = rgba_img.size
-    if w < 8 or h < 8 or (w & (w - 1)) != 0 or (h & (h - 1)) != 0:
-        raise ValueError(f"PVRTC 4bpp requires power-of-two dimensions >= 8x8, got {w}x{h}")
+    if w < 8 or w != h or (w & (w - 1)) != 0:
+        raise ValueError(f"PVRTC 4bpp requires square power-of-two dimensions >= 8x8, got {w}x{h}")
     lib = _get_pvrtc_lib()
     out = ctypes.create_string_buffer((w * h) // 2)
     rc = lib.encode_pvrtc_4bpp(rgba_img.tobytes(), w, h, 1 if has_alpha else 0, out)
@@ -389,8 +433,15 @@ def convert_bar_astc_to_m3g(
     return build_arc0_bar(out_entries, preset=lzma_preset)
 
 
-def lz4_decompress_block(src: bytes) -> bytes:
+def lz4_decompress_block(src: bytes, *, uncompressed_size: int | None = None) -> bytes:
     """Decompress a raw LZ4 block (used by Firemonkeys `LZ4_Indexed8` sprite sheets)."""
+    if uncompressed_size is not None and uncompressed_size > 0:
+        try:
+            import lz4.block as _lz4_block
+
+            return _lz4_block.decompress(src, uncompressed_size=uncompressed_size)
+        except Exception:
+            pass
     out = bytearray()
     pos = 0
     n = len(src)
@@ -407,9 +458,7 @@ def lz4_decompress_block(src: bytes) -> bytes:
                     break
         out.extend(src[pos : pos + lit_len])
         pos += lit_len
-        if pos >= n:
-            break
-        if pos + 2 > n:
+        if pos >= n or pos + 2 > n:
             break
         off = struct.unpack_from("<H", src, pos)[0]
         pos += 2
@@ -426,14 +475,18 @@ def lz4_decompress_block(src: bytes) -> bytes:
         start = len(out) - off
         if start < 0:
             raise ValueError(f"Invalid LZ4 back-reference offset {off} at out_len={len(out)}")
-        for i in range(match_len):
-            out.append(out[start + i])
+        if off >= match_len:
+            out.extend(out[start : start + match_len])
+        else:
+            for i in range(match_len):
+                out.append(out[start + i])
     return bytes(out)
 
 
 def decode_lz4_indexed8_to_pil(blob: bytes, width: int, height: int) -> Image.Image:
     """Decode a Firemonkeys `LZ4_Indexed8` sprite/atlas blob into a premultiplied Pillow RGBA image."""
-    dec = lz4_decompress_block(blob)
+    max_uncomp = 1 + 1024 + max(0, width) * max(0, height)
+    dec = lz4_decompress_block(blob, uncompressed_size=max_uncomp)
     if not dec:
         raise ValueError(f"Empty LZ4_Indexed8 stream ({width}x{height})")
     n_colors = dec[0] or 256
@@ -443,10 +496,13 @@ def decode_lz4_indexed8_to_pil(blob: bytes, width: int, height: int) -> Image.Im
         raise ValueError(
             f"LZ4_Indexed8 decompressed {len(dec)} bytes < expected {expected} ({width}x{height}, pal={n_colors})"
         )
-    palette = [dec[1 + i * 4 : 5 + i * 4] for i in range(n_colors)]
     indices = dec[1 + pal_bytes : 1 + pal_bytes + width * height]
-    rgba = b"".join(palette[idx] for idx in indices)
-    return Image.frombytes("RGBA", (width, height), rgba)
+    pal = dec[1 : 1 + pal_bytes]
+    if n_colors < 256:
+        pal = pal + b"\x00" * ((256 - n_colors) * 4)
+    p_img = Image.frombytes("P", (width, height), indices)
+    p_img.putpalette(pal, rawmode="RGBA")
+    return p_img.convert("RGBA")
 
 
 def _ensure_premultiplied_rgba(img: Image.Image) -> Image.Image:
@@ -457,7 +513,20 @@ def _ensure_premultiplied_rgba(img: Image.Image) -> Image.Image:
     straight-alpha RGB exceeding alpha (`max(r, g, b) > a + 2`).
     """
     rgba = img.convert("RGBA")
-    buf = bytearray(rgba.tobytes())
+    raw = rgba.tobytes()
+    npixels = rgba.width * rgba.height
+    if npixels == 0:
+        return rgba
+    try:
+        lib = _get_pvrtc_lib()
+        if hasattr(lib, "premultiply_rgba_buf"):
+            dst = ctypes.create_string_buffer(len(raw))
+            lib.premultiply_rgba_buf(raw, dst, npixels)
+            return Image.frombytes("RGBA", rgba.size, dst.raw)
+    except Exception:
+        pass
+
+    buf = bytearray(raw)
     needs_premul = False
     for i in range(0, len(buf), 4):
         a = buf[i + 3]
@@ -555,9 +624,11 @@ def convert_texturepack_v4_to_v3(
     def read_v4_bulk(bidx: int) -> bytes:
         bo, bs = struct.unpack_from("<II", bulk_buf, bidx * 8)
         raw = barg_buf[bo : bo + bs]
-        if len(raw) >= 16 and raw[:16] == SBIN_V4_UNCOMPRESSED_BARG_PREFIX:
-            return raw[16:]
-        return raw
+        if len(raw) < 16 or raw[:16] != SBIN_V4_UNCOMPRESSED_BARG_PREFIX:
+            raise ValueError(
+                f"Unexpected SBIN v4 BARG prefix in TexturePack bulk[{bidx}] (size={bs}, hdr={raw[:16].hex()})"
+            )
+        return raw[16:]
 
     # Cache decoded atlas images by bulk_idx so each sheet is decompressed once
     atlas_cache: dict[int, Image.Image] = {}
@@ -673,6 +744,8 @@ def convert_texturepack_v4_to_v3(
         idx = str_to_idx.get(s)
         if idx is None:
             idx = len(str_list)
+            if idx >= 0xFFFF:
+                raise ValueError(f"SBIN TexturePack u16 string table overflow ({idx} >= 65535)")
             str_to_idx[s] = idx
             str_list.append(s)
         return idx
@@ -753,6 +826,12 @@ def convert_texturepack_v4_to_v3(
     for idx in range(len(v3_images)):
         out_data.extend(struct.pack("<I", 2 + idx))
 
+    # Pad so ot == 0 Image structs start at off % 4 == 2 (base = off + 2 is 4-byte aligned on ARMv7)
+    rem_img = len(out_data) % 4
+    pad_img = (2 - rem_img) % 4
+    if pad_img:
+        out_data.extend(b"\x00" * pad_img)
+
     # obj[2 .. 2+N-1]: Image structs (each 2 + 40 + 2 pad = 44 bytes)
     for idx, (entry, ni) in enumerate(zip(v3_images, name_indices)):
         _name, cscale, sw, sh, (rx, ry, rw, rh), margin, premul, cfmt, (pl, pt, pr, pb), mx, my, blob = entry
@@ -764,7 +843,6 @@ def convert_texturepack_v4_to_v3(
         out_bulk.append((boff, len(blob)))
 
         out_ohdr.append((len(out_data) << 3) | 0)
-        # Note: u16 string index limit (65535); safe for all texturepacks (< 3000 strings)
         out_data.extend(
             struct.pack(
                 "<HHBBHHHHHHBBHIHHHHBBHI",
@@ -792,12 +870,17 @@ def convert_texturepack_v4_to_v3(
                 idx,  # bulk_idx
             )
         )
-        out_data.extend(b"\x00\x00")  # pad 42 -> 44 bytes (matching IPA stride)
+        out_data.extend(b"\x00\x00")  # pad 42 -> 44 bytes (preserving off % 4 == 2 stride)
 
     # Pad trailing BARG to 16 bytes
     rem = len(out_barg) % 16
     if rem:
         out_barg.extend(b"\x00" * (16 - rem))
+
+    # Align ot == 2 enum array to 4-byte boundary on ARMv7
+    rem_arr = len(out_data) % 4
+    if rem_arr:
+        out_data.extend(b"\x00" * (4 - rem_arr))
 
     # Final obj: CompressionFormat enum values array
     enum_oid = len(out_ohdr)
@@ -855,11 +938,14 @@ def extract_v3_texturepack_sprite(tp_v3_bytes: bytes, sprite_name: str) -> Image
     imgs_oid = 1
     pos0 = obj0_off + 4
     for _ in range(fc):
-        k_idx, _ft, voff, _fe = struct.unpack_from("<HHHH", data_buf, pos0)
+        k_idx, ft, voff, _fe = struct.unpack_from("<HHHH", data_buf, pos0)
+        val_sz = _OT1_FIELD_SIZES.get(ft, 0)
+        if val_sz == 0:
+            break
         if strs[k_idx] == "images":
             imgs_oid = struct.unpack_from("<I", data_buf, obj0_off + voff)[0]
             break
-        pos0 = obj0_off + ((voff + 5) & ~1)
+        pos0 = obj0_off + ((voff + val_sz + 1) & ~1)
     arr_off = struct.unpack_from("<I", ohdr, imgs_oid * 4)[0] >> 3
     _et, cnt = struct.unpack_from("<II", data_buf, arr_off)
     img_oids = struct.unpack_from(f"<{cnt}I", data_buf, arr_off + 8)

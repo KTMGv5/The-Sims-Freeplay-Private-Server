@@ -11,6 +11,7 @@ iOS Settings on iOS 6.1.6 (iPhone 3GS), iOS 8.4.1 (iPad 2/4), macOS, and Windows
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import ipaddress
 import json
@@ -21,14 +22,16 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
+import threading
 import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from sfp_server.config import PROJECT_ROOT, ServerSettings
@@ -39,8 +42,9 @@ logger = logging.getLogger("sfp.vpn")
 
 _VPN_KV_KEY = "vpn_config_json"
 _USER_RE = re.compile(r"^[A-Za-z0-9._-]{2,32}$")
-_HOST_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
-_SAFE_SECRET_RE = re.compile(r"^[^\r\n\"'\\]{4,64}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,126}[A-Za-z0-9])?(?::\d{1,5})?$")
+_SAFE_SECRET_RE = re.compile(r"^[^\x00\r\n\"'\\]{4,64}$")
+_VPN_CFG_LOCK = threading.Lock()
 
 
 def detect_lan_ip() -> str:
@@ -76,7 +80,7 @@ def detect_default_iface() -> str:
 def is_local_or_vpn_client(client_host: str | None) -> bool:
     """Allow loopback, RFC1918 LAN, link-local, and VPN subnet clients; block public WAN."""
     if not client_host:
-        return True
+        return False
     raw = client_host.strip()
     if raw in ("testclient", "localhost"):
         return True
@@ -123,6 +127,21 @@ def _default_vpn_config() -> dict[str, Any]:
     }
 
 
+_EXPECTED_VPN_KEYS = (
+    "public_host",
+    "lan_ip",
+    "wan_iface",
+    "vpn_subnet",
+    "vpn_local_ip",
+    "vpn_pool_start",
+    "vpn_pool_end",
+    "dns_primary",
+    "dns_secondary",
+    "psk",
+    "users",
+)
+
+
 def load_vpn_config(cfg: ServerSettings, storage: ServerStorage) -> dict[str, Any]:
     """Load persisted VPN config from SQLite (initializing secure defaults once)."""
     kv = storage.get_all_kv()
@@ -131,12 +150,15 @@ def load_vpn_config(cfg: ServerSettings, storage: ServerStorage) -> dict[str, An
         try:
             data = json.loads(raw)
             if isinstance(data, dict) and data.get("psk"):
-                # Fill any newly added fields from defaults
-                defaults = _default_vpn_config()
-                for k, v in defaults.items():
-                    data.setdefault(k, v)
-                if not isinstance(data.get("users"), list):
-                    data["users"] = defaults["users"]
+                # Lazily compute defaults only if any field is missing (avoids running ip/route subprocesses).
+                if any(k not in data for k in _EXPECTED_VPN_KEYS) or not isinstance(
+                    data.get("users"), list
+                ):
+                    defaults = _default_vpn_config()
+                    for k, v in defaults.items():
+                        data.setdefault(k, v)
+                    if not isinstance(data.get("users"), list):
+                        data["users"] = defaults["users"]
                 return data
         except Exception:
             pass
@@ -148,16 +170,24 @@ def load_vpn_config(cfg: ServerSettings, storage: ServerStorage) -> dict[str, An
 def save_vpn_config(
     cfg: ServerSettings, storage: ServerStorage, data: dict[str, Any]
 ) -> dict[str, Any]:
-    """Persist VPN config to SQLite and mirror to data/vpn/config.json (chmod 600)."""
-    storage.set_kv(_VPN_KV_KEY, json.dumps(data, indent=2))
+    """Persist VPN config to SQLite and mirror to data/vpn/config.json (atomic chmod 600)."""
+    payload = json.dumps(data, indent=2)
+    storage.set_kv(_VPN_KV_KEY, payload)
     vpn_dir = cfg.data_dir / "vpn"
     vpn_dir.mkdir(parents=True, exist_ok=True)
     json_path = vpn_dir / "config.json"
-    json_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=str(vpn_dir))
     try:
-        os.chmod(json_path, 0o600)
-    except OSError:
-        pass
+        os.chmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload + "\n")
+        os.replace(tmp_name, json_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return data
 
 
@@ -389,74 +419,96 @@ class VpnUserCreateRequest(BaseModel):
 def create_vpn_router(
     cfg: ServerSettings, storage: ServerStorage, ca: CertificateAuthority
 ) -> APIRouter:
-    router = APIRouter(tags=["vpn"])
+    router = APIRouter(tags=["vpn"], dependencies=[Depends(require_local_access)])
     portal_html_path = Path(__file__).with_name("portal.html")
+    portal_cache: tuple[int, int, str] | None = None
+
+    def _read_portal_html() -> str:
+        nonlocal portal_cache
+        try:
+            st = portal_html_path.stat()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="VPN portal UI missing") from exc
+        if portal_cache is not None and portal_cache[0] == st.st_mtime_ns and portal_cache[1] == st.st_size:
+            return portal_cache[2]
+        content = portal_html_path.read_text(encoding="utf-8")
+        portal_cache = (st.st_mtime_ns, st.st_size, content)
+        return content
 
     @router.get("/vpn", response_class=HTMLResponse)
     @router.get("/vpn/", response_class=HTMLResponse)
     async def vpn_portal_page(request: Request) -> HTMLResponse:
-        require_local_access(request)
-        if not portal_html_path.is_file():
-            raise HTTPException(status_code=500, detail="VPN portal UI missing")
-        return HTMLResponse(content=portal_html_path.read_text(encoding="utf-8"))
+        return HTMLResponse(content=_read_portal_html())
 
     @router.get("/vpn/api/status")
-    async def vpn_status(request: Request) -> dict[str, Any]:
-        require_local_access(request)
-        vcfg = load_vpn_config(cfg, storage)
-        runtime = get_vpn_runtime_status(cfg)
-        return {
-            "config": vcfg,
-            "runtime": runtime,
-        }
+    async def vpn_status(request: Request) -> Response:
+        def _load_status() -> tuple[dict[str, Any], dict[str, Any]]:
+            with _VPN_CFG_LOCK:
+                vcfg = load_vpn_config(cfg, storage)
+            runtime = get_vpn_runtime_status(cfg)
+            return vcfg, runtime
+
+        vcfg, runtime = await asyncio.to_thread(_load_status)
+        return JSONResponse(
+            content={"config": vcfg, "runtime": runtime},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @router.post("/vpn/api/config")
     async def vpn_update_config(
         request: Request, body: VpnConfigUpdateRequest
     ) -> dict[str, Any]:
-        require_local_access(request)
-        vcfg = load_vpn_config(cfg, storage)
         if body.public_host is not None:
             h = body.public_host.strip()
             if h and not _HOST_RE.match(h):
                 raise HTTPException(status_code=400, detail="Invalid public IP or hostname.")
-            vcfg["public_host"] = h
         if body.lan_ip is not None and body.lan_ip.strip():
             try:
                 ipaddress.IPv4Address(body.lan_ip.strip())
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="Invalid LAN IPv4 address.") from exc
-            vcfg["lan_ip"] = body.lan_ip.strip()
         if body.dns_primary is not None and body.dns_primary.strip():
             try:
                 ipaddress.IPv4Address(body.dns_primary.strip())
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="Invalid Primary DNS IP.") from exc
-            vcfg["dns_primary"] = body.dns_primary.strip()
         if body.dns_secondary is not None and body.dns_secondary.strip():
             try:
                 ipaddress.IPv4Address(body.dns_secondary.strip())
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="Invalid Secondary DNS IP.") from exc
-            vcfg["dns_secondary"] = body.dns_secondary.strip()
-        if body.regenerate_psk:
-            vcfg["psk"] = secrets.token_urlsafe(18).replace("-", "a").replace("_", "b")[:22]
-        elif body.psk is not None and body.psk.strip():
-            clean_psk = body.psk.strip()
-            if not _SAFE_SECRET_RE.match(clean_psk):
+        if not body.regenerate_psk and body.psk is not None and body.psk.strip():
+            if not _SAFE_SECRET_RE.match(body.psk.strip()):
                 raise HTTPException(
                     status_code=400,
                     detail="PSK must be 4-64 chars without quotes, backslashes, or newlines.",
                 )
-            vcfg["psk"] = clean_psk
-        save_vpn_config(cfg, storage, vcfg)
+
+        def _apply() -> dict[str, Any]:
+            with _VPN_CFG_LOCK:
+                vcfg = load_vpn_config(cfg, storage)
+                if body.public_host is not None:
+                    vcfg["public_host"] = body.public_host.strip()
+                if body.lan_ip is not None and body.lan_ip.strip():
+                    vcfg["lan_ip"] = body.lan_ip.strip()
+                if body.dns_primary is not None and body.dns_primary.strip():
+                    vcfg["dns_primary"] = body.dns_primary.strip()
+                if body.dns_secondary is not None and body.dns_secondary.strip():
+                    vcfg["dns_secondary"] = body.dns_secondary.strip()
+                if body.regenerate_psk:
+                    vcfg["psk"] = secrets.token_urlsafe(18).replace("-", "a").replace("_", "b")[:22]
+                elif body.psk is not None and body.psk.strip():
+                    vcfg["psk"] = body.psk.strip()
+                save_vpn_config(cfg, storage, vcfg)
+                return vcfg
+
+        vcfg = await asyncio.to_thread(_apply)
         return {"ok": True, "config": vcfg}
 
     @router.post("/vpn/api/users")
     async def vpn_upsert_user(
         request: Request, body: VpnUserCreateRequest
     ) -> dict[str, Any]:
-        require_local_access(request)
         uname = body.username.strip()
         pw = body.password.strip()
         if not _USER_RE.match(uname):
@@ -469,57 +521,72 @@ def create_vpn_router(
                 status_code=400,
                 detail="VPN password must be 4-64 chars without quotes or backslashes.",
             )
-        vcfg = load_vpn_config(cfg, storage)
-        users: list[dict[str, str]] = [
-            u for u in vcfg.get("users", []) if u.get("username", "").lower() != uname.lower()
-        ]
-        users.append(
-            {
-                "username": uname,
-                "password": pw,
-                "label": (body.label or "").strip()[:48],
-            }
-        )
-        vcfg["users"] = users
-        save_vpn_config(cfg, storage, vcfg)
+
+        def _upsert() -> dict[str, Any]:
+            with _VPN_CFG_LOCK:
+                vcfg = load_vpn_config(cfg, storage)
+                users: list[dict[str, str]] = [
+                    u for u in vcfg.get("users", []) if u.get("username", "").lower() != uname.lower()
+                ]
+                users.append(
+                    {
+                        "username": uname,
+                        "password": pw,
+                        "label": (body.label or "").strip()[:48],
+                    }
+                )
+                vcfg["users"] = users
+                save_vpn_config(cfg, storage, vcfg)
+                return vcfg
+
+        vcfg = await asyncio.to_thread(_upsert)
         return {"ok": True, "config": vcfg}
 
     @router.delete("/vpn/api/users/{username}")
     async def vpn_delete_user(request: Request, username: str) -> dict[str, Any]:
-        require_local_access(request)
-        vcfg = load_vpn_config(cfg, storage)
-        before = len(vcfg.get("users", []))
-        vcfg["users"] = [
-            u for u in vcfg.get("users", []) if u.get("username", "").lower() != username.lower()
-        ]
-        if len(vcfg["users"]) == before:
+        def _delete() -> dict[str, Any] | None:
+            with _VPN_CFG_LOCK:
+                vcfg = load_vpn_config(cfg, storage)
+                before = len(vcfg.get("users", []))
+                vcfg["users"] = [
+                    u for u in vcfg.get("users", []) if u.get("username", "").lower() != username.lower()
+                ]
+                if len(vcfg["users"]) == before:
+                    return None
+                save_vpn_config(cfg, storage, vcfg)
+                return vcfg
+
+        vcfg = await asyncio.to_thread(_delete)
+        if vcfg is None:
             raise HTTPException(status_code=404, detail=f"VPN user '{username}' not found.")
-        save_vpn_config(cfg, storage, vcfg)
         return {"ok": True, "config": vcfg}
 
     @router.post("/vpn/api/detect-public-ip")
     async def vpn_detect_public_ip(request: Request) -> dict[str, Any]:
-        require_local_access(request)
-        for url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "sfp-vpn-portal/1.0"})
-                with urllib.request.urlopen(req, timeout=4) as resp:
-                    candidate = resp.read().decode("utf-8", errors="ignore").strip()
-                    ipaddress.IPv4Address(candidate)
-                    vcfg = load_vpn_config(cfg, storage)
-                    vcfg["public_host"] = candidate
-                    save_vpn_config(cfg, storage, vcfg)
-                    return {"ok": True, "public_host": candidate}
-            except Exception:
-                continue
-        raise HTTPException(status_code=502, detail="Could not detect public IPv4 automatically.")
+        def _detect() -> str | None:
+            for url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
+                try:
+                    req = urllib.request.Request(url, headers={"User-Agent": "sfp-vpn-portal/1.0"})
+                    with urllib.request.urlopen(req, timeout=4) as resp:
+                        candidate = resp.read().decode("utf-8", errors="ignore").strip()
+                        ipaddress.IPv4Address(candidate)
+                        with _VPN_CFG_LOCK:
+                            vcfg = load_vpn_config(cfg, storage)
+                            vcfg["public_host"] = candidate
+                            save_vpn_config(cfg, storage, vcfg)
+                        return candidate
+                except Exception:
+                    continue
+            return None
+
+        candidate = await asyncio.to_thread(_detect)
+        if not candidate:
+            raise HTTPException(status_code=502, detail="Could not detect public IPv4 automatically.")
+        return {"ok": True, "public_host": candidate}
 
     @router.post("/vpn/api/apply")
     async def vpn_apply_host_config(request: Request) -> dict[str, Any]:
         """Apply saved VPN config to strongSwan & xl2tpd when the server runs as root."""
-        require_local_access(request)
-        vcfg = load_vpn_config(cfg, storage)
-        save_vpn_config(cfg, storage, vcfg)  # Ensure data/vpn/config.json is fresh
         script = PROJECT_ROOT / "vpn" / "setup_vpn.sh"
         if not script.is_file():
             raise HTTPException(status_code=500, detail="vpn/setup_vpn.sh not found.")
@@ -528,19 +595,33 @@ def create_vpn_router(
                 status_code=403,
                 detail="Server is not running as root. Run `sudo ./vpn/setup_vpn.sh` in terminal (or start server with `sudo ./start.sh`).",
             )
-        proc = subprocess.run(
-            ["bash", str(script), "--apply-only"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+
+        def _sync_apply() -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+            with _VPN_CFG_LOCK:
+                vcfg = load_vpn_config(cfg, storage)
+                save_vpn_config(cfg, storage, vcfg)  # Ensure data/vpn/config.json is fresh
+            proc = subprocess.run(
+                ["bash", str(script), "--apply-only"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            return proc, get_vpn_runtime_status(cfg)
+
+        try:
+            proc, runtime = await asyncio.to_thread(_sync_apply)
+        except subprocess.TimeoutExpired as exc:
+            raise HTTPException(status_code=504, detail="VPN setup script timed out.") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Failed running VPN setup script: {exc}") from exc
+
         if proc.returncode != 0:
             err_msg = (proc.stderr or proc.stdout or "Failed applying VPN config").strip()
             raise HTTPException(status_code=500, detail=err_msg[-600:])
         return {
             "ok": True,
             "output": proc.stdout[-1000:],
-            "runtime": get_vpn_runtime_status(cfg),
+            "runtime": runtime,
         }
 
     def _resolve_profile_user(vcfg: dict[str, Any], user_param: str | None) -> dict[str, str]:
@@ -558,8 +639,8 @@ def create_vpn_router(
     async def download_vpn_profile(
         request: Request, user: str | None = None, use_lan: bool = False
     ) -> Response:
-        require_local_access(request)
-        vcfg = load_vpn_config(cfg, storage)
+        with _VPN_CFG_LOCK:
+            vcfg = load_vpn_config(cfg, storage)
         u = _resolve_profile_user(vcfg, user)
         target_host = (
             vcfg["lan_ip"]
@@ -573,26 +654,30 @@ def create_vpn_router(
             password=u["password"],
             ca_cert_der=None,
         )
-        fname = f"sfp-vpn-{u['username']}.mobileconfig"
+        safe_user = re.sub(r"[^A-Za-z0-9._-]", "_", u["username"])
+        fname = f"sfp-vpn-{safe_user}.mobileconfig"
         return Response(
             content=data,
             media_type="application/x-apple-aspen-config",
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "no-store",
+            },
         )
 
     @router.get("/vpn/all-in-one.mobileconfig")
     async def download_all_in_one_profile(
         request: Request, user: str | None = None, use_lan: bool = False
     ) -> Response:
-        require_local_access(request)
-        vcfg = load_vpn_config(cfg, storage)
+        with _VPN_CFG_LOCK:
+            vcfg = load_vpn_config(cfg, storage)
         u = _resolve_profile_user(vcfg, user)
         target_host = (
             vcfg["lan_ip"]
             if use_lan
             else (vcfg.get("public_host") or vcfg.get("lan_ip") or detect_lan_ip())
         )
-        ca.ensure_ca()
+        await asyncio.to_thread(ca.ensure_ca)
         ca_der = ca.ca_cert_der()
         data = build_ios_vpn_mobileconfig(
             server_host=target_host,
@@ -601,11 +686,15 @@ def create_vpn_router(
             password=u["password"],
             ca_cert_der=ca_der,
         )
-        fname = f"sfp-all-in-one-{u['username']}.mobileconfig"
+        safe_user = re.sub(r"[^A-Za-z0-9._-]", "_", u["username"])
+        fname = f"sfp-all-in-one-{safe_user}.mobileconfig"
         return Response(
             content=data,
             media_type="application/x-apple-aspen-config",
-            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "no-store",
+            },
         )
 
     return router

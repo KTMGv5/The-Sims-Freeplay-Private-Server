@@ -83,6 +83,9 @@ def box_data(payload: bytes, box_type: int, *, xor_seed: int | None = None) -> b
     return struct.pack("<II", csum, box_type) + body
 
 
+MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
+
+
 def unbox_data(blob: bytes, *, verify_checksum: bool = True) -> tuple[bytes, int]:
     """Unwrap one Cloudcell BinaryBlob box layer. Returns `(payload, box_type)`."""
     if len(blob) < 8:
@@ -104,8 +107,18 @@ def unbox_data(blob: bytes, *, verify_checksum: bool = True) -> tuple[bytes, int
         if len(body) < 4:
             raise BinaryBlobError("Zlib box missing uncompressed length")
         expected_len = struct.unpack_from("<I", body, 0)[0]
+        if expected_len > MAX_UNCOMPRESSED_BYTES:
+            raise BinaryBlobError(
+                f"Zlib uncompressed length {expected_len} exceeds max {MAX_UNCOMPRESSED_BYTES}"
+            )
         try:
-            plain = zlib.decompress(body[4:])
+            d = zlib.decompressobj()
+            plain = d.decompress(body[4:], MAX_UNCOMPRESSED_BYTES + 1)
+            if not d.eof:
+                raise BinaryBlobError("Zlib stream truncated or exceeds max uncompressed limit")
+            if d.unconsumed_tail:
+                raise BinaryBlobError("Zlib payload exceeds max uncompressed limit")
+            plain += d.flush()
         except zlib.error as exc:
             raise BinaryBlobError(f"Zlib decompression failed: {exc}") from exc
         if len(plain) != expected_len:
