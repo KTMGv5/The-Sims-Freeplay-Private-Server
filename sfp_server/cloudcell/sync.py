@@ -420,38 +420,10 @@ class CloudcellSyncHandler:
             return w.to_bytes()
 
         # 8. In-game HTML message/news (64 / 0x40):
-        # Callback at 0xc22d04 stores non-empty blob in m_PendingMessageBlob;
-        # 0xc21ab4..0xc21c62 unpacks 3 strings (title, msg_token, html_body),
-        # writes temp.html, and opens CC_WebBrowser. Empty blob skips popup.
-        # Defer delivery out of the initial boot sync (10631/10663) so the
-        # splash->town transition does not immediately dismiss CC_WebBrowser.
+        # Legacy CC_WebBrowser HTML popup is disabled — announcements now pop natively
+        # inside iOS (SFPPrivate.dylib) and Android (SFPPrivateClient) via /private/me & /private/heartbeat.
         if sid == SUBSYNC_IN_GAME_MESSAGE:
-            if batch_subsync_ids and (
-                SUBSYNC_GAME_CONFIG in batch_subsync_ids
-                or SUBSYNC_EVENT_COUNTERS in batch_subsync_ids
-            ):
-                logger.info(
-                    "InGameMessage (64) member=%d deferred past boot sync batch",
-                    member_id,
-                )
-                return b""
-            msg = self.storage.pop_pending_in_game_message(member_id)
-            if msg is None:
-                return b""
-            html_body = str(msg["html_body"])
-            if "<html" not in html_body.lower():
-                html_body = (
-                    "<!doctype html><html><head><meta charset=\"utf-8\">"
-                    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                    "</head><body style=\"font-family:-apple-system,Helvetica Neue,sans-serif;"
-                    "padding:16px;background:#fff;color:#111;\">"
-                    f"{html_body}</body></html>"
-                )
-            w.write_string(str(msg["title"]))
-            w.write_string(str(msg["msg_token"]))
-            w.write_string(html_body)
-            logger.info("InGameMessage (64) member=%d -> delivered id=%d", member_id, msg["id"])
-            return w.to_bytes()
+            return b""
 
         # 9a. GiftManager::FetchStoreGifts (10460): count=0 store gifts
         if sid == SUBSYNC_FETCH_STORE_GIFTS:

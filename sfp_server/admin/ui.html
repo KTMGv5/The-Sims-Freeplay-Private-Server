@@ -251,7 +251,7 @@
         <h2>Registered Players (Cloudcell Members)</h2>
         <div class="btn-row">
           <button class="success" onclick="openGiftModal(null)">Broadcast Gift to All</button>
-          <button class="primary" onclick="openMsgModal(null)">Send HTML Popup</button>
+          <button class="primary" onclick="openMsgModal(null)">Send Native Popup</button>
         </div>
       </div>
       <div class="table-wrap">
@@ -419,8 +419,8 @@
 
     <div class="card">
       <div class="card-header">
-        <h2>In-Game HTML Popups (SubSync 64)</h2>
-        <button class="primary sm" onclick="openMsgModal(null)">New HTML Popup</button>
+        <h2>In-Game Native Popups (iOS &amp; Android)</h2>
+        <button class="primary sm" onclick="openMsgModal(null)">New Native Popup</button>
       </div>
       <div class="table-wrap">
         <table>
@@ -429,12 +429,12 @@
               <th>ID</th>
               <th>Target</th>
               <th>Title</th>
-              <th>HTML Preview</th>
+              <th>Message Preview</th>
               <th>Status</th>
               <th>Actions</th>
             </tr>
           </thead>
-          <tbody id="messages-tbody"><tr><td colspan="6" class="empty">No messages queued.</td></tr></tbody>
+          <tbody id="messages-tbody"><tr><td colspan="6" class="empty">No native popups queued.</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -622,22 +622,27 @@
   </div>
 </div>
 
-<!-- SEND HTML MESSAGE MODAL -->
+<!-- SEND NATIVE ANNOUNCEMENT MODAL -->
 <div class="modal-backdrop" id="msg-modal">
   <div class="modal">
-    <h3 id="mm-heading">Send In-Game HTML Popup (SubSync 64)</h3>
+    <h3 id="mm-heading">Send Native In-Game Popup (iOS &amp; Android)</h3>
     <div style="margin-bottom:12px">
-      <label>Target Member ID (leave blank to send to next connected player)</label>
+      <label>Target Member ID (leave blank to broadcast to all players)</label>
       <input id="mm-member" type="number" placeholder="e.g. 100001 or blank" />
     </div>
     <div style="margin-bottom:12px">
       <label>Title</label>
       <input id="mm-title" value="Server Announcement" />
     </div>
-    <div style="margin-bottom:16px">
-      <label>HTML Body</label>
-      <textarea id="mm-html">&lt;h2&gt;Welcome to Sims FreePlay Private Server!&lt;/h2&gt;&lt;p&gt;Have fun building your town.&lt;/p&gt;</textarea>
+    <div style="margin-bottom:12px">
+      <label>Message</label>
+      <textarea id="mm-html">Welcome to Sims FreePlay Private Server!
+
+Have fun building your town.</textarea>
     </div>
+    <p class="muted" style="font-size:0.78rem;margin:0 0 14px">
+      Displayed natively via the iOS &amp; Android tweaks on login, app resume, or within 60 seconds.
+    </p>
     <div class="btn-row" style="justify-content:flex-end">
       <button onclick="closeModal('msg-modal')">Cancel</button>
       <button class="primary" onclick="submitMsg()">Queue Popup</button>
@@ -848,7 +853,7 @@ async function loadGiftsAndMessages() {
 
   const mtb = document.getElementById("messages-tbody");
   if (!state.messages.length) {
-    mtb.innerHTML = '<tr><td colspan="6" class="empty">No in-game HTML popups queued.</td></tr>';
+    mtb.innerHTML = '<tr><td colspan="6" class="empty">No in-game popups queued.</td></tr>';
   } else {
     mtb.innerHTML = state.messages.map(m => `
       <tr>
@@ -1172,15 +1177,17 @@ function openMsgModal(memberId) {
 
 async function submitMsg() {
   const rawMid = document.getElementById("mm-member").value.trim();
+  const bodyText = document.getElementById("mm-html").value || "";
   const payload = {
     member_id: rawMid ? parseInt(rawMid, 10) : null,
     title: document.getElementById("mm-title").value || "Server Notice",
-    html_body: document.getElementById("mm-html").value || "",
+    body: bodyText,
+    html_body: bodyText,
   };
   try {
     await api("/admin/messages", { method: "POST", body: JSON.stringify(payload) });
     closeModal("msg-modal");
-    toast("In-game HTML popup queued!");
+    toast("In-game native popup queued!");
     await refreshAll();
   } catch (e) { toast(e.message, true); }
 }

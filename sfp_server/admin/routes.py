@@ -103,7 +103,8 @@ class GiftCreateRequest(BaseModel):
 class MessageCreateRequest(BaseModel):
     member_id: int | None = None
     title: str = "Server Notice"
-    html_body: str
+    body: str = ""
+    html_body: str = ""
 
 
 class CloneSaveRequest(BaseModel):
@@ -353,7 +354,7 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         return {"deleted": True, "gift_id": gift_id}
 
     # ------------------------------------------------------------------
-    # In-Game HTML Announcements (SubSync 10641)
+    # In-Game Native Announcements (delivered via /private/me & /private/heartbeat)
     # ------------------------------------------------------------------
     @router.get("/admin/messages")
     async def list_messages(limit: int = 50) -> dict[str, Any]:
@@ -361,14 +362,15 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
 
     @router.post("/admin/messages")
     async def queue_message(body: MessageCreateRequest) -> dict[str, Any]:
-        if not body.html_body.strip():
-            raise HTTPException(status_code=400, detail="html_body cannot be empty")
+        msg_body = body.body.strip() or body.html_body.strip()
+        if not msg_body:
+            raise HTTPException(status_code=400, detail="body or html_body cannot be empty")
         if body.member_id is not None and storage.get_member(body.member_id) is None:
             raise HTTPException(status_code=404, detail=f"Member {body.member_id} not found")
         msg = storage.create_in_game_message(
             member_id=body.member_id,
             title=body.title or "Server Notice",
-            html_body=body.html_body,
+            html_body=msg_body,
         )
         return {"message": msg}
 

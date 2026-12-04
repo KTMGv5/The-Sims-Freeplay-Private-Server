@@ -226,9 +226,11 @@ def test_lz4_block_silent_mp3_and_empty_im4m3g():
     lz4_sample = bytes([0x40]) + b"ABCD" + struct.pack("<H", 4)
     assert lz4_decompress_block(lz4_sample) == b"ABCDABCD"
 
-    mp3 = build_silent_mp3(frames=4)
-    assert len(mp3) == 4 * 417
-    assert mp3[:4] == b"\xff\xfb\x90\x00"
+    mp3 = build_silent_mp3(frames=20)
+    assert len(mp3) == 20 * 192
+    assert mp3[:4] == b"\xff\xf3\x84\x64"
+    assert mp3[21:25] == b"Info"
+    assert struct.unpack_from(">II", mp3, 29) == (20, 20 * 192)
 
     m3g = build_empty_im4m3g("test_node")
     assert m3g.startswith(IM4M3G_MAGIC)

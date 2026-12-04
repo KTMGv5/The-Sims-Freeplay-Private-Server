@@ -193,8 +193,8 @@ def test_admin_ui_users_gifts_and_messages(tmp_path: Path) -> None:
         assert r_bcast.status_code == 200
         assert r_bcast.json()["count"] == 2
 
-        # 8. In-Game HTML Message (64) delivers once then resets to empty;
-        # SubSync 10641 (member token map) does NOT consume HTML messages.
+        # 8. Legacy SubSync 64 HTML WebView popup is disabled (returns b"");
+        # announcements deliver natively via /private/me and /private/heartbeat.
         r_msg = client.post(
             "/admin/messages",
             json={"member_id": mid2, "title": "Hello", "html_body": "<h1>Hi 3GS!</h1>"},
@@ -215,21 +215,18 @@ def test_admin_ui_users_gifts_and_messages(tmp_path: Path) -> None:
             subsyncs=[(SUBSYNC_IN_GAME_MESSAGE, 969, 0, b"")],
             client_strings=iphone_strings,
         )
-        mr = BinaryReader(msg_blob)
-        assert mr.read_string() == "Hello"
-        assert mr.read_string().startswith("msg-")
-        body_3gs = mr.read_string()
-        assert body_3gs.lower().startswith("<!doctype html>")
-        assert "<h1>Hi 3GS!</h1>" in body_3gs
-        assert mr.eof()
+        assert msg_blob == b""
 
-        _, [msg_blob_2] = _cc_sync(
-            client,
-            member_id=mid2,
-            subsyncs=[(SUBSYNC_IN_GAME_MESSAGE, 969, 0, b"")],
-            client_strings=iphone_strings,
-        )
-        assert msg_blob_2 == b""
+        reg = client.post(
+            "/private/register",
+            json={"username": "p3gs", "password": "secret123", "member_id": mid2},
+        ).json()
+        tok = reg["account"]["auth_token"]
+        me = client.get("/private/me", params={"token": tok}).json()
+        assert me["announcement"]["title"] == "Hello"
+        assert me["announcement"]["body"] == "Hi 3GS!"
+        me2 = client.get("/private/me", params={"token": tok}).json()
+        assert "announcement" not in me2
 
 
 def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) -> None:
@@ -350,34 +347,25 @@ def test_cloud_save_upload_download_and_clone_between_devices(tmp_path: Path) ->
         assert r_head_db.headers["content-md5"] == expected_md5_b64
 
 
-def test_in_game_message_deferred_past_boot_batch(tmp_path: Path) -> None:
+def test_in_game_message_skips_subsync_64_and_delivers_natively(tmp_path: Path) -> None:
     cfg = _make_settings(tmp_path, routing_mode="multi_domain")
     dev = ["com.ea.sims3deluxe.ipad.inc", "CC", "ID-MSG", "iOS", "iPad3,4", "8.4.1", ""]
 
     with TestClient(create_app(cfg)) as client:
         mid, _ = _cc_sync(client, member_id=0xFFFFFFFF, subsyncs=[], client_strings=dev)
+        reg = client.post(
+            "/private/register",
+            json={"username": "ipaduser", "password": "secret123", "member_id": mid},
+        ).json()
+        tok = reg["account"]["auth_token"]
 
         r_queue = client.post(
             "/admin/messages",
-            json={"member_id": mid, "title": "Welcome", "html_body": "<h2>Hello Neighbor</h2>"},
+            json={"member_id": mid, "title": "Welcome", "body": "Hello\nNeighbor"},
         )
         assert r_queue.status_code == 200
 
-        # Early-boot sync batch containing 10663 (EVENT_COUNTERS) and 10631 (GAME_CONFIG)
-        # must defer delivery so the splash->town scene transition doesn't dismiss it.
-        _, boot_blobs = _cc_sync(
-            client,
-            member_id=mid,
-            subsyncs=[
-                (SUBSYNC_EVENT_COUNTERS, 1, 0, b""),
-                (SUBSYNC_IN_GAME_MESSAGE, 1, 0, b""),
-                (SUBSYNC_GAME_CONFIG, 1, 0, b""),
-            ],
-            client_strings=dev,
-        )
-        assert boot_blobs[1] == b""
-
-        # Subsequent in-game sync (without 10631/10663) delivers and wraps in HTML5 doc.
+        # Legacy SubSync 64 never pops HTML WebView regardless of batch type.
         _, game_blobs = _cc_sync(
             client,
             member_id=mid,
@@ -387,10 +375,13 @@ def test_in_game_message_deferred_past_boot_batch(tmp_path: Path) -> None:
             ],
             client_strings=dev,
         )
-        mr = BinaryReader(game_blobs[1])
-        assert mr.read_string() == "Welcome"
-        assert mr.read_string().startswith("msg-")
-        body = mr.read_string()
-        assert body.lower().startswith("<!doctype html>")
-        assert "<h2>Hello Neighbor</h2>" in body
-        assert mr.eof()
+        assert game_blobs[1] == b""
+
+        # Heartbeat delivers the queued native announcement once.
+        hb1 = client.post("/private/heartbeat", json={"token": tok, "elapsed_sec": 60}).json()
+        assert hb1["ok"] is True
+        assert hb1["announcement"]["title"] == "Welcome"
+        assert hb1["announcement"]["body"] == "Hello\nNeighbor"
+
+        hb2 = client.post("/private/heartbeat", json={"token": tok, "elapsed_sec": 60}).json()
+        assert "announcement" not in hb2

@@ -1047,12 +1047,28 @@ def extract_v4_texturepack_sprites(tp_v4_bytes: bytes, wanted_names: set[str]) -
     return out
 
 
-def build_silent_mp3(frames: int = 4) -> bytes:
-    """Build a valid clean-room silent MPEG-1 Layer 3 (128 kbps, 44.1 kHz, stereo) MP3."""
-    # Frame header: 0xFF 0xFB (sync + MPEG1 Layer 3, no CRC), 0x90 (128kbps, 44.1kHz, no pad), 0x00 (stereo)
-    # Frame length = floor(144 * 128000 / 44100) = 417 bytes
-    frame = b"\xff\xfb\x90\x00" + (b"\x00" * 413)
-    return frame * max(1, frames)
+def build_silent_mp3(frames: int = 1250) -> bytes:
+    """Build a valid clean-room silent MPEG-2 Layer 3 (64 kbps, 24 kHz, Joint Stereo) MP3.
+
+    Matches the exact MPEG-2 Layer 3 frame format used by v5.26.1's bundled iOS audio
+    tracks (`0xFF 0xF3 0x84 0x64`, 192 bytes/frame) with a LAME/Xing `Info` CBR header
+    in frame 0 and 1250 frames (~30 seconds) so iOS `AudioQueueOfflineRender` and
+    `FMOD::Stream` decode and loop cleanly without SIGBUS on short stubs.
+    """
+    hdr = b"\xff\xf3\x84\x64"
+    frame_size = 192
+    n_frames = max(16, int(frames))
+    total_bytes = n_frames * frame_size
+
+    # Frame 0: 4B MPEG header + 17B stereo side-info (all zeros for MPEG-2) -> "Info" tag at offset 21
+    frame0 = bytearray(frame_size)
+    frame0[0:4] = hdr
+    # Xing/LAME CBR "Info" tag: 'Info' + flags (0x00000003 = Frames | Bytes) + frame_count + byte_count
+    frame0[21:25] = b"Info"
+    struct.pack_into(">III", frame0, 25, 0x00000003, n_frames, total_bytes)
+
+    silent_frame = hdr + (b"\x00" * (frame_size - 4))
+    return bytes(frame0) + silent_frame * (n_frames - 1)
 
 
 def build_empty_im4m3g(node_name: str = "placeholder") -> bytes:

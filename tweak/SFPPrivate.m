@@ -382,6 +382,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     NSMutableArray *_storeObservers;
     NSMutableArray *_activeTransactions;
     NSMutableDictionary *_friendsById; // gc_player_id -> NSDictionary
+    NSMutableSet *_shownAnnouncementIds;
     NSOperationQueue *_netQueue;
     NSTimer *_heartbeatTimer;
     NSURL *_lastReceiptFileURL;
@@ -953,6 +954,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         _storeObservers = [[NSMutableArray alloc] init];
         _activeTransactions = [[NSMutableArray alloc] init];
         _friendsById = [[NSMutableDictionary alloc] init];
+        _shownAnnouncementIds = [[NSMutableSet alloc] init];
         _netQueue = [[NSOperationQueue alloc] init];
         _netQueue.maxConcurrentOperationCount = 4;
         [self loadPrefs];
@@ -989,6 +991,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [_storeObservers release];
     [_activeTransactions release];
     [_friendsById release];
+    [_shownAnnouncementIds release];
     [_netQueue release];
     [_lastReceiptFileURL release];
     [_hudOverlay release];
@@ -1214,6 +1217,29 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     }];
 }
 
+- (void)handleAnnouncementFromJSON:(NSDictionary *)json {
+    if (![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *ann = [json objectForKey:@"announcement"];
+    if (![ann isKindOfClass:[NSDictionary class]]) return;
+    NSString *body = [ann objectForKey:@"body"];
+    if (![body isKindOfClass:[NSString class]] || body.length == 0) return;
+    id rawId = [ann objectForKey:@"id"];
+    if (rawId) {
+        NSString *key = [NSString stringWithFormat:@"%@", rawId];
+        @synchronized (_shownAnnouncementIds) {
+            if ([_shownAnnouncementIds containsObject:key]) {
+                return;
+            }
+            [_shownAnnouncementIds addObject:key];
+        }
+    }
+    NSString *title = [ann objectForKey:@"title"];
+    if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+        title = @"Server Announcement";
+    }
+    SFPShowAlert(title, body);
+}
+
 - (void)refreshProfileWithCompletion:(void (^)(BOOL ok))completion {
     if (![self isLoggedIn]) {
         if (completion) completion(NO);
@@ -1231,6 +1257,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
             if ([fr isKindOfClass:[NSArray class]]) {
                 [self cacheFriendsArray:fr];
             }
+            [self handleAnnouncementFromJSON:json];
         }
         if (cbCopy) {
             cbCopy(ok);
@@ -1304,6 +1331,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
             if (ppm > 0) _pointsPerMinute = ppm;
             [self persistPrefs];
             [self updateHUDPill];
+            [self handleAnnouncementFromJSON:json];
         }
     }];
 }

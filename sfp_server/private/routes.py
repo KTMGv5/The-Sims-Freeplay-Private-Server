@@ -156,15 +156,22 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         if acct is None:
             return {"ok": False, "error": "not_authenticated"}
         friends = storage.list_private_friends(exclude_account_id=int(acct["account_id"]))
+        ann = storage.pop_pending_announcement_for_account(
+            int(acct["account_id"]), acct.get("member_id")
+        )
         request.state.capture_note = (
             f"Private ME user={acct['username']} pt={acct['playtime_points']} friends={len(friends)}"
+            + (f" ann={ann['id']}" if ann else "")
         )
-        return {
+        resp: dict[str, Any] = {
             "ok": True,
             "account": acct,
             "friends": friends,
             "points_per_minute": cfg.playtime_points_per_minute,
         }
+        if ann is not None:
+            resp["announcement"] = ann
+        return resp
 
     @router.get("/private/friends")
     async def private_friends(
@@ -212,10 +219,14 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         )
         if res is None:
             return {"ok": False, "error": "not_authenticated"}
+        ann = storage.pop_pending_announcement_for_account(
+            int(acct["account_id"]), acct.get("member_id")
+        )
         request.state.capture_note = (
             f"Playtime HB user={res['username']} +{res['earned_seconds']}s +{res['earned_points']}PT -> {res['playtime_points']}PT"
+            + (f" ann={ann['id']}" if ann else "")
         )
-        return {
+        resp: dict[str, Any] = {
             "ok": True,
             "playtime_seconds": res["playtime_seconds"],
             "playtime_points": res["playtime_points"],
@@ -223,6 +234,27 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             "earned_points": res["earned_points"],
             "points_per_minute": cfg.playtime_points_per_minute,
         }
+        if ann is not None:
+            resp["announcement"] = ann
+        return resp
+
+    @router.get("/private/announcements/poll")
+    async def private_announcements_poll(
+        request: Request,
+        token: str = "",
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        tok = _extract_token(query_token=token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok)
+        if acct is None:
+            return {"ok": False, "error": "not_authenticated"}
+        ann = storage.pop_pending_announcement_for_account(
+            int(acct["account_id"]), acct.get("member_id")
+        )
+        request.state.capture_note = (
+            f"Private POLL user={acct['username']}" + (f" ann={ann['id']}" if ann else "")
+        )
+        return {"ok": True, "announcement": ann}
 
     # ------------------------------------------------------------------
     # Playtime Store (replaces Apple StoreKit SKProductsRequest & SKPaymentQueue)

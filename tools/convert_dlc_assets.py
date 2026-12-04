@@ -47,6 +47,10 @@ from sfp_server.cdn.converter import (
     convert_texturepack_v4_to_v3,
     encode_im3m3g_texture,
 )
+from sfp_server.cdn.m3g import (
+    merge_m3g_character_submeshes,
+    strip_m3g_vertex_normals,
+)
 from sfp_server.cdn.pack import (
     build_datapush_pack,
     decompress_fmasz3,
@@ -58,8 +62,124 @@ from sfp_server.cdn.sbin import (
     DataPushAssetList,
     build_datapush_manifest_sb,
     downgrade_sbin_v4_to_v3,
+    load_channelmap_keys,
     parse_sbin_chunks,
+    strip_unmapped_animation_channels,
 )
+
+# Split v119 character heads/naked/hair donor submeshes merged back into v5.26.1 bundles
+CHARACTER_SUBMESH_MERGES: dict[str, list[tuple[str, dict[str, tuple[str, str | None]]]]] = {
+    "character_sim_adult_teen_female_compilation.m3g": [
+        ("character_sim_adult_teen_female_heads.m3g", {
+            "M_female_teen_naked_head_default": ("USERID_SF_HEAD", None),
+            "M_female_teen_naked_head_chinese": ("M_female_teen_chinese_head", None),
+            "M_female_teen_naked_head_japanese": ("M_female_teen_japanese_head", None),
+            "M_female_teen_naked_head_korean": ("M_female_teen_korean_head", None),
+        }),
+        ("character_sim_adult_teen_female_naked.m3g", {
+            "USERID_SF_TORSO_NAKED": ("USERID_SF_TORSO_NAKED", None),
+            "USERID_SF_LEGS_NAKED": ("USERID_SF_LEGS_NAKED", None),
+            "USERID_SF_FEET_NAKED": ("USERID_SF_FEET_NAKED", None),
+        }),
+        ("character_sim_adult_unisex_ageless_hair_r.m3g", {
+            "M_unisex_ageless_roman_01_hair": ("USERID_SF_TEEN_HAIR_ROMAN", None),
+        }),
+    ],
+    "character_sim_adult_teen_male_compilation.m3g": [
+        ("character_sim_adult_teen_male_universal.m3g", {
+            "USERID_SM_HEAD": ("USERID_SM_HEAD", None),
+            "USERID_SM_TORSO_NAKED": ("USERID_SM_TORSO_NAKED", None),
+            "USERID_SM_LEGS_NAKED": ("USERID_SM_LEGS_NAKED", None),
+            "USERID_SM_FEET_NAKED": ("USERID_SM_FEET_NAKED", None),
+        }),
+    ],
+    "character_sim_adult_elderly_female_compilation.m3g": [
+        ("character_sim_adult_elderly_female_heads.m3g", {
+            "M_female_elder_naked_head_default": ("USERID_SF_HEAD", None),
+            "M_female_elder_naked_head_chinese": ("M_female_elder_chinese_head", None),
+            "M_female_elder_naked_head_japanese": ("M_female_elder_japanese_head", None),
+            "M_female_elder_naked_head_korean": ("M_female_elder_korean_head", None),
+        }),
+        ("character_sim_adult_elderly_female_naked.m3g", {
+            "USERID_SF_TORSO_NAKED": ("USERID_SF_TORSO_NAKED", None),
+            "USERID_SF_LEGS_NAKED": ("USERID_SF_LEGS_NAKED", None),
+            "USERID_SF_FEET_NAKED": ("USERID_SF_FEET_NAKED", None),
+        }),
+    ],
+    "character_sim_adult_elderly_male_compilation.m3g": [
+        ("character_sim_adult_elderly_male_heads.m3g", {
+            "M_male_elder_naked_head_default": ("USERID_SM_HEAD", None),
+            "M_male_elder_naked_head_chinese": ("M_male_elder_chinese_head", None),
+            "M_male_elder_naked_head_japanese": ("M_male_elder_japanese_head", None),
+            "M_male_elder_naked_head_korean": ("M_male_elder_korean_head", None),
+        }),
+        ("character_sim_adult_elderly_male_naked.m3g", {
+            "USERID_SM_TORSO_NAKED": ("USERID_SM_TORSO_NAKED", None),
+            "USERID_SM_LEGS_NAKED": ("USERID_SM_LEGS_NAKED", None),
+            "USERID_SM_FEET_NAKED": ("USERID_SM_FEET_NAKED", None),
+        }),
+    ],
+    "character_sim_adult_teen_female_costume_zombie_01.m3g": [
+        ("character_sim_adult_unisex_ageless_hair_z.m3g", {
+            "M_unisex_ageless_zombie_01_hair": ("M_female_teen_costume_zombie_01_hair", None),
+        }),
+    ],
+    "character_sim_adult_teen_female_costume_wizard.m3g": [
+        ("character_sim_adult_unisex_ageless_hair_w.m3g", {
+            "M_unisex_ageless_wizard_01_hair": ("M_female_teen_wizard_hair", None),
+        }),
+    ],
+}
+
+
+def load_ipa_channelmaps(ipa_root: Path | None) -> dict[str, set[tuple[str, int, int, str]]]:
+    """Load all `*.channelmap.sb` lookup tables from an extracted v5.26.1 IPA root."""
+    cmaps: dict[str, set[tuple[str, int, int, str]]] = {}
+    if ipa_root is None:
+        return cmaps
+    anim_dir = ipa_root / "published" / "models" / "animations"
+    if not anim_dir.is_dir():
+        return cmaps
+    for p in anim_dir.glob("*.channelmap.sb"):
+        base = p.name.removesuffix(".channelmap.sb")
+        cmaps[base] = load_channelmap_keys(p.read_bytes())
+    return cmaps
+
+
+def patch_converted_model_or_anim(
+    rel_path: str,
+    payload: bytes,
+    pub_index: dict[str, Path],
+    ipa_cmaps: dict[str, set[tuple[str, int, int, str]]],
+) -> tuple[bytes, str | None]:
+    """Apply v5.26.1 compatibility patches (channel stripping, normal removal, donor merges)."""
+    base = os.path.basename(rel_path)
+    low = base.lower()
+    if low.endswith(".sb") and "/animations/" in rel_path.lower() and not low.endswith(".channelmap.sb"):
+        prefix = base.split("__")[0]
+        valid = ipa_cmaps.get(prefix)
+        if valid is None and prefix.startswith("character_sim_adult_"):
+            valid = ipa_cmaps.get("character_sim_adult")
+        if valid is not None:
+            patched = strip_unmapped_animation_channels(payload, valid)
+            if patched != payload:
+                return patched, "stripped_unmapped_anim_channels"
+        return payload, None
+
+    if low.startswith("character_sim_") and low.endswith(".m3g"):
+        merge_specs = CHARACTER_SUBMESH_MERGES.get(low)
+        if merge_specs:
+            donors: list[tuple[bytes, dict[str, tuple[str, str | None]]]] = []
+            for donor_fn, smap in merge_specs:
+                dp = pub_index.get(donor_fn.lower())
+                if dp is not None:
+                    donors.append((dp.read_bytes(), smap))
+            if donors:
+                return merge_m3g_character_submeshes(payload, donors), "merged_character_submeshes"
+        stripped = strip_m3g_vertex_normals(payload)
+        if stripped != payload:
+            return stripped, "stripped_m3g_normals"
+    return payload, None
 
 MODEL_LIST_FILES = (
     "asset_list_dlcbridging_models.txt",
@@ -268,6 +388,8 @@ def _convert_model_worker(task: tuple[str, str]) -> tuple[str, bytes | None, str
         if low.endswith(".m3g"):
             if not (raw.startswith(IM3M3G_MAGIC) or raw.startswith(IM4M3G_MAGIC)):
                 return rel_path, None, f"skip_invalid_m3g_magic:{raw[:12]!r}"
+            if os.path.basename(low).startswith("character_sim_"):
+                return rel_path, strip_m3g_vertex_normals(raw), "character_m3g_no_normals"
             return rel_path, raw, "copy_m3g"
         if low.endswith(".bin"):
             return rel_path, raw, "copy_bin"
@@ -328,6 +450,9 @@ def _build_missing_texture_fallback(rel_path: str, astc_index: dict[str, Path], 
         stem = os.path.splitext(os.path.basename(rel_path))[0]
         trans = encode_im3m3g_texture(Image.new("RGBA", (16, 16), (0, 0, 0, 0)), mode="pvrtc4", max_dim=16)
         return build_arc0_bar([(f"{stem}.m3g", trans)], preset=3), "fallback_transparent_bar"
+    if "/textures_overlay/" in rel_path.lower():
+        trans = encode_im3m3g_texture(Image.new("RGBA", (16, 16), (0, 0, 0, 0)), mode="pvrtc4", max_dim=16)
+        return trans, "fallback_transparent_overlay_m3g"
     neutral = encode_im3m3g_texture(Image.new("RGBA", (16, 16), (128, 128, 128, 255)), mode="pvrtc4", max_dim=16)
     return neutral, "fallback_neutral_m3g"
 
@@ -450,12 +575,16 @@ def run_conversion(
     new_tex_entries: list[tuple[str, bytes]] = []
 
     _get_pvrtc_lib()
+    ipa_cmaps = load_ipa_channelmaps(ipa_root)
     with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as pool:
         for rel_path, payload, status in pool.map(_convert_model_worker, model_tasks, chunksize=8):
             stats[status] = stats.get(status, 0) + 1
             if payload is None:
                 errors.append(f"{rel_path}: {status}")
             else:
+                payload, patch_stat = patch_converted_model_or_anim(rel_path, payload, pub_index, ipa_cmaps)
+                if patch_stat:
+                    stats[patch_stat] = stats.get(patch_stat, 0) + 1
                 new_pub_entries.append((rel_path, payload))
 
         for rel_path, payload, status in pool.map(_convert_texture_worker, tex_tasks, chunksize=8):
@@ -485,7 +614,7 @@ def run_conversion(
         new_tex_entries.append((rel_path, payload))
 
     # Clean-room silent MP3s for the 19 legacy audio tracks
-    silent_mp3 = build_silent_mp3(frames=4)
+    silent_mp3 = build_silent_mp3()
     for rel_path in sound_targets:
         stats["silent_mp3"] = stats.get("silent_mp3", 0) + 1
         new_pub_entries.append((rel_path, silent_mp3))

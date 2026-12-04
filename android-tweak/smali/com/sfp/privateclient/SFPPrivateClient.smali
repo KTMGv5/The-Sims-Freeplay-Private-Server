@@ -47,6 +47,7 @@
 .field public static volatile sPendingFbWorker:Lcom/firemonkeys/cloudcellapi/FacebookWorker;
 .field public static volatile sPendingFbCb:J = 0L
 .field public static volatile sPendingFbUser:J = 0L
+.field public static volatile sLastAnnouncementId:I = -1
 
 .method static constructor <clinit>()V
     .locals 2
@@ -1430,7 +1431,7 @@
 .end method
 
 .method public static applyAccountJson(Lorg/json/JSONObject;)V
-    .locals 3
+    .locals 4
 
     if-nez p0, :cond_ok
     return-void
@@ -1544,6 +1545,33 @@
     sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sFriendCount:I
 
     :cond_save
+    const-string v1, "announcement"
+    invoke-virtual {p0, v1}, Lorg/json/JSONObject;->optJSONObject(Ljava/lang/String;)Lorg/json/JSONObject;
+    move-result-object v1
+    if-eqz v1, :cond_persist
+    const-string v2, "body"
+    invoke-virtual {v1, v2}, Lorg/json/JSONObject;->optString(Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    if-eqz v2, :cond_persist
+    invoke-virtual {v2}, Ljava/lang/String;->length()I
+    move-result v3
+    if-lez v3, :cond_persist
+    const-string v3, "id"
+    invoke-virtual {v1, v3}, Lorg/json/JSONObject;->optInt(Ljava/lang/String;)I
+    move-result v3
+    if-lez v3, :cond_show_ann
+    sget v0, Lcom/sfp/privateclient/SFPPrivateClient;->sLastAnnouncementId:I
+    if-eq v3, v0, :cond_persist
+    sput v3, Lcom/sfp/privateclient/SFPPrivateClient;->sLastAnnouncementId:I
+
+    :cond_show_ann
+    const-string v0, "title"
+    const-string v3, "Server Announcement"
+    invoke-virtual {v1, v0, v3}, Lorg/json/JSONObject;->optString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    invoke-static {v1, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->showAnnouncementDialog(Ljava/lang/String;Ljava/lang/String;)V
+
+    :cond_persist
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
     move-result-object v1
     if-eqz v1, :cond_done
@@ -1551,6 +1579,25 @@
 
     :cond_done
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->refreshHudPill()V
+    return-void
+.end method
+
+.method public static showAnnouncementDialog(Ljava/lang/String;Ljava/lang/String;)V
+    .locals 2
+
+    if-eqz p1, :cond_done
+    invoke-virtual {p1}, Ljava/lang/String;->length()I
+    move-result v0
+    if-nez v0, :cond_post
+    return-void
+
+    :cond_post
+    sget-object v0, Lcom/sfp/privateclient/SFPPrivateClient;->sHandler:Landroid/os/Handler;
+    new-instance v1, Lcom/sfp/privateclient/SFPPrivateClient$9;
+    invoke-direct {v1, p0, p1}, Lcom/sfp/privateclient/SFPPrivateClient$9;-><init>(Ljava/lang/String;Ljava/lang/String;)V
+    invoke-virtual {v0, v1}, Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
+
+    :cond_done
     return-void
 .end method
 

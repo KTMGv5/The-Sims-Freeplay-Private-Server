@@ -1046,3 +1046,245 @@ def convert_sbin_event_buildable_costs_to_simoleons(raw: bytes) -> tuple[bytes, 
     if converted == 0:
         return raw, 0
     return _rebuild_sbin_with_patched_data(raw, bytes(data)), converted
+
+
+# Packed byte sizes per `AnimationEncodingType` enum value (verified from `0x00e529a4`).
+_ANIM_ENC_PACKED_SIZES: tuple[int, ...] = (4, 8, 12, 16, 16, 4, 1)
+
+
+def load_channelmap_keys(sb_bytes: bytes) -> set[tuple[str, int, int, str]]:
+    """Parse an SBIN `*.channelmap.sb` and return `(target, id_hash, property, property_name)` keys."""
+    _, chunks = parse_sbin_chunks(sb_bytes)
+    ch = {c.tag: c.payload for c in chunks}
+    if b"CHDR" not in ch or b"CDAT" not in ch or b"OHDR" not in ch or b"DATA" not in ch:
+        return set()
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    stru = ch.get(b"STRU", b"")
+    anim_chan_si = -1
+    for idx in range(len(stru) // 6):
+        ni = struct.unpack_from("<H", stru, idx * 6)[0]
+        if ni < len(strs) and strs[ni] == "AnimationChannel":
+            anim_chan_si = idx
+            break
+    if anim_chan_si < 0:
+        return set()
+
+    ohdr, db = ch[b"OHDR"], ch[b"DATA"]
+    keys: set[tuple[str, int, int, str]] = set()
+    for (v,) in struct.iter_unpack("<I", ohdr[4:]):
+        if (v & 7) != 0:
+            continue
+        off = v >> 3
+        if off + 22 > len(db):
+            continue
+        if struct.unpack_from("<H", db, off)[0] != anim_chan_si:
+            continue
+        ti, id_hash, _enc, prop, pni = struct.unpack_from("<IIIII", db, off + 2)
+        t_str = strs[ti] if ti < len(strs) else ""
+        pn_str = strs[pni] if pni < len(strs) else ""
+        keys.add((t_str, id_hash, prop, pn_str))
+    return keys
+
+
+def strip_unmapped_animation_channels(
+    sb_bytes: bytes,
+    valid_channels: set[tuple[str, int, int, str]],
+) -> bytes:
+    """Remove animation channels absent from `valid_channels`, compacting packets and snapshots.
+
+    The v5.26.1 runtime (`0x00e60ec4`) indexes into mapped channel slots via `ldrsh` without
+    guarding against `-1` unmapped slots, crashing with `SIGSEGV` when a backported v119
+    animation drives v119-only bones (e.g. `J_belly`, `J_tongue_*`) or `Visibility` tracks.
+    """
+    ver, chunks = parse_sbin_chunks(sb_bytes)
+    ch = {c.tag: c.payload for c in chunks}
+    if not ({b"STRU", b"FIEL", b"OHDR", b"DATA", b"CHDR", b"CDAT", b"BULK", b"BARG"} <= ch.keys()):
+        return sb_bytes
+
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    stru, fiel, ohdr, db = ch[b"STRU"], ch[b"FIEL"], ch[b"OHDR"], ch[b"DATA"]
+
+    # Parse InterleavedAnimationSource / AnimationData field offsets dynamically via STRU/FIEL
+    anim_data_si = -1
+    anim_fields: dict[str, int] = {}
+    for si in range(len(stru) // 6):
+        ni, fs, fc = struct.unpack_from("<HHH", stru, si * 6)
+        if ni < len(strs) and strs[ni] in ("InterleavedAnimationSource", "AnimationData"):
+            anim_data_si = si
+            for j in range(fs, fs + fc):
+                fni, _ft, fo, _fe = struct.unpack_from("<HHHH", fiel, j * 8)
+                if fni < len(strs):
+                    anim_fields[strs[fni]] = fo
+            break
+    if anim_data_si < 0 or not {"packets", "snapshots", "snapshot_count", "channels"} <= anim_fields.keys():
+        return sb_bytes
+
+    # Locate the AnimationData object (typically obj#1)
+    ohdr_vals = list(struct.unpack_from(f"<{len(ohdr) // 4}I", ohdr, 0))
+    anim_off = -1
+    for v in ohdr_vals:
+        if (v & 7) == 0:
+            off = v >> 3
+            if off + 2 <= len(db) and struct.unpack_from("<H", db, off)[0] == anim_data_si:
+                anim_off = off
+                break
+    if anim_off < 0:
+        return sb_bytes
+
+    pk_idx = struct.unpack_from("<I", db, anim_off + 2 + anim_fields["packets"])[0]
+    sn_idx = struct.unpack_from("<I", db, anim_off + 2 + anim_fields["snapshots"])[0]
+    sn_cnt = struct.unpack_from("<I", db, anim_off + 2 + anim_fields["snapshot_count"])[0]
+    ch_oid = struct.unpack_from("<I", db, anim_off + 2 + anim_fields["channels"])[0]
+    if ch_oid >= len(ohdr_vals) or (ohdr_vals[ch_oid] & 7) != 2:
+        return sb_bytes
+
+    ch_off = ohdr_vals[ch_oid] >> 3
+    ch_elem_type, old_cnt = struct.unpack_from("<II", db, ch_off)
+    if old_cnt == 0:
+        return sb_bytes
+
+    kept_old_ids: list[int] = []
+    encs: list[int] = []
+    kept_structs: list[bytes] = []
+    for cid in range(old_cnt):
+        rec = db[ch_off + 8 + cid * 20 : ch_off + 8 + (cid + 1) * 20]
+        ti, id_hash, enc, prop, pni = struct.unpack_from("<IIIII", rec, 0)
+        encs.append(enc)
+        key = (
+            strs[ti] if ti < len(strs) else "",
+            id_hash,
+            prop,
+            strs[pni] if pni < len(strs) else "",
+        )
+        if key in valid_channels:
+            kept_old_ids.append(cid)
+            kept_structs.append(rec)
+
+    if len(kept_old_ids) == old_cnt:
+        return sb_bytes
+
+    old_to_new = {old_id: new_id for new_id, old_id in enumerate(kept_old_ids)}
+    new_cnt = len(kept_old_ids)
+
+    # Rebuild packets (BULK[pk_idx]) & snapshots (BULK[sn_idx])
+    bulk_list = list(struct.iter_unpack("<II", ch[b"BULK"]))
+    barg = ch[b"BARG"]
+    pk_off, pk_sz = bulk_list[pk_idx]
+    sn_off, sn_sz = bulk_list[sn_idx]
+    orig_pkts = barg[pk_off : pk_off + pk_sz]
+    orig_snaps = barg[sn_off : sn_off + sn_sz]
+
+    def _enc_sz(e: int) -> int:
+        return _ANIM_ENC_PACKED_SIZES[e] if 0 <= e < len(_ANIM_ENC_PACKED_SIZES) else 16
+
+    # Initial frame block: old_cnt consecutive (4B float time + enc_size bytes)
+    new_pkts = bytearray()
+    init_offsets: list[int] = []
+    cur = 0
+    for cid in range(old_cnt):
+        sz = 4 + _enc_sz(encs[cid])
+        init_offsets.append(cur)
+        if cid in old_to_new:
+            new_pkts.extend(orig_pkts[cur : cur + sz])
+        cur += sz
+
+    # Walk packet stream up to 0xFFFF EOF sentinel
+    old_to_new_pkt_off: dict[int, int] = {}
+    while cur + 2 <= pk_sz:
+        cid = struct.unpack_from("<H", orig_pkts, cur)[0]
+        if cid == 0xFFFF:
+            cur += 2
+            break
+        if cid >= old_cnt:
+            raise ValueError(f"Invalid channel id {cid} >= {old_cnt} at packet offset 0x{cur:x}")
+        pkt_sz = 6 + _enc_sz(encs[cid])
+        if cur + pkt_sz > pk_sz:
+            raise ValueError(f"Truncated animation packet at offset 0x{cur:x}")
+        if cid in old_to_new:
+            new_off = len(new_pkts)
+            old_to_new_pkt_off[cur] = new_off
+            new_pkts.extend(struct.pack("<H", old_to_new[cid]))
+            new_pkts.extend(orig_pkts[cur + 2 : cur + pkt_sz])
+        cur += pkt_sz
+    if cur != pk_sz:
+        raise ValueError(f"Animation packet walk ended at 0x{cur:x} != 0x{pk_sz:x}")
+    new_pkts.extend(b"\xff\xff")
+
+    # Rebuild snapshots
+    if sn_cnt > 0:
+        expected_sn_sz = sn_cnt * 4 + sn_cnt * old_cnt * 8
+        if sn_sz != expected_sn_sz:
+            raise ValueError(f"Snapshot buffer size {sn_sz} != expected {expected_sn_sz}")
+        new_snaps = bytearray(orig_snaps[: sn_cnt * 4])
+        for sidx in range(sn_cnt):
+            base_o = sn_cnt * 4 + sidx * old_cnt * 8
+            k0_offs = struct.unpack_from(f"<{old_cnt}I", orig_snaps, base_o)
+            k1_offs = struct.unpack_from(f"<{old_cnt}I", orig_snaps, base_o + old_cnt * 4)
+            for half in (k0_offs, k1_offs):
+                mapped = [old_to_new_pkt_off[o] for o in half if o != 0 and o in old_to_new_pkt_off]
+                if len(mapped) > new_cnt:
+                    mapped = mapped[:new_cnt]
+                mapped.extend([0] * (new_cnt - len(mapped)))
+                new_snaps.extend(struct.pack(f"<{new_cnt}I", *mapped))
+    else:
+        new_snaps = bytearray(orig_snaps)
+
+    # Rebuild DATA & OHDR for compacted channels array
+    old_arr_len = 8 + old_cnt * 20
+    new_arr_len = 8 + new_cnt * 20
+    # Compute byte shift to next object in DATA
+    following_offs = [(v >> 3) for v in ohdr_vals if (v >> 3) > ch_off]
+    old_next_off = min(following_offs) if following_offs else len(db)
+    old_pad = old_next_off - (ch_off + old_arr_len)
+    if old_pad < 0:
+        old_pad = 0
+    new_arr_bytes = struct.pack("<II", ch_elem_type, new_cnt) + b"".join(kept_structs) + (b"\x00" * old_pad)
+    delta = len(new_arr_bytes) - (old_next_off - ch_off)
+    new_db = db[:ch_off] + new_arr_bytes + db[old_next_off:]
+    new_ohdr_vals = [
+        (((v >> 3) + delta) << 3) | (v & 7) if (v >> 3) > ch_off else v
+        for v in ohdr_vals
+    ]
+    new_ohdr = struct.pack(f"<{len(new_ohdr_vals)}I", *new_ohdr_vals)
+
+    # Rebuild BULK & BARG (16-byte aligned entries, matching downgrade_sbin_v4_to_v3)
+    new_bulk_entries: list[tuple[int, int]] = []
+    new_barg = bytearray()
+    for idx, (off, sz) in enumerate(bulk_list):
+        rem = len(new_barg) % 16
+        if rem:
+            new_barg.extend(b"\x00" * (16 - rem))
+        new_off = len(new_barg)
+        if idx == pk_idx:
+            payload = new_pkts
+        elif idx == sn_idx:
+            payload = new_snaps
+        else:
+            payload = barg[off : off + sz]
+        new_barg.extend(payload)
+        new_bulk_entries.append((new_off, len(payload)))
+    rem = len(new_barg) % 16
+    if rem:
+        new_barg.extend(b"\x00" * (16 - rem))
+    new_bulk = b"".join(struct.pack("<II", o, s) for o, s in new_bulk_entries)
+
+    out_chunks: list[tuple[bytes, bytes]] = []
+    for c in chunks:
+        if c.tag == b"OHDR":
+            out_chunks.append((b"OHDR", new_ohdr))
+        elif c.tag == b"DATA":
+            out_chunks.append((b"DATA", new_db))
+        elif c.tag == b"BULK":
+            out_chunks.append((b"BULK", new_bulk))
+        elif c.tag == b"BARG":
+            out_chunks.append((b"BARG", bytes(new_barg)))
+        else:
+            out_chunks.append((c.tag, c.payload))
+
+    return serialize_sbin(ver, out_chunks)

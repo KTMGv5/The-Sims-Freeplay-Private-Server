@@ -6,6 +6,7 @@ import base64
 from collections import deque
 import hashlib
 import hmac
+import html as _html
 import json
 import re
 import secrets
@@ -1040,6 +1041,82 @@ class ServerStorage:
                 "SELECT * FROM in_game_messages ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
             return [dict(r) for r in rows]
+
+    @staticmethod
+    def strip_html_to_plain(text: str) -> str:
+        """Convert optional legacy HTML announcement bodies cleanly into readable plain text."""
+        raw = str(text or "")
+        if not raw.strip():
+            return ""
+        s = re.sub(r"(?i)<br\s*/?>", "\n", raw)
+        s = re.sub(r"(?i)</(?:p|div|h[1-6]|li|tr)>", "\n", s)
+        s = re.sub(r"<[^>]+>", "", s)
+        s = _html.unescape(s)
+        s = re.sub(r"\n{3,}", "\n\n", s)
+        return s.strip()
+
+    def pop_pending_announcement_for_account(
+        self,
+        account_id: int,
+        member_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically pop one pending announcement for a private account for native popup display."""
+        now = time.time()
+        mid = int(member_id) if (member_id is not None and int(member_id) > 0) else None
+        delivery_key = mid if mid is not None else -int(account_id)
+        with self._lock, self._conn:
+            if mid is not None:
+                row = self._conn.execute(
+                    """
+                    SELECT m.* FROM in_game_messages m
+                    WHERE (
+                        m.member_id = ? AND m.status = 'pending'
+                    ) OR (
+                        m.member_id IS NULL
+                        AND m.status = 'pending'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM in_game_message_deliveries d
+                            WHERE d.msg_id = m.id AND d.member_id = ?
+                        )
+                    )
+                    ORDER BY CASE WHEN m.member_id = ? THEN 0 ELSE 1 END, m.id ASC
+                    LIMIT 1
+                    """,
+                    (mid, delivery_key, mid),
+                ).fetchone()
+            else:
+                row = self._conn.execute(
+                    """
+                    SELECT m.* FROM in_game_messages m
+                    WHERE m.member_id IS NULL
+                      AND m.status = 'pending'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM in_game_message_deliveries d
+                          WHERE d.msg_id = m.id AND d.member_id = ?
+                      )
+                    ORDER BY m.id ASC
+                    LIMIT 1
+                    """,
+                    (delivery_key,),
+                ).fetchone()
+            if row is None:
+                return None
+            if row["member_id"] is not None:
+                self._conn.execute(
+                    "UPDATE in_game_messages SET status = 'delivered', delivered_at = ? WHERE id = ?",
+                    (now, row["id"]),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO in_game_message_deliveries (msg_id, member_id, delivered_at) VALUES (?, ?, ?)",
+                    (int(row["id"]), delivery_key, now),
+                )
+            return {
+                "id": int(row["id"]),
+                "title": str(row["title"] or "Server Notice"),
+                "body": self.strip_html_to_plain(str(row["html_body"] or "")),
+                "created_at": float(row["created_at"]),
+            }
 
     def delete_in_game_message(self, msg_id: int) -> bool:
         with self._lock:
