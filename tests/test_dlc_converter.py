@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import struct
 from pathlib import Path
 
@@ -20,7 +21,9 @@ from sfp_server.cdn.converter import (
     build_arc0_bar,
     build_empty_im4m3g,
     build_silent_mp3,
+    convert_texturepack_v4_to_v3,
     encode_im3m3g_texture,
+    extract_v3_texturepack_sprite,
     lz4_decompress_block,
     parse_arc0_bar,
 )
@@ -346,3 +349,147 @@ def test_disable_sbin_killswitches():
     # FEATURE_ENABLE_DRAPER -> 0, FEATURE_ADOPTION stays 1
     assert new_data[4] == 0
     assert new_data[len(obj0) + 4] == 1
+
+
+def _build_synthetic_v4_texturepack() -> bytes:
+    """Build a minimal SBIN v4 TexturePack with full PNG, full JPEG, and cropped atlas PNG sprites."""
+    strs = [
+        "",
+        "ImageFormatType",
+        "PNG",
+        "JPEG",
+        "TexturePack",
+        "Box",
+        "Image",
+        "Rectangle",
+        "ui/full_straight.tif",
+        "ui/full_photo.tif",
+        "ui/atlas_crop.tif",
+    ]
+    cdat = bytearray()
+    chdr = bytearray()
+    for s in strs:
+        off = len(cdat)
+        raw_s = s.encode("utf-8")
+        cdat.extend(raw_s + b"\x00")
+        chdr.extend(struct.pack("<II", off, len(raw_s)))
+    while len(cdat) % 4:
+        cdat.append(0)
+
+    png_buf = io.BytesIO()
+    Image.new("RGBA", (4, 4), (200, 100, 50, 128)).save(png_buf, format="PNG")
+    png_blob = png_buf.getvalue()
+
+    jpg_buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (10, 20, 30)).save(jpg_buf, format="JPEG")
+    jpg_blob = jpg_buf.getvalue()
+
+    atlas_buf = io.BytesIO()
+    Image.new("RGBA", (8, 8), (200, 100, 50, 128)).save(atlas_buf, format="PNG")
+    atlas_blob = atlas_buf.getvalue()
+
+    barg = bytearray()
+    bulk_rows: list[tuple[int, int]] = []
+    for raw in (png_blob, jpg_blob, atlas_blob):
+        while len(barg) % 16:
+            barg.append(0)
+        off = len(barg)
+        payload = SBIN_V4_UNCOMPRESSED_BARG_PREFIX + raw
+        barg.extend(payload)
+        bulk_rows.append((off, len(payload)))
+    while len(barg) % 16:
+        barg.append(0)
+
+    # STRU: 0=TexturePack(s4), 1=Box(s5), 2=Image(s6), 3=Rectangle(s7)
+    stru = struct.pack("<HHH HHH HHH HHH", 4, 0, 0, 5, 0, 0, 6, 0, 0, 7, 0, 0)
+    data = bytearray()
+    ohdr: list[int] = []
+
+    def add_obj(ot: int, body: bytes) -> int:
+        while len(data) % 4 != (2 if ot == 0 else 0):
+            data.append(0)
+        oid = len(ohdr)
+        ohdr.append((len(data) << 3) | ot)
+        data.extend(body)
+        return oid
+
+    # oid 0 unused placeholder table, oid 1 TexturePack -> boxes array oid 2
+    add_obj(1, struct.pack("<HH", 0, 4))
+    tp_oid = add_obj(0, struct.pack("<HII", 0, 1, 2))
+    assert tp_oid == 1
+    boxes_arr_oid = len(ohdr)
+    ohdr.append(0)  # placeholder filled below
+
+    rect_full = add_obj(0, struct.pack("<HIIII", 3, 0, 0, 4, 4))
+    rect_crop = add_obj(0, struct.pack("<HIIII", 3, 2, 2, 4, 4))
+    img_png = add_obj(0, struct.pack("<HIIII", 2, 0, 0, 4, 4))
+    img_jpg = add_obj(0, struct.pack("<HIIII", 2, 1, 1, 4, 4))
+    img_atlas = add_obj(0, struct.pack("<HIIII", 2, 0, 2, 8, 8))
+
+    def make_box(name_i: int, sw: int, sh: int, img_oid: int, drect_oid: int) -> int:
+        body = bytearray(2 + 68)
+        struct.pack_into("<HIIIIIII", body, 0, 1, name_i, 1, sw, sh, 0xFFFFFFFF, img_oid, drect_oid)
+        return add_obj(0, bytes(body))
+
+    b0 = make_box(8, 4, 4, img_png, rect_full)
+    b1 = make_box(9, 4, 4, img_jpg, rect_full)
+    b2 = make_box(10, 4, 4, img_atlas, rect_crop)
+
+    while len(data) % 4:
+        data.append(0)
+    ohdr[boxes_arr_oid] = (len(data) << 3) | 2
+    data.extend(struct.pack("<IIIII", 0x0000000F, 3, b0, b1, b2))
+
+    enum_oid = add_obj(2, struct.pack("<IIHH", 0x0000000D, 2, 2, 3))
+    enum_bytes = struct.pack("<II", 1, enum_oid)
+
+    return serialize_sbin(
+        4,
+        [
+            (b"ENUM", enum_bytes),
+            (b"STRU", stru),
+            (b"FIEL", b""),
+            (b"OHDR", b"".join(struct.pack("<I", v) for v in ohdr)),
+            (b"DATA", bytes(data)),
+            (b"CHDR", bytes(chdr)),
+            (b"CDAT", bytes(cdat)),
+            (b"BULK", b"".join(struct.pack("<II", o, s) for o, s in bulk_rows)),
+            (b"ALGN", b""),
+            (b"BARG", bytes(barg)),
+        ],
+    )
+
+
+def test_convert_texturepack_v4_to_v3_always_sets_premul_and_normalizes_pixels():
+    from tools.backport_v119_to_5261 import _all_v3_texturepack_images_premultiplied
+
+    v4_bytes = _build_synthetic_v4_texturepack()
+    straight_extra = Image.new("RGBA", (6, 6), (200, 100, 50, 128))
+    already_premul_extra = Image.new("RGBA", (6, 6), (50, 25, 10, 128))
+
+    v3_bytes = convert_texturepack_v4_to_v3(
+        v4_bytes,
+        extra_sprites=[
+            ("extra/straight.tif", straight_extra),
+            ("extra/already_premul.tif", already_premul_extra),
+        ],
+    )
+
+    assert _all_v3_texturepack_images_premultiplied(v3_bytes) is True
+
+    # Straight-alpha PNG sprites are premultiplied once (200*128/255 ~= 100, etc.)
+    for sp_name in ("ui/full_straight.tif", "ui/atlas_crop.tif", "extra/straight.tif"):
+        decoded = extract_v3_texturepack_sprite(v3_bytes, sp_name)
+        assert decoded is not None
+        r, g, b, a = decoded.getpixel((1, 1))
+        assert a == 128
+        assert abs(r - 100) <= 1 and abs(g - 50) <= 1 and abs(b - 25) <= 1
+
+    # Already-premultiplied sprite must not be darkened a second time
+    decoded_premul = extract_v3_texturepack_sprite(v3_bytes, "extra/already_premul.tif")
+    assert decoded_premul is not None
+    assert decoded_premul.getpixel((1, 1)) == (50, 25, 10, 128)
+
+    # Full JPEG preserves its payload with premul=1
+    decoded_jpg = extract_v3_texturepack_sprite(v3_bytes, "ui/full_photo.tif")
+    assert decoded_jpg is not None and decoded_jpg.size == (4, 4)

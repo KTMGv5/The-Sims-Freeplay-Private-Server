@@ -14,6 +14,7 @@ import argparse
 import concurrent.futures
 import json
 import os
+import struct
 import sys
 import time
 from pathlib import Path
@@ -84,6 +85,32 @@ def _to_grayscale_rgba(img: Image.Image) -> Image.Image:
     return Image.merge("RGBA", (luma, luma, luma, rgba.getchannel("A")))
 
 
+def _all_v3_texturepack_images_premultiplied(tp_v3_bytes: bytes) -> bool:
+    """Return True iff every `Image` entry in an SBIN v3 TexturePack sets `is_alpha_premultiplied == 1`."""
+    doc = SbinDoc(tp_v3_bytes)
+    img_si = doc.struct_idx_by_name.get("Image")
+    if img_si is None:
+        return False
+    premul_off = next(
+        (fo for fname, _ft, fo, _fe in doc.structs[img_si][1] if fname == "is_alpha_premultiplied"),
+        None,
+    )
+    if premul_off is None:
+        return False
+    imgs_oid, _voff = doc.find_root_array_oid("images")
+    arr_off, ot, _nxt = doc.obj_bounds(imgs_oid)
+    if ot != 2:
+        return False
+    _et, cnt = struct.unpack_from("<II", doc.data, arr_off)
+    if cnt == 0:
+        return False
+    for (oid,) in struct.iter_unpack("<I", doc.data[arr_off + 8 : arr_off + 8 + cnt * 4]):
+        off, obj_ot, _ = doc.obj_bounds(oid)
+        if obj_ot != 0 or doc.data[off + 2 + premul_off] == 0:
+            return False
+    return True
+
+
 def _rebuild_universal_dlc_streaming_in_extra_pack(
     output_dir: Path,
     ipa_root: Path,
@@ -108,7 +135,10 @@ def _rebuild_universal_dlc_streaming_in_extra_pack(
                 if e.path.lower() == _UNI_DLC_TP_PATH:
                     fh.seek(e.pack_offset + 8)
                     cur_tp = decompress_fmasz3(fh.read(e.compressed_size))
-                    if "professions/professions_hospital/icon_hosp_menu_colour.tif" in SbinDoc(cur_tp).str_to_idx:
+                    if (
+                        "professions/professions_hospital/icon_hosp_menu_colour.tif" in SbinDoc(cur_tp).str_to_idx
+                        and _all_v3_texturepack_images_premultiplied(cur_tp)
+                    ):
                         return {"reused_already_patched": True, "universal_dlc_bytes": len(cur_tp)}
                     break
 
@@ -320,6 +350,74 @@ def _patch_base_event_sbins(ipa_root: Path, year_delta: int) -> dict[str, bytes]
     return out
 
 
+def _run_rebuild_ui_tp_only(
+    output_dir: Path,
+    ipa_root: Path,
+    v119_cache: Path,
+    *,
+    data_push_id: int,
+    t0: float,
+) -> int:
+    """Fast path: rebuild only `universal_dlc_streaming.sb` inside `datapush_dlc_extra.txt` & refresh `manifest_400`."""
+    manifest_path = output_dir / "manifest_400"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Missing manifest_400 in {output_dir}")
+    pack_names = [s for s in SbinDoc(manifest_path.read_bytes()).strs if s.endswith(".txt")]
+
+    print("[1/3] Rebuilding universal_dlc_streaming.sb inside datapush_dlc_extra.txt...")
+    tp_fix_stats = _rebuild_universal_dlc_streaming_in_extra_pack(
+        output_dir,
+        ipa_root,
+        v119_cache,
+        force=True,
+    )
+    print(f"      {tp_fix_stats}")
+
+    print(f"[2/3] Reloading all {len(pack_names)} packs referenced by manifest_400 & verifying...")
+    asset_lists = []
+    pack_summaries = []
+    for pname in pack_names:
+        al, _cov = _load_existing_datapush_pack(output_dir / pname, output_dir)
+        pf = output_dir / f"{al.md5.hex()}.bin"
+        errs = verify_pack_file(parse_asset_list_bytes((output_dir / pname).read_bytes(), name=pname), pf)
+        print(f"      Verified {pf.name} ({pname}): {len(errs)} error(s)")
+        if errs:
+            raise RuntimeError(f"Verification failed for {pf.name}: {errs[:3]}")
+        asset_lists.append(al)
+        pack_summaries.append(
+            {
+                "name": pname,
+                "pack_filename": pf.name,
+                "pack_md5": al.md5.hex(),
+                "asset_count": len(al.assets),
+                "pack_bytes": pf.stat().st_size,
+                "reused": pname != "datapush_dlc_extra.txt",
+            }
+        )
+
+    print(f"[3/3] Writing refreshed manifest_400 (data_push_id={data_push_id})...")
+    manifest_bytes = build_datapush_manifest_sb(asset_lists, data_push_id=data_push_id)
+    manifest_path.write_bytes(manifest_bytes)
+
+    report_path = output_dir / "backport_v119_report.json"
+    if report_path.is_file():
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        report["elapsed_seconds"] = round(time.monotonic() - t0, 2)
+        report["data_push_id"] = data_push_id
+        report["total_manifest_assets"] = sum(len(al.assets) for al in asset_lists)
+        report["manifest_400_bytes"] = len(manifest_bytes)
+        if isinstance(report.get("backported"), dict):
+            report["backported"]["universal_dlc_streaming_fix"] = tp_fix_stats
+        report["packs"] = pack_summaries
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    print(
+        f"\nDone in {round(time.monotonic() - t0, 2)}s! All {len(pack_summaries)} packs verified "
+        f"(0 errors), manifest_400 data_push_id={data_push_id}."
+    )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Backport v119.0.286149 content into v5.26.1 manifest_400.")
     parser.add_argument("--ipa-root", type=Path, required=True, help="Path to extracted SIMS3_UNIVERSAL.app")
@@ -346,6 +444,11 @@ def main() -> int:
         action="store_true",
         help="Force rebuilding universal_dlc_streaming.sb inside datapush_dlc_extra.txt",
     )
+    parser.add_argument(
+        "--rebuild-ui-tp-only",
+        action="store_true",
+        help="Rebuild only universal_dlc_streaming.sb in datapush_dlc_extra.txt and refresh manifest_400",
+    )
     args = parser.parse_args()
 
     t0 = time.monotonic()
@@ -353,6 +456,15 @@ def main() -> int:
     v119_cache: Path = args.v119_cache
     output_dir: Path = args.output_dir
     phase_prefix: str = args.phase_prefix.strip("_ ")
+
+    if args.rebuild_ui_tp_only:
+        return _run_rebuild_ui_tp_only(
+            output_dir,
+            ipa_root,
+            v119_cache,
+            data_push_id=args.data_push_id,
+            t0=t0,
+        )
 
     print("[0/6] Checking universal_dlc_streaming.sb in datapush_dlc_extra.txt...")
     tp_fix_stats = _rebuild_universal_dlc_streaming_in_extra_pack(

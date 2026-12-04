@@ -449,6 +449,47 @@ def decode_lz4_indexed8_to_pil(blob: bytes, width: int, height: int) -> Image.Im
     return Image.frombytes("RGBA", (width, height), rgba)
 
 
+def _ensure_premultiplied_rgba(img: Image.Image) -> Image.Image:
+    """Return an `"RGBA"` copy with premultiplied RGB (`r, g, b <= a`).
+
+    Avoids double-premultiplying already-premultiplied images (e.g. `LZ4_Indexed8`
+    decodes): only full premultiplication runs when any semi-transparent pixel has
+    straight-alpha RGB exceeding alpha (`max(r, g, b) > a + 2`).
+    """
+    rgba = img.convert("RGBA")
+    buf = bytearray(rgba.tobytes())
+    needs_premul = False
+    for i in range(0, len(buf), 4):
+        a = buf[i + 3]
+        if 0 < a < 255 and (buf[i] > a + 2 or buf[i + 1] > a + 2 or buf[i + 2] > a + 2):
+            needs_premul = True
+            break
+
+    if needs_premul:
+        for i in range(0, len(buf), 4):
+            a = buf[i + 3]
+            if a == 0:
+                buf[i] = buf[i + 1] = buf[i + 2] = 0
+            elif a < 255:
+                buf[i] = (buf[i] * a + 127) // 255
+                buf[i + 1] = (buf[i + 1] * a + 127) // 255
+                buf[i + 2] = (buf[i + 2] * a + 127) // 255
+    else:
+        for i in range(0, len(buf), 4):
+            a = buf[i + 3]
+            if a == 0:
+                buf[i] = buf[i + 1] = buf[i + 2] = 0
+            elif a < 255:
+                if buf[i] > a:
+                    buf[i] = a
+                if buf[i + 1] > a:
+                    buf[i + 1] = a
+                if buf[i + 2] > a:
+                    buf[i + 2] = a
+
+    return Image.frombytes("RGBA", rgba.size, bytes(buf))
+
+
 def _encode_pil_png(img: Image.Image) -> bytes:
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=False)
@@ -572,8 +613,13 @@ def convert_texturepack_v4_to_v3(
         elif is_full_image and fmt_name in ("PNG", "JPEG"):
             blob = read_v4_bulk(bidx)
             cfmt = 1 if fmt_name == "PNG" else 2
+            if fmt_name == "PNG":
+                orig_rgba = Image.open(io.BytesIO(blob)).convert("RGBA")
+                premul_rgba = _ensure_premultiplied_rgba(orig_rgba)
+                if premul_rgba.tobytes() != orig_rgba.tobytes():
+                    blob = _encode_pil_png(premul_rgba)
             v3_images.append(
-                (out_name, min(255, max(1, cscale)), sw, sh, srect, 0, 0, cfmt, (pl, pt, pr, pb), mx, my, blob)
+                (out_name, min(255, max(1, cscale)), sw, sh, srect, 0, 1, cfmt, (pl, pt, pr, pb), mx, my, blob)
             )
         elif fmt_name == "LZ4_Indexed8":
             atlas = atlas_cache.get(bidx)
@@ -594,13 +640,13 @@ def convert_texturepack_v4_to_v3(
             if atlas is None:
                 atlas = Image.open(io.BytesIO(read_v4_bulk(bidx))).convert("RGBA")
                 atlas_cache[bidx] = atlas
-            crop = atlas.crop((dx, dy, dx + dw, dy + dh))
+            crop = _ensure_premultiplied_rgba(atlas.crop((dx, dy, dx + dw, dy + dh)))
             margin = 2
             padded = Image.new("RGBA", (dw + margin * 2, dh + margin * 2), (0, 0, 0, 0))
             padded.paste(crop, (margin, margin))
             png_blob = _encode_pil_png(padded)
             v3_images.append(
-                (out_name, min(255, max(1, cscale)), sw, sh, srect, margin, 0, 1, (pl, pt, pr, pb), mx, my, png_blob)
+                (out_name, min(255, max(1, cscale)), sw, sh, srect, margin, 1, 1, (pl, pt, pr, pb), mx, my, png_blob)
             )
 
     if extra_sprites:
@@ -609,14 +655,14 @@ def convert_texturepack_v4_to_v3(
             if not sp_name or sp_name.lower() in existing_low:
                 continue
             existing_low.add(sp_name.lower())
-            rgba = pil_img.convert("RGBA")
+            rgba = _ensure_premultiplied_rgba(pil_img)
             sw, sh = rgba.size
             margin = 2
             padded = Image.new("RGBA", (sw + margin * 2, sh + margin * 2), (0, 0, 0, 0))
             padded.paste(rgba, (margin, margin))
             png_blob = _encode_pil_png(padded)
             v3_images.append(
-                (sp_name, 1, sw, sh, (0, 0, sw, sh), margin, 0, 1, (0, 0, 0, 0), 0, 0, png_blob)
+                (sp_name, 1, sw, sh, (0, 0, sw, sh), margin, 1, 1, (0, 0, 0, 0), 0, 0, png_blob)
             )
 
     # Serialize exact IPA SBIN v3 TexturePack layout (matching unlocks_hobby_fashion.sb & universal_streaming.sb)
