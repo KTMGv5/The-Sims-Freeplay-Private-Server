@@ -172,6 +172,63 @@ def _collect_v5261_referenced_sprites(ipa_root: Path | None, uni_sba: Path) -> s
     return allowed
 
 
+def _collect_v5261_sprite_remaps(ipa_root: Path, uni_sba: Path) -> tuple[set[str], dict[str, str]]:
+    """Return `(allowed_src_names_low, name_remap_low_to_tif)` for `universal_dlc_streaming.sba`."""
+    import re
+
+    allowed = _collect_v5261_referenced_sprites(ipa_root, uni_sba) or set()
+    if not ipa_root.is_dir():
+        return allowed, {}
+
+    tif_re = re.compile(r"[A-Za-z0-9_./-]+\.tif", re.IGNORECASE)
+    ipa_tifs_by_stem: dict[str, str] = {}
+    for folder in ("published/data", "published/layouts", "published/ui"):
+        p = ipa_root / folder
+        if not p.is_dir():
+            continue
+        for f in p.rglob("*"):
+            if not f.is_file():
+                continue
+            raw = f.read_bytes()
+            if raw.startswith(b"SBIN"):
+                try:
+                    _, chs = parse_sbin_chunks(raw)
+                    ch = {c.tag: c.payload for c in chs}
+                    for o, ln in struct.iter_unpack("<II", ch[b"CHDR"]):
+                        s = ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+                        if s.lower().endswith(".tif"):
+                            ipa_tifs_by_stem.setdefault(os.path.splitext(s.lower())[0], s)
+                    continue
+                except Exception:
+                    pass
+            for m in tif_re.findall(raw.decode("latin1")):
+                ipa_tifs_by_stem.setdefault(os.path.splitext(m.lower())[0], m)
+
+    _, chunks = parse_sbin_chunks(uni_sba.read_bytes())
+    ch = {c.tag: c.payload for c in chunks}
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    ohdr, data = ch[b"OHDR"], ch[b"DATA"]
+    off1 = struct.unpack_from("<I", ohdr, 4)[0] >> 3
+    _, _, boxes_oid = struct.unpack_from("<HII", data, off1)
+    boxes_off = struct.unpack_from("<I", ohdr, boxes_oid * 4)[0] >> 3
+    _, cnt = struct.unpack_from("<II", data, boxes_off)
+    box_ids = struct.unpack_from(f"<{cnt}I", data, boxes_off + 8)
+
+    name_remap: dict[str, str] = {}
+    for bid in box_ids:
+        boff = struct.unpack_from("<I", ohdr, bid * 4)[0] >> 3
+        ni = struct.unpack_from("<I", data, boff + 2)[0]
+        low = strs[ni].lower()
+        stem = os.path.splitext(low)[0]
+        if not low.endswith(".tif") and stem in ipa_tifs_by_stem:
+            allowed.add(low)
+            name_remap[low] = ipa_tifs_by_stem[stem]
+    return allowed, name_remap
+
+
 def _load_existing_datapush_pack(list_path: Path, output_dir: Path) -> tuple[DataPushAssetList, set[str]]:
     """Reconstruct a `DataPushAssetList` from an existing `<list>.txt` + `<md5>.bin` without re-packing."""
     list_bytes = list_path.read_bytes()
@@ -233,11 +290,11 @@ def _convert_texture_worker(task: tuple[str, str, int, int]) -> tuple[str, bytes
         return rel_path, None, f"error:{exc}"
 
 
-def _convert_tp_worker(task: tuple[str, str, set[str] | None]) -> tuple[str, bytes | None, str]:
-    rel_path, src_path, allowed = task
+def _convert_tp_worker(task: tuple[str, str, set[str] | None, dict[str, str] | None]) -> tuple[str, bytes | None, str]:
+    rel_path, src_path, allowed, name_remap = task
     try:
         raw = Path(src_path).read_bytes()
-        out = convert_texturepack_v4_to_v3(raw, allowed_names=allowed)
+        out = convert_texturepack_v4_to_v3(raw, allowed_names=allowed, name_remap=name_remap)
         return rel_path, out, "texturepack_v4_to_v3"
     except Exception as exc:
         return rel_path, None, f"error:{exc}"
@@ -364,18 +421,21 @@ def run_conversion(
         else:
             tex_fallbacks.append(rel)
 
-    tp_tasks: list[tuple[str, str, set[str] | None]] = []
+    tp_tasks: list[tuple[str, str, set[str] | None, dict[str, str] | None]] = []
     for rel in base_targets:
         base_low = os.path.basename(rel).lower()
         src = pub_index.get(base_low) or pub_index.get(base_low + "a")
         if src is not None:
             allowed = None
-            if "universal_dlc_streaming" in base_low:
+            name_remap = None
+            if "universal_dlc_streaming" in base_low and ipa_root is not None:
                 print("      Filtering universal_dlc_streaming.sba to v5.26.1 referenced sprites...")
-                allowed = _collect_v5261_referenced_sprites(ipa_root, src)
-                if allowed is not None:
-                    print(f"      Kept {len(allowed):,} v5.26.1 sprites from universal_dlc_streaming.sba")
-            tp_tasks.append((rel, str(src), allowed))
+                allowed, name_remap = _collect_v5261_sprite_remaps(ipa_root, src)
+                print(
+                    f"      Kept {len(allowed):,} v5.26.1 sprites "
+                    f"({len(name_remap):,} extension remaps) from universal_dlc_streaming.sba"
+                )
+            tp_tasks.append((rel, str(src), allowed, name_remap))
 
     print(
         f"[2/5] Converting {len(model_tasks):,} models/anims (+{len(model_fallbacks)} fallbacks), "

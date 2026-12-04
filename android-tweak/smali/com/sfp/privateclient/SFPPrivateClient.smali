@@ -382,6 +382,143 @@
     return v0
 .end method
 
+.method private static matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    .locals 2
+
+    invoke-virtual {p0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-nez v0, :cond_hit
+
+    new-instance v0, Ljava/lang/StringBuilder;
+    const-string v1, "."
+    invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v0
+    invoke-virtual {p0, v0}, Ljava/lang/String;->endsWith(Ljava/lang/String;)Z
+    move-result v0
+    if-eqz v0, :cond_miss
+
+    :cond_hit
+    const/4 v0, 0x1
+    return v0
+
+    :cond_miss
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method private static isBlockedAdHost(Ljava/lang/String;)Z
+    .locals 2
+
+    if-nez p0, :cond_lower
+    const/4 v0, 0x0
+    return v0
+
+    :cond_lower
+    sget-object v0, Ljava/util/Locale;->US:Ljava/util/Locale;
+    invoke-virtual {p0, v0}, Ljava/lang/String;->toLowerCase(Ljava/util/Locale;)Ljava/lang/String;
+    move-result-object p0
+
+    const-string v0, "doubleclick.net"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "googlesyndication.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "googleadservices.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "admob.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "ironsrc.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "supersonicads.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "applovin.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "applvn.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "tapjoy.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "anzu.io"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "unityads.unity3d.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "vungle.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "mintegral.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "mbridge.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "inmobi.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "chartboost.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "mopub.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-nez v0, :cond_yes
+
+    const-string v0, "ads.eamobile.com"
+    invoke-static {p0, v0}, Lcom/sfp/privateclient/SFPPrivateClient;->matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+    move-result v0
+    if-eqz v0, :cond_no
+
+    :cond_yes
+    const/4 v0, 0x1
+    return v0
+
+    :cond_no
+    const/4 v0, 0x0
+    return v0
+.end method
+
 .method private static maybeUpdateStatusForPath(Ljava/lang/String;)V
     .locals 2
 
@@ -455,6 +592,13 @@
 
     invoke-virtual {v0}, Ljava/net/URL;->getHost()Ljava/lang/String;
     move-result-object v1
+    invoke-static {v1}, Lcom/sfp/privateclient/SFPPrivateClient;->isBlockedAdHost(Ljava/lang/String;)Z
+    move-result v2
+    if-eqz v2, :cond_not_ad
+    const-string v0, "http://127.0.0.1:1/blocked-ad"
+    return-object v0
+
+    :cond_not_ad
     invoke-static {v1}, Lcom/sfp/privateclient/SFPPrivateClient;->isTargetEADomain(Ljava/lang/String;)Z
     move-result v1
     if-nez v1, :cond_rewrite

@@ -707,3 +707,69 @@ def test_android_google_play_login_callback_not_cancelled_and_head_headers(tmp_p
         r_head_miss = client.head(f"/cloudsave/download/{mid}/legacy_p0")
         assert r_head_miss.status_code == 404
         assert r_head_miss.content == b""
+
+
+def test_patch_disable_ads_and_blocked_ad_hosts(tmp_path: Path) -> None:
+    from tools.patch_android_apk import _patch_disable_ads
+
+    repo_root = Path(__file__).resolve().parent.parent
+    client_smali = (
+        repo_root / "android-tweak" / "smali" / "com" / "sfp" / "privateclient" / "SFPPrivateClient.smali"
+    ).read_text(encoding="utf-8")
+    assert ".method private static isBlockedAdHost(Ljava/lang/String;)Z" in client_smali
+    for host in ("doubleclick.net", "googlesyndication.com", "ironsrc.com", "applovin.com", "anzu.io"):
+        assert f'const-string v0, "{host}"' in client_smali
+    rewrite_start = client_smali.index(".method public static rewriteUrl(Ljava/lang/String;)Ljava/lang/String;")
+    rewrite_end = client_smali.index(".end method", rewrite_start)
+    rewrite_body = client_smali[rewrite_start:rewrite_end]
+    assert "isBlockedAdHost(Ljava/lang/String;)Z" in rewrite_body
+    assert "http://127.0.0.1:1/blocked-ad" in rewrite_body
+
+    gluads_dir = tmp_path / "smali_classes5" / "csdk" / "gluads"
+    gluads_dir.mkdir(parents=True)
+    bridge = gluads_dir / "GluAdsNativeBridge.smali"
+    bridge.write_text(
+        ".class public Lcsdk/gluads/GluAdsNativeBridge;\n"
+        ".method public createGluAds(Ljava/lang/String;Ljava/util/Map;)Lcsdk/gluads/IAdvertising;\n"
+        "    .registers 5\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method\n",
+        encoding="utf-8",
+    )
+    factory = gluads_dir / "GluAdsFactory.smali"
+    factory.write_text(
+        ".class public Lcsdk/gluads/GluAdsFactory;\n"
+        ".method public createAdvertising(Ljava/util/concurrent/Callable;Ljava/lang/String;Ljava/util/Map;)Lcsdk/gluads/IAdvertising;\n"
+        "    .registers 5\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method\n",
+        encoding="utf-8",
+    )
+    anzu = gluads_dir / "EAAnzu.smali"
+    anzu.write_text(
+        ".class public Lcsdk/gluads/EAAnzu;\n"
+        ".method public static createNativeAdManager(Ljava/util/concurrent/Callable;Ljava/util/Map;Z)Lcsdk/gluads/IAdvertising;\n"
+        "    .registers 5\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method\n"
+        ".method public static createAnzu(Ljava/util/concurrent/Callable;Ljava/util/Map;Lcsdk/gluads/CustomSettings;ZLcsdk/gluads/PrivacyStatus;Lcsdk/gluads/impl/AdvertisingImpl;)Ljava/util/concurrent/Future;\n"
+        "    .registers 8\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method\n"
+        ".method public static destroyAnzu()V\n"
+        "    .registers 1\n"
+        "    return-void\n"
+        ".end method\n",
+        encoding="utf-8",
+    )
+
+    _patch_disable_ads(tmp_path)
+    assert "DummyAdvertising;-><init>()V" in bridge.read_text(encoding="utf-8")
+    assert "DummyAdvertising;-><init>()V" in factory.read_text(encoding="utf-8")
+    anzu_patched = anzu.read_text(encoding="utf-8")
+    assert "DummyAdvertising;-><init>()V" in anzu_patched
+    assert "GluAdsFactory;->disabledFuture()Ljava/util/concurrent/Future;" in anzu_patched

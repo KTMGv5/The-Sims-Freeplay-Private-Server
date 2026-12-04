@@ -650,7 +650,7 @@ def merge_strings_v3(
         row = bytearray(stride)
         struct.pack_into("<H", row, flds["stringid"], builder.intern(sid))
         struct.pack_into("<H", row, flds["string"], builder.intern(text))
-        struct.pack_into("<i", row, flds["halversion"], 0)
+        struct.pack_into("<i", row, flds["halversion"], -1)
         new_elems.extend(row)
 
     if pairs_oid == len(builder.ohdr) - 1:
@@ -851,7 +851,7 @@ def select_compatible_v119_surfaces(
         elif sim_price == 0:
             sim_price = 250
 
-        desc = row.get("description", "")
+        desc = str(row.get("description", "")) or f"STRING_{sid}"
         norm_row = {
             "surfaceid": sid,
             "type": st3_map[t_name],
@@ -886,8 +886,29 @@ def select_compatible_v119_surfaces(
         needed_tex_sba.update(tex_deps)
         stats[t_name] += 1
         desc = row.get("description", "")
-        if desc and desc in v119_strings:
+        if desc in v119_strings:
             str_pairs.append((desc, v119_strings[desc]))
+        elif desc:
+            raw_id = row["surfaceid"]
+            for pref in (
+                "WALL_EXTERIOR_",
+                "WALL_",
+                "FLOOR_",
+                "ROOF_TYPE_",
+                "ROOF_",
+                "PATIO_PAVING_",
+                "PATIO_",
+                "POOL_WALL_",
+                "POOL_FLOOR_",
+                "POOL_",
+                "GUARDRAIL_",
+            ):
+                if raw_id.startswith(pref):
+                    raw_id = raw_id[len(pref):]
+                    break
+            words = [w for w in raw_id.split("_") if w]
+            if words:
+                str_pairs.append((desc, " ".join(w.title() for w in words)))
 
     return selected_rows, needed_models, needed_tex_sba, str_pairs, dict(stats)
 

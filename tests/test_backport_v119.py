@@ -17,7 +17,8 @@ from sfp_server.cdn.backport import (
     merge_surfaces_v3,
     remap_enum_bitmask,
 )
-from sfp_server.cdn.sbin import serialize_sbin
+from sfp_server.cdn.sbin import patch_sbin_community_event_buildables, serialize_sbin
+from sfp_server.cdn.converter import convert_texturepack_v4_to_v3, extract_v3_texturepack_sprite
 from tools.backport_v119_to_5261 import validate_v3_sbin_integrity
 
 
@@ -395,9 +396,181 @@ def test_merge_strings_v3_and_u16_overflow_guard() -> None:
     assert added == 1
     validate_v3_sbin_integrity("sims3_deluxe_ios.sb", merged)
 
+    doc = SbinDoc(merged)
+    pairs_oid = doc.read_struct_at(doc.obj_bounds(1)[0])[1]["stringpairs"]
+    off, _, _ = doc.obj_bounds(pairs_oid)
+    _et, cnt = struct.unpack_from("<II", doc.data, off)
+    assert cnt == 2
+    assert struct.unpack_from("<i", doc.data, off + 8 + 1 * 8 + 4)[0] == -1
+
     huge_pairs = [(f"K_{i}", f"V_{i}") for i in range(MAX_U16_STRINGS // 2 + 50)]
     with pytest.raises(ValueError, match="limit exceeded"):
         merge_strings_v3(raw, huge_pairs)
+
+
+def test_convert_texturepack_v4_remap_and_extra_sprites() -> None:
+    from PIL import Image
+
+    # Build a minimal SBIN v4 TexturePack with one 4x4 PNG Box named "prof/test.png"
+    import io
+    img = Image.new("RGBA", (4, 4), (200, 10, 10, 255))
+    png_buf = io.BytesIO()
+    img.save(png_buf, format="PNG")
+    png_bytes = png_buf.getvalue()
+
+    strs = [
+        "",
+        "ImageFormatType",
+        "PNG",
+        "TexturePack",
+        "Version",
+        "boxes",
+        "Box",
+        "name",
+        "content_scale",
+        "source_width",
+        "source_height",
+        "source_rect",
+        "image",
+        "dest_rect",
+        "min_width",
+        "min_height",
+        "max_width",
+        "max_height",
+        "stream_texture",
+        "patch_left",
+        "patch_top",
+        "patch_right",
+        "patch_bottom",
+        "mirror_x",
+        "mirror_y",
+        "repeat_texture",
+        "Image",
+        "format",
+        "data",
+        "width",
+        "height",
+        "Rectangle",
+        "x",
+        "y",
+        "prof/test.png",
+    ]
+    chdr, cdat = _encode_str_table(strs)
+    s = {name: i for i, name in enumerate(strs)}
+    stru = struct.pack("<HHH HHH HHH HHH", s["TexturePack"], 1, 2, s["Box"], 3, 19, s["Image"], 22, 4, s["Rectangle"], 26, 4)
+    fiel = b"".join(
+        [
+            struct.pack("<HHHH", 0, 0x000F, 0, 0),
+            struct.pack("<HHHH", s["Version"], 0x0005, 0, 0),
+            struct.pack("<HHHH", s["boxes"], 0x0011, 4, 0),
+            struct.pack("<HHHH", s["name"], 0x000D, 0, 0),
+            struct.pack("<HHHH", s["content_scale"], 0x0005, 4, 0),
+            struct.pack("<HHHH", s["source_width"], 0x0005, 8, 0),
+            struct.pack("<HHHH", s["source_height"], 0x0005, 12, 0),
+            struct.pack("<HHHH", s["source_rect"], 0x000F, 16, 0),
+            struct.pack("<HHHH", s["image"], 0x000F, 20, 0),
+            struct.pack("<HHHH", s["dest_rect"], 0x000F, 24, 0),
+            struct.pack("<HHHH", s["min_width"], 0x0005, 28, 0),
+            struct.pack("<HHHH", s["min_height"], 0x0005, 32, 0),
+            struct.pack("<HHHH", s["max_width"], 0x0005, 36, 0),
+            struct.pack("<HHHH", s["max_height"], 0x0005, 40, 0),
+            struct.pack("<HHHH", s["stream_texture"], 0x0009, 44, 0),
+            struct.pack("<HHHH", s["patch_left"], 0x0005, 48, 0),
+            struct.pack("<HHHH", s["patch_top"], 0x0005, 52, 0),
+            struct.pack("<HHHH", s["patch_right"], 0x0005, 56, 0),
+            struct.pack("<HHHH", s["patch_bottom"], 0x0005, 60, 0),
+            struct.pack("<HHHH", s["mirror_x"], 0x0009, 64, 0),
+            struct.pack("<HHHH", s["mirror_y"], 0x0009, 65, 0),
+            struct.pack("<HHHH", s["repeat_texture"], 0x0009, 66, 0),
+            struct.pack("<HHHH", s["format"], 0x0012, 0, 0),
+            struct.pack("<HHHH", s["data"], 0x0016, 4, 0),
+            struct.pack("<HHHH", s["width"], 0x0005, 8, 0),
+            struct.pack("<HHHH", s["height"], 0x0005, 12, 0),
+            struct.pack("<HHHH", s["x"], 0x0005, 0, 0),
+            struct.pack("<HHHH", s["y"], 0x0005, 4, 0),
+            struct.pack("<HHHH", s["width"], 0x0005, 8, 0),
+            struct.pack("<HHHH", s["height"], 0x0005, 12, 0),
+        ]
+    )
+
+    data = bytearray()
+    ohdr: list[int] = []
+    # obj 0: root ot=1
+    ohdr.append((len(data) << 3) | 1)
+    data.extend(b"\x00" * 16)
+    # obj 1: TexturePack (ver=0, boxes=oid 2)
+    ohdr.append((len(data) << 3) | 0)
+    data.extend(struct.pack("<HII", 0, 0, 2))
+    # obj 2: boxes array [oid 3]
+    ohdr.append((len(data) << 3) | 2)
+    data.extend(struct.pack("<III", 0x0000000F, 1, 3))
+    # obj 3: Box struct (68B)
+    ohdr.append((len(data) << 3) | 0)
+    box = bytearray(70)
+    struct.pack_into("<HIIIIIII", box, 0, 1, s["prof/test.png"], 1, 4, 4, 0xFFFFFFFF, 4, 0xFFFFFFFF)
+    data.extend(box)
+    # obj 4: Image struct (format=0=PNG, bidx=0, 4x4)
+    ohdr.append((len(data) << 3) | 0)
+    data.extend(struct.pack("<HIIII", 2, 0, 0, 4, 4))
+    # obj 5: ImageFormatType enum array [PNG]
+    ohdr.append((len(data) << 3) | 2)
+    data.extend(struct.pack("<IIH", 0x0000000D, 1, s["PNG"]))
+
+    enum = struct.pack("<II", s["ImageFormatType"], 5)
+    v4_raw = serialize_sbin(
+        4,
+        [
+            (b"ENUM", enum),
+            (b"STRU", stru),
+            (b"FIEL", fiel),
+            (b"OHDR", b"".join(struct.pack("<I", v) for v in ohdr)),
+            (b"DATA", bytes(data)),
+            (b"CHDR", chdr),
+            (b"CDAT", cdat),
+            (b"BULK", struct.pack("<II", 0, len(png_bytes))),
+            (b"BARG", png_bytes),
+        ],
+    )
+
+    extra_img = Image.new("RGBA", (8, 8), (10, 200, 10, 255))
+    v3_out = convert_texturepack_v4_to_v3(
+        v4_raw,
+        allowed_names={"prof/test.png"},
+        name_remap={"prof/test.png": "prof/test.tif"},
+        extra_sprites=[("hud_icons/added.tif", extra_img)],
+    )
+    doc = SbinDoc(v3_out)
+    assert "prof/test.tif" in doc.str_to_idx
+    assert "hud_icons/added.tif" in doc.str_to_idx
+    decoded = extract_v3_texturepack_sprite(v3_out, "hud_icons/added.tif")
+    assert decoded is not None and decoded.size == (8, 8)
+    assert decoded.getpixel((4, 4)) == (10, 200, 10, 255)
+
+
+def test_patch_sbin_community_event_buildables_clears_date_locks() -> None:
+    strs = ["", "hide_while_date_locked", "lock_until_date_event", "EVENT_HEALTHY_LIVING_QUEST_AVAILABLE"]
+    chdr, cdat = _encode_str_table(strs)
+    d = bytearray(struct.pack("<HH", 2, 24))
+    d.extend(struct.pack("<HHHHBB", 1, 0x09, 12, 0, 1, 0))
+    d.extend(struct.pack("<HHHHH", 2, 0x0D, 22, 0, 3))
+    d.extend(b"\x00\x00")
+    raw = serialize_sbin(
+        3,
+        [
+            (b"ENUM", b""),
+            (b"STRU", b""),
+            (b"FIEL", b""),
+            (b"OHDR", struct.pack("<I", (0 << 3) | 1)),
+            (b"DATA", bytes(d)),
+            (b"CHDR", chdr),
+            (b"CDAT", cdat),
+        ],
+    )
+    patched, count = patch_sbin_community_event_buildables(raw)
+    assert count == 2
+    tbl = {k: v for k, _ft, _fe, v in SbinDoc(patched).read_ot1_table(0)}
+    assert tbl["hide_while_date_locked"] == 0
+    assert tbl["lock_until_date_event"] == ""
 
 
 def test_remap_enum_bitmask_and_m3g_refs() -> None:

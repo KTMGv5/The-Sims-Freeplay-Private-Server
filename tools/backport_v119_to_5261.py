@@ -18,6 +18,8 @@ import sys
 import time
 from pathlib import Path
 
+from PIL import Image, ImageOps
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
@@ -33,10 +35,22 @@ from sfp_server.cdn.backport import (
     select_compatible_v119_objects,
     select_compatible_v119_surfaces,
 )
-from sfp_server.cdn.converter import convert_sba_to_m3g
-from sfp_server.cdn.pack import build_datapush_pack, parse_asset_list_bytes, verify_pack_file
+from sfp_server.cdn.converter import (
+    convert_sba_to_m3g,
+    convert_texturepack_v4_to_v3,
+    extract_v3_texturepack_sprite,
+    extract_v4_texturepack_sprites,
+)
+from sfp_server.cdn.pack import (
+    build_datapush_pack,
+    decompress_fmasz3,
+    parse_asset_list_bytes,
+    verify_pack_file,
+)
 from sfp_server.cdn.sbin import (
+    EXTRA_LOT_AND_HOUSE_UNLOCK_PREFIXES,
     build_datapush_manifest_sb,
+    cap_sbin_object_unlock_level,
     clear_sbin_unlock_symbols,
     convert_sbin_event_buildable_costs_to_simoleons,
     disable_sbin_killswitches,
@@ -51,7 +65,114 @@ from tools.build_events_and_extra_tex_pack import (
     KILLSWITCH_DISABLE_FILES,
     UNLOCK_CLEAR_FILES,
 )
-from tools.convert_dlc_assets import _HIGH_RES_PREFIXES, _load_existing_datapush_pack
+from tools.convert_dlc_assets import (
+    _HIGH_RES_PREFIXES,
+    _collect_v5261_sprite_remaps,
+    _load_existing_datapush_pack,
+)
+
+_UNI_DLC_TP_PATH = "/published/texturepacks_universal/universal_dlc_streaming.sb"
+
+
+def _to_grayscale_rgba(img: Image.Image) -> Image.Image:
+    """Convert an RGBA sprite to alpha-preserving grayscale."""
+    rgba = img.convert("RGBA")
+    luma = ImageOps.grayscale(rgba.convert("RGB"))
+    return Image.merge("RGBA", (luma, luma, luma, rgba.getchannel("A")))
+
+
+def _rebuild_universal_dlc_streaming_in_extra_pack(
+    output_dir: Path,
+    ipa_root: Path,
+    v119_cache: Path,
+) -> dict[str, int]:
+    """Patch `universal_dlc_streaming.sb` inside `datapush_dlc_extra.txt` with `.png->.tif` remaps & missing UI icons."""
+    extra_txt_path = output_dir / "datapush_dlc_extra.txt"
+    uni_sba = v119_cache / "published" / "texturepacks_universal" / "universal_dlc_streaming.sba"
+    if not extra_txt_path.is_file() or not uni_sba.is_file():
+        return {"skipped": 1}
+
+    old_manifest = parse_asset_list_bytes(extra_txt_path.read_bytes(), name=extra_txt_path.name)
+    old_bin_path = output_dir / old_manifest.pack_filename
+    if not old_bin_path.is_file():
+        raise FileNotFoundError(f"Missing pack {old_bin_path} for {extra_txt_path.name}")
+
+    allowed, name_remap = _collect_v5261_sprite_remaps(ipa_root, uni_sba)
+
+    # Synthesize missing 56x56 profession menu icons from IPA's career_*.tif sprites
+    extra_sprites: list[tuple[str, Image.Image]] = []
+    uni_v3_path = ipa_root / "published" / "texturepacks_universal" / "universal_streaming.sb"
+    if uni_v3_path.is_file():
+        uni_v3_bytes = uni_v3_path.read_bytes()
+        for src_icon, dst_colour, dst_grey in (
+            (
+                "icon/career_hospital.tif",
+                "professions/professions_hospital/icon_hosp_menu_colour.tif",
+                "professions/professions_hospital/icon_hosp_menu_grey.tif",
+            ),
+            (
+                "icon/career_movie.tif",
+                "professions/professions_movie_studio/icon_movie_menu_colour.tif",
+                "professions/professions_movie_studio/icon_movie_menu_grey.tif",
+            ),
+            (
+                "icon/career_police.tif",
+                "professions/professions_police/icon_police_menu_colour.tif",
+                "professions/professions_police/icon_police_menu_grey.tif",
+            ),
+        ):
+            icon = extract_v3_texturepack_sprite(uni_v3_bytes, src_icon)
+            if icon is not None:
+                resized = icon.resize((56, 56), Image.Resampling.LANCZOS)
+                extra_sprites.append((dst_colour, resized))
+                extra_sprites.append((dst_grey, _to_grayscale_rgba(resized)))
+
+    # Add missing UI/HUD icons from v119 common.sba & common_streaming.sba
+    for sba_rel, wanted in (
+        (
+            "published/texturepacks_ui/common.sba",
+            {"hud_icons/icon_sparkle.tif", "hud_icons/icon_ingredients_large.tif", "hud_icons/icon_store_wizard.tif"},
+        ),
+        ("published/texturepacks_ui/common_streaming.sba", {"hud_icons/icon_seeds.tif"}),
+    ):
+        sba_p = v119_cache / sba_rel
+        if sba_p.is_file():
+            extracted = extract_v4_texturepack_sprites(sba_p.read_bytes(), wanted)
+            for k in sorted(extracted):
+                extra_sprites.append((k, extracted[k]))
+
+    new_uni_v3 = convert_texturepack_v4_to_v3(
+        uni_sba.read_bytes(),
+        allowed_names=allowed,
+        name_remap=name_remap,
+        extra_sprites=extra_sprites,
+    )
+
+    rebuilt_entries: list[tuple[str, bytes]] = []
+    with old_bin_path.open("rb") as fh:
+        for e in old_manifest.entries:
+            if e.path.lower() == _UNI_DLC_TP_PATH:
+                rebuilt_entries.append((_UNI_DLC_TP_PATH, new_uni_v3))
+            else:
+                fh.seek(e.pack_offset + 8)
+                rebuilt_entries.append((e.path, decompress_fmasz3(fh.read(e.compressed_size))))
+
+    al, list_txt, pack_bin = build_datapush_pack(extra_txt_path.name, rebuilt_entries, compress=True)
+    new_bin_path = output_dir / f"{al.md5.hex()}.bin"
+    new_bin_path.write_bytes(pack_bin)
+    extra_txt_path.write_bytes(list_txt)
+    if old_bin_path != new_bin_path and old_bin_path.is_file():
+        old_bin_path.unlink()
+
+    errs = verify_pack_file(parse_asset_list_bytes(list_txt, name=extra_txt_path.name), new_bin_path)
+    if errs:
+        raise RuntimeError(f"Rebuilt {extra_txt_path.name} failed verification: {errs[:3]}")
+
+    return {
+        "png_to_tif_remaps": len(name_remap),
+        "extra_sprites_added": len(extra_sprites),
+        "universal_dlc_bytes": len(new_uni_v3),
+    }
 
 REUSED_BASE_PACKS: tuple[str, ...] = (
     "datapush_dlc_models.txt",
@@ -99,6 +220,16 @@ def validate_v3_sbin_integrity(name: str, raw: bytes) -> dict[str, int]:
     }
 
 
+_COMBINED_LOT_AND_HOUSE_UNLOCK_PREFIXES: tuple[str, ...] = (
+    "UNLOCK_COM_EVENT_DAY_SPA",
+    "UNLOCK_COM_EVENT_TROPICAL",
+    "UNLOCK_COM_EVENT_COMMUNITY_TROPICAL",
+    "UNLOCK_EVENT_ISLAND_COM_PRIZE_PACK_2",
+    "UNLOCK_MAGIC_RAINFOREST_TICKET",
+    "UNLOCK_COM_EVENT_THUMBELINA",
+) + EXTRA_LOT_AND_HOUSE_UNLOCK_PREFIXES
+
+
 def _patch_base_event_sbins(ipa_root: Path, year_delta: int) -> dict[str, bytes]:
     """Apply all base event date shifts, Day Spa/Island unlocks, buildables & killswitches."""
     all_patch_rels = sorted(
@@ -114,7 +245,13 @@ def _patch_base_event_sbins(ipa_root: Path, year_delta: int) -> dict[str, bytes]
         if rel in DATE_SHIFT_FILES:
             cur, _ = shift_sbin_event_dates(cur, year_delta=year_delta)
         if rel in UNLOCK_CLEAR_FILES:
-            cur, _ = clear_sbin_unlock_symbols(cur)
+            if rel in ("published/data/houses.sb", "published/data/objects.sb"):
+                cur, _ = clear_sbin_unlock_symbols(
+                    cur,
+                    symbol_prefixes=_COMBINED_LOT_AND_HOUSE_UNLOCK_PREFIXES,
+                )
+            else:
+                cur, _ = clear_sbin_unlock_symbols(cur)
         if rel in COMMUNITY_BUILDABLE_OBJECT_FILES:
             cur, _ = patch_sbin_community_event_buildables(cur)
         if rel in COMMUNITY_BUILDABLE_LOT_FILES:
@@ -148,6 +285,10 @@ def main() -> int:
     v119_cache: Path = args.v119_cache
     output_dir: Path = args.output_dir
 
+    print("[0/6] Updating universal_dlc_streaming.sb in datapush_dlc_extra.txt (.png->.tif remaps & missing UI icons)...")
+    tp_fix_stats = _rebuild_universal_dlc_streaming_in_extra_pack(output_dir, ipa_root, v119_cache)
+    print(f"      {tp_fix_stats}")
+
     print("[1/6] Loading 5 existing base DataPush packs (kept 100% untouched)...")
     asset_lists = []
     pack_summaries = []
@@ -172,7 +313,11 @@ def main() -> int:
 
     print("[2/6] Applying base v5.26.1 event/unlock/buildable/killswitch patches...")
     sbin_files = _patch_base_event_sbins(ipa_root, year_delta=args.year_delta)
-    base_econ_v3 = (ipa_root / "published" / "data" / "objects_economy.sb").read_bytes()
+    base_econ_v3, _ = cap_sbin_object_unlock_level(
+        (ipa_root / "published" / "data" / "objects_economy.sb").read_bytes(),
+        object_ids=("OBJECT_MM_TRAINSTATION",),
+        max_level=5,
+    )
     base_strings_v3 = (ipa_root / "published" / "strings" / "ENG_US" / "sims3_deluxe_ios.sb").read_bytes()
     base_actions_v3 = (ipa_root / "published" / "data" / "actions.sb").read_bytes()
 
@@ -298,6 +443,7 @@ def main() -> int:
         "total_manifest_assets": total_assets,
         "manifest_400_bytes": len(manifest_bytes),
         "backported": {
+            "universal_dlc_streaming_fix": tp_fix_stats,
             "surfaces_added": added_surfaces,
             "surfaces_by_type": surf_stats,
             "objects_added": added_objects,

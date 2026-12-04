@@ -568,6 +568,20 @@ def shift_sbin_event_dates(
     return _rebuild_sbin_with_patched_data(raw, bytes(data)), shifted
 
 
+EXTRA_LOT_AND_HOUSE_UNLOCK_PREFIXES: tuple[str, ...] = (
+    "UNLOCK_HEALTHY_LIVING_QUEST_AVAILABLE",
+    "EVENT_UNLOCK_ISLAND_BRIDGE",
+    "EVENT_UNLOCK_DISABLED",
+    "UNLOCK_WIZARDS_HOUSE_TEMPLATE",
+    "EVENT_UNLOCK_GINGERBREAD_HOUSE",
+    "EVENT_UNLOCK_SPANISH_VILLA",
+    "EVENT_UNLOCK_DREAMHOUSE",
+    "EVENT_HAUNTED_HOUSE_UNLOCKED",
+    "EVENT_UNLOCK_HOUSE_TEENIDOL_MANSION",
+    "EVENT_UNLOCK_BEACHSIDE_ESCAPE",
+)
+
+
 def clear_sbin_unlock_symbols(
     raw: bytes,
     *,
@@ -804,6 +818,14 @@ def patch_sbin_community_event_buildables(raw: bytes) -> tuple[bytes, int]:
                 if struct.unpack_from("<H", data, val_abs)[0] != 0:
                     struct.pack_into("<H", data, val_abs, 0)
                     patched += 1
+            elif key == "hide_while_date_locked" and ftype == 0x09:
+                if data[val_abs] != 0:
+                    data[val_abs] = 0
+                    patched += 1
+            elif key == "lock_until_date_event" and ftype in (0x0D, 0x14, 0x15):
+                if struct.unpack_from("<H", data, val_abs)[0] != 0:
+                    struct.pack_into("<H", data, val_abs, 0)
+                    patched += 1
             elif (
                 key == "construction_layout"
                 and ftype in (0x0D, 0x14, 0x15)
@@ -814,6 +836,80 @@ def patch_sbin_community_event_buildables(raw: bytes) -> tuple[bytes, int]:
                     struct.pack_into("<H", data, val_abs, standard_layout_idx)
                     patched += 1
             pos = (voff + val_size + 1) & ~1
+
+    if patched == 0:
+        return raw, 0
+    return _rebuild_sbin_with_patched_data(raw, bytes(data)), patched
+
+
+def cap_sbin_object_unlock_level(
+    raw: bytes,
+    *,
+    object_ids: tuple[str, ...] = ("OBJECT_MM_TRAINSTATION",),
+    max_level: int = 5,
+) -> tuple[bytes, int]:
+    """Cap `ObjectEconomy.unlock_level` for specified `object_ids` in `objects_economy.sb` in-place."""
+    _ver, chunks = parse_sbin_chunks(raw)
+    ch = {c.tag: c.payload for c in chunks}
+    if b"STRU" not in ch or b"OHDR" not in ch or b"DATA" not in ch:
+        return raw, 0
+
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    target_ids = set(object_ids)
+    target_idxs = {idx for idx, s in enumerate(strs) if s in target_ids}
+    if not target_idxs:
+        return raw, 0
+
+    stru, fiel, ohdr = ch[b"STRU"], ch[b"FIEL"], ch[b"OHDR"]
+    data = bytearray(ch[b"DATA"])
+    econ_layouts: dict[int, tuple[int, int]] = {}
+    for si in range(len(stru) // 6):
+        ni, fs, fc = struct.unpack_from("<HHH", stru, si * 6)
+        if strs[ni] != "ObjectEconomy":
+            continue
+        oid_fo = lvl_fo = None
+        for j in range(fs, fs + fc):
+            fni, ft, fo, _fe = struct.unpack_from("<HHHH", fiel, j * 8)
+            if strs[fni] == "objectid" and ft in (0x0D, 0x14, 0x15):
+                oid_fo = fo
+            elif strs[fni] == "unlock_level" and ft == 0x01:
+                lvl_fo = fo
+        if oid_fo is not None and lvl_fo is not None:
+            econ_layouts[si] = (oid_fo, lvl_fo)
+
+    if not econ_layouts:
+        return raw, 0
+
+    objs = [
+        (struct.unpack_from("<I", ohdr, i * 4)[0] >> 3, struct.unpack_from("<I", ohdr, i * 4)[0] & 7)
+        for i in range(len(ohdr) // 4)
+    ]
+    patched = 0
+    for oid, (off, ot) in enumerate(objs):
+        if ot != 2:
+            continue
+        nxt = objs[oid + 1][0] if oid + 1 < len(objs) else len(data)
+        if off + 8 > nxt:
+            continue
+        et, cnt = struct.unpack_from("<II", data, off)
+        if (et & 0xFFFF) != 0x10 or cnt == 0:
+            continue
+        layout = econ_layouts.get(et >> 16)
+        if layout is None:
+            continue
+        oid_fo, lvl_fo = layout
+        stride = (nxt - off - 8) // cnt
+        for k in range(cnt):
+            base = off + 8 + k * stride
+            if base + max(oid_fo + 2, lvl_fo + 1) > nxt:
+                continue
+            oid_idx = struct.unpack_from("<H", data, base + oid_fo)[0]
+            if oid_idx in target_idxs and data[base + lvl_fo] > max_level:
+                data[base + lvl_fo] = max_level
+                patched += 1
 
     if patched == 0:
         return raw, 0

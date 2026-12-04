@@ -434,11 +434,17 @@ def lz4_decompress_block(src: bytes) -> bytes:
 def decode_lz4_indexed8_to_pil(blob: bytes, width: int, height: int) -> Image.Image:
     """Decode a Firemonkeys `LZ4_Indexed8` sprite/atlas blob into a premultiplied Pillow RGBA image."""
     dec = lz4_decompress_block(blob)
-    expected = 1 + 1024 + width * height
+    if not dec:
+        raise ValueError(f"Empty LZ4_Indexed8 stream ({width}x{height})")
+    n_colors = dec[0] or 256
+    pal_bytes = n_colors * 4
+    expected = 1 + pal_bytes + width * height
     if len(dec) < expected:
-        raise ValueError(f"LZ4_Indexed8 decompressed {len(dec)} bytes < expected {expected} ({width}x{height})")
-    palette = [dec[1 + i * 4 : 5 + i * 4] for i in range(256)]
-    indices = dec[1025 : 1025 + width * height]
+        raise ValueError(
+            f"LZ4_Indexed8 decompressed {len(dec)} bytes < expected {expected} ({width}x{height}, pal={n_colors})"
+        )
+    palette = [dec[1 + i * 4 : 5 + i * 4] for i in range(n_colors)]
+    indices = dec[1 + pal_bytes : 1 + pal_bytes + width * height]
     rgba = b"".join(palette[idx] for idx in indices)
     return Image.frombytes("RGBA", (width, height), rgba)
 
@@ -453,6 +459,8 @@ def convert_texturepack_v4_to_v3(
     data: bytes,
     *,
     allowed_names: set[str] | None = None,
+    name_remap: dict[str, str] | None = None,
+    extra_sprites: list[tuple[str, Image.Image]] | None = None,
 ) -> bytes:
     """Convert an `SBIN v4` TexturePack (`Box`/`Image`/`TexturePack`) to `SBIN v3` (`images` list).
 
@@ -462,6 +470,8 @@ def convert_texturepack_v4_to_v3(
     - Shared-atlas `LZ4_Indexed8` sheets (e.g. `unlocks_hobby_*.sb`), decoding the atlas
       once, cropping each `Box` by `dest_rect`, adding a 2px transparent margin, and
       storing each sprite as a native v3 `Png` (`compression_format = 1`).
+    - Optional `name_remap` (`{lower_src_name: target_name}`) and `extra_sprites`
+      (`[(sprite_name, pil_rgba_image)]`) appended as native v3 `Png` entries.
     """
     ver, chunks = parse_sbin_chunks(data)
     if ver == 3:
@@ -536,10 +546,12 @@ def convert_texturepack_v4_to_v3(
         my = data_buf[boff + 2 + 65]
 
         name = strs[name_i]
-        if allowed_names is not None and name.lower() not in allowed_names:
+        low_name = name.lower()
+        if allowed_names is not None and low_name not in allowed_names:
             continue
         if img_id == 0xFFFFFFFF:
             continue
+        out_name = name_remap.get(low_name, name) if name_remap else name
 
         ioff = struct.unpack_from("<I", ohdr, img_id * 4)[0] >> 3
         if struct.unpack_from("<H", data_buf, ioff)[0] != img_si:
@@ -555,13 +567,13 @@ def convert_texturepack_v4_to_v3(
         if is_full_image and fmt_name == "LZ4_Indexed8":
             blob = read_v4_bulk(bidx)
             v3_images.append(
-                (name, min(255, max(1, cscale)), sw, sh, srect, 0, 1, 3, (pl, pt, pr, pb), mx, my, blob)
+                (out_name, min(255, max(1, cscale)), sw, sh, srect, 0, 1, 3, (pl, pt, pr, pb), mx, my, blob)
             )
         elif is_full_image and fmt_name in ("PNG", "JPEG"):
             blob = read_v4_bulk(bidx)
             cfmt = 1 if fmt_name == "PNG" else 2
             v3_images.append(
-                (name, min(255, max(1, cscale)), sw, sh, srect, 0, 0, cfmt, (pl, pt, pr, pb), mx, my, blob)
+                (out_name, min(255, max(1, cscale)), sw, sh, srect, 0, 0, cfmt, (pl, pt, pr, pb), mx, my, blob)
             )
         elif fmt_name == "LZ4_Indexed8":
             atlas = atlas_cache.get(bidx)
@@ -575,7 +587,7 @@ def convert_texturepack_v4_to_v3(
             padded.paste(crop, (margin, margin))
             png_blob = _encode_pil_png(padded)
             v3_images.append(
-                (name, min(255, max(1, cscale)), sw, sh, srect, margin, 1, 1, (pl, pt, pr, pb), mx, my, png_blob)
+                (out_name, min(255, max(1, cscale)), sw, sh, srect, margin, 1, 1, (pl, pt, pr, pb), mx, my, png_blob)
             )
         elif fmt_name in ("PNG", "JPEG"):
             atlas = atlas_cache.get(bidx)
@@ -588,7 +600,23 @@ def convert_texturepack_v4_to_v3(
             padded.paste(crop, (margin, margin))
             png_blob = _encode_pil_png(padded)
             v3_images.append(
-                (name, min(255, max(1, cscale)), sw, sh, srect, margin, 0, 1, (pl, pt, pr, pb), mx, my, png_blob)
+                (out_name, min(255, max(1, cscale)), sw, sh, srect, margin, 0, 1, (pl, pt, pr, pb), mx, my, png_blob)
+            )
+
+    if extra_sprites:
+        existing_low = {entry[0].lower() for entry in v3_images}
+        for sp_name, pil_img in extra_sprites:
+            if not sp_name or sp_name.lower() in existing_low:
+                continue
+            existing_low.add(sp_name.lower())
+            rgba = pil_img.convert("RGBA")
+            sw, sh = rgba.size
+            margin = 2
+            padded = Image.new("RGBA", (sw + margin * 2, sh + margin * 2), (0, 0, 0, 0))
+            padded.paste(rgba, (margin, margin))
+            png_blob = _encode_pil_png(padded)
+            v3_images.append(
+                (sp_name, 1, sw, sh, (0, 0, sw, sh), margin, 0, 1, (0, 0, 0, 0), 0, 0, png_blob)
             )
 
     # Serialize exact IPA SBIN v3 TexturePack layout (matching unlocks_hobby_fashion.sb & universal_streaming.sb)
@@ -763,6 +791,128 @@ def convert_texturepack_v4_to_v3(
             (b"BARG", bytes(out_barg)),
         ],
     )
+
+
+def extract_v3_texturepack_sprite(tp_v3_bytes: bytes, sprite_name: str) -> Image.Image | None:
+    """Decode a single named sprite from an `SBIN v3` TexturePack into an unpadded RGBA Pillow image."""
+    ver, chunks = parse_sbin_chunks(tp_v3_bytes)
+    if ver != 3:
+        raise ValueError(f"Expected SBIN v3 TexturePack, got v{ver}")
+    ch = {c.tag: c.payload for c in chunks}
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    ohdr, data_buf, bulk_buf, barg_buf = ch[b"OHDR"], ch[b"DATA"], ch[b"BULK"], ch[b"BARG"]
+    obj0_off = struct.unpack_from("<I", ohdr, 0)[0] >> 3
+    fc = struct.unpack_from("<H", data_buf, obj0_off)[0]
+    imgs_oid = 1
+    pos0 = obj0_off + 4
+    for _ in range(fc):
+        k_idx, _ft, voff, _fe = struct.unpack_from("<HHHH", data_buf, pos0)
+        if strs[k_idx] == "images":
+            imgs_oid = struct.unpack_from("<I", data_buf, obj0_off + voff)[0]
+            break
+        pos0 = obj0_off + ((voff + 5) & ~1)
+    arr_off = struct.unpack_from("<I", ohdr, imgs_oid * 4)[0] >> 3
+    _et, cnt = struct.unpack_from("<II", data_buf, arr_off)
+    img_oids = struct.unpack_from(f"<{cnt}I", data_buf, arr_off + 8)
+    target = sprite_name.lower()
+
+    for oid in img_oids:
+        off = struct.unpack_from("<I", ohdr, oid * 4)[0] >> 3
+        (_si, ni, _cs, _p1, sw, sh, _rx, _ry, rw, rh, margin, _pm, _p2, cfmt, _pl, _pt, _pr, _pb, _mx, _my, _p3, bidx) = struct.unpack_from(
+            "<HHBBHHHHHHBBHIHHHHBBHI", data_buf, off
+        )
+        if strs[ni].lower() != target:
+            continue
+        bo, bs = struct.unpack_from("<II", bulk_buf, bidx * 8)
+        blob = barg_buf[bo : bo + bs]
+        if cfmt in (1, 2):
+            img = Image.open(io.BytesIO(blob)).convert("RGBA")
+        elif cfmt == 3:
+            img = decode_lz4_indexed8_to_pil(blob, rw + margin * 2, rh + margin * 2)
+        else:
+            return None
+        if margin and img.width >= rw + margin * 2 and img.height >= rh + margin * 2:
+            img = img.crop((margin, margin, margin + rw, margin + rh))
+        if (img.width, img.height) != (sw, sh) and sw > 0 and sh > 0:
+            img = img.resize((sw, sh), Image.Resampling.LANCZOS)
+        return img
+    return None
+
+
+def extract_v4_texturepack_sprites(tp_v4_bytes: bytes, wanted_names: set[str]) -> dict[str, Image.Image]:
+    """Extract requested `wanted_names` (lowercase) from an `SBIN v4` TexturePack into RGBA Pillow images."""
+    ver, chunks = parse_sbin_chunks(tp_v4_bytes)
+    if ver != 4:
+        raise ValueError(f"Expected SBIN v4 TexturePack, got v{ver}")
+    ch = {c.tag: c.payload for c in chunks}
+    strs = [
+        ch[b"CDAT"][o : o + ln].decode("utf-8", errors="replace")
+        for o, ln in struct.iter_unpack("<II", ch[b"CHDR"])
+    ]
+    ohdr, data_buf, bulk_buf, barg_buf = ch[b"OHDR"], ch[b"DATA"], ch[b"BULK"], ch[b"BARG"]
+    enums: dict[str, list[str]] = {}
+    for name_i, obj_i in struct.iter_unpack("<II", ch.get(b"ENUM", b"")):
+        o = struct.unpack_from("<I", ohdr, obj_i * 4)[0] >> 3
+        _et, cnt = struct.unpack_from("<II", data_buf, o)
+        enums[strs[name_i]] = [strs[idx] for idx in struct.unpack_from(f"<{cnt}H", data_buf, o + 8)]
+    img_fmts = enums.get("ImageFormatType", [])
+    stru = ch[b"STRU"]
+    snames = [strs[struct.unpack_from("<H", stru, i)[0]] for i in range(0, len(stru), 6)]
+    img_si = snames.index("Image") if "Image" in snames else -1
+
+    off1 = struct.unpack_from("<I", ohdr, 1 * 4)[0] >> 3
+    _tp_si, _tp_ver, boxes_oid = struct.unpack_from("<HII", data_buf, off1)
+    boxes_off = struct.unpack_from("<I", ohdr, boxes_oid * 4)[0] >> 3
+    _et, box_cnt = struct.unpack_from("<II", data_buf, boxes_off)
+    box_ids = struct.unpack_from(f"<{box_cnt}I", data_buf, boxes_off + 8)
+
+    wanted_low = {w.lower() for w in wanted_names}
+    atlas_cache: dict[int, Image.Image] = {}
+    out: dict[str, Image.Image] = {}
+
+    for bid in box_ids:
+        boff = struct.unpack_from("<I", ohdr, bid * 4)[0] >> 3
+        _bsi, ni, _cs, sw, sh, _sr, img_id, dr_id = struct.unpack_from("<HIIIIIII", data_buf, boff)
+        low = strs[ni].lower()
+        if low not in wanted_low or img_id == 0xFFFFFFFF:
+            continue
+        ioff = struct.unpack_from("<I", ohdr, img_id * 4)[0] >> 3
+        if struct.unpack_from("<H", data_buf, ioff)[0] != img_si:
+            continue
+        _isi, fmt_i, bidx, iw, ih = struct.unpack_from("<HIIII", data_buf, ioff)
+        fmt_name = img_fmts[fmt_i] if 0 <= fmt_i < len(img_fmts) else ""
+        if dr_id == 0xFFFFFFFF:
+            dx, dy, dw, dh = 0, 0, iw, ih
+        else:
+            dro = struct.unpack_from("<I", ohdr, dr_id * 4)[0] >> 3
+            dx, dy, dw, dh = struct.unpack_from("<IIII", data_buf, dro + 2)
+
+        bo, bs = struct.unpack_from("<II", bulk_buf, bidx * 8)
+        raw_blob = barg_buf[bo : bo + bs]
+        if len(raw_blob) >= 16 and raw_blob[:16] == SBIN_V4_UNCOMPRESSED_BARG_PREFIX:
+            raw_blob = raw_blob[16:]
+
+        atlas = atlas_cache.get(bidx)
+        if atlas is None:
+            if fmt_name == "RGBA" and len(raw_blob) >= iw * ih * 4:
+                atlas = Image.frombytes("RGBA", (iw, ih), raw_blob[: iw * ih * 4])
+            elif fmt_name == "LZ4_Indexed8":
+                atlas = decode_lz4_indexed8_to_pil(raw_blob, iw, ih)
+            elif fmt_name in ("PNG", "JPEG"):
+                atlas = Image.open(io.BytesIO(raw_blob)).convert("RGBA")
+            else:
+                continue
+            atlas_cache[bidx] = atlas
+
+        crop = atlas.crop((dx, dy, dx + dw, dy + dh))
+        if (crop.width, crop.height) != (sw, sh) and sw > 0 and sh > 0:
+            crop = crop.resize((sw, sh), Image.Resampling.LANCZOS)
+        out[low] = crop
+
+    return out
 
 
 def build_silent_mp3(frames: int = 4) -> bytes:

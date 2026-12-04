@@ -593,6 +593,68 @@ def _patch_game_activity(stage_dir: Path) -> None:
     ga.write_text(txt, encoding="utf-8")
 
 
+def _patch_disable_ads(stage_dir: Path) -> None:
+    """Stub GluAds & EAAnzu ad mediation so rewarded/interstitial/native ads never load or appear."""
+    bridge_path = _find_smali_file(stage_dir, "csdk/gluads/GluAdsNativeBridge.smali")
+    bridge_txt = _replace_smali_method(
+        bridge_path.read_text(encoding="utf-8"),
+        "public createGluAds(Ljava/lang/String;Ljava/util/Map;)Lcsdk/gluads/IAdvertising;",
+        ".method public createGluAds(Ljava/lang/String;Ljava/util/Map;)Lcsdk/gluads/IAdvertising;\n"
+        "    .registers 4\n\n"
+        "    new-instance v0, Lcsdk/gluads/impl/DummyAdvertising;\n"
+        "    invoke-direct {v0}, Lcsdk/gluads/impl/DummyAdvertising;-><init>()V\n"
+        "    iput-object v0, p0, Lcsdk/gluads/GluAdsNativeBridge;->mAdvertising:Lcsdk/gluads/IAdvertising;\n"
+        "    return-object v0\n"
+        ".end method",
+    )
+    bridge_path.write_text(bridge_txt, encoding="utf-8")
+
+    factory_path = _find_smali_file(stage_dir, "csdk/gluads/GluAdsFactory.smali")
+    factory_txt = _replace_smali_method(
+        factory_path.read_text(encoding="utf-8"),
+        "public createAdvertising(Ljava/util/concurrent/Callable;Ljava/lang/String;Ljava/util/Map;)Lcsdk/gluads/IAdvertising;",
+        ".method public createAdvertising(Ljava/util/concurrent/Callable;Ljava/lang/String;Ljava/util/Map;)Lcsdk/gluads/IAdvertising;\n"
+        "    .registers 5\n\n"
+        "    new-instance v0, Lcsdk/gluads/impl/DummyAdvertising;\n"
+        "    invoke-direct {v0}, Lcsdk/gluads/impl/DummyAdvertising;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+    )
+    factory_path.write_text(factory_txt, encoding="utf-8")
+
+    anzu_path = _find_smali_file(stage_dir, "csdk/gluads/EAAnzu.smali")
+    anzu_txt = anzu_path.read_text(encoding="utf-8")
+    anzu_txt = _replace_smali_method(
+        anzu_txt,
+        "public static createNativeAdManager(Ljava/util/concurrent/Callable;Ljava/util/Map;Z)Lcsdk/gluads/IAdvertising;",
+        ".method public static createNativeAdManager(Ljava/util/concurrent/Callable;Ljava/util/Map;Z)Lcsdk/gluads/IAdvertising;\n"
+        "    .registers 4\n\n"
+        "    new-instance v0, Lcsdk/gluads/impl/DummyAdvertising;\n"
+        "    invoke-direct {v0}, Lcsdk/gluads/impl/DummyAdvertising;-><init>()V\n"
+        "    return-object v0\n"
+        ".end method",
+    )
+    anzu_txt = _replace_smali_method(
+        anzu_txt,
+        "public static createAnzu(Ljava/util/concurrent/Callable;Ljava/util/Map;Lcsdk/gluads/CustomSettings;ZLcsdk/gluads/PrivacyStatus;Lcsdk/gluads/impl/AdvertisingImpl;)Ljava/util/concurrent/Future;",
+        ".method public static createAnzu(Ljava/util/concurrent/Callable;Ljava/util/Map;Lcsdk/gluads/CustomSettings;ZLcsdk/gluads/PrivacyStatus;Lcsdk/gluads/impl/AdvertisingImpl;)Ljava/util/concurrent/Future;\n"
+        "    .registers 7\n\n"
+        "    invoke-static {}, Lcsdk/gluads/GluAdsFactory;->disabledFuture()Ljava/util/concurrent/Future;\n"
+        "    move-result-object v0\n"
+        "    return-object v0\n"
+        ".end method",
+    )
+    anzu_txt = _replace_smali_method(
+        anzu_txt,
+        "public static destroyAnzu()V",
+        ".method public static destroyAnzu()V\n"
+        "    .registers 0\n\n"
+        "    return-void\n"
+        ".end method",
+    )
+    anzu_path.write_text(anzu_txt, encoding="utf-8")
+
+
 def _patch_google_play_mtx(stage_dir: Path) -> None:
     """Redirect Nimble GooglePlay MTX catalog pricing and purchases to SFPPlaytimeStore."""
     gp = _find_smali_file(stage_dir, "com/ea/nimble/mtx/googleplay/GooglePlay.smali")
@@ -803,7 +865,8 @@ def patch_android_source(
         _patch_facebook_worker(stage_dir)
         _patch_google_play_mtx(stage_dir)
         _patch_game_activity(stage_dir)
-        print("[4/5] Bridged GooglePlayWorker, AndroidAccountManager, FacebookWorker, GooglePlay MTX & GameActivity HUD")
+        _patch_disable_ads(stage_dir)
+        print("[4/5] Bridged GooglePlayWorker, AndroidAccountManager, FacebookWorker, GooglePlay MTX, GameActivity HUD & Ad Blocker")
 
         unsigned_apk = tmp_path / "unsigned.apk"
         proc = subprocess.run(
