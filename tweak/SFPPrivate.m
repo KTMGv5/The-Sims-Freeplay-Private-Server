@@ -18,7 +18,6 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
-#import <CFNetwork/CFNetwork.h>
 #import <QuartzCore/QuartzCore.h>
 #import <StoreKit/StoreKit.h>
 #import <GameKit/GameKit.h>
@@ -1194,8 +1193,9 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         NSDictionary *parsed = nil;
         NSError *parseErr = err;
         BOOL isUnauthorized = NO;
-        if ([resp isKindOfClass:[NSHTTPURLResponse class]]) {
-            NSInteger status = [(NSHTTPURLResponse *)resp statusCode];
+        Class httpRespCls = NSClassFromString(@"NSHTTPURLResponse");
+        if (httpRespCls && [resp isKindOfClass:httpRespCls]) {
+            NSInteger status = [(id)resp statusCode];
             if (status == 401 && canClearAuth) {
                 isUnauthorized = YES;
             }
@@ -1536,7 +1536,9 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
         [self updateHUDPill];
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((duration + 0.15) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        long delayMs = (long)((duration + 0.15) * 1000.0);
+        if (delayMs < 10) delayMs = 10;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delayMs * (int64_t)NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             if (_hudStatusSeq == seq) {
                 [_hudStatusText release];
                 _hudStatusText = nil;
@@ -2200,18 +2202,24 @@ static void sfp_applicationWillResignActive(id self, SEL _cmd, UIApplication *ap
 
 // ============================================================================
 // CFNetwork Live DLC / Sync Progress Observer (read-only HUD feedback)
+// Resolved via dlsym at runtime so iOS 6.1.6 dyld never eagerly binds
+// CFNetwork / compiler-rt 64-bit helpers absent from legacy libSystem.
 // ============================================================================
+typedef CFTypeRef SFPHTTPMessageRef;
 typedef void (*SFPMSHookFunctionFn)(void *symbol, void *replace, void **result);
-typedef CFReadStreamRef (*SFPCFReadStreamCreateForHTTPRequestFn)(CFAllocatorRef alloc, CFHTTPMessageRef request);
-typedef CFIndex (*SFPCFHTTPMessageGetResponseStatusCodeFn)(CFHTTPMessageRef response);
+typedef CFReadStreamRef (*SFPCFReadStreamCreateForHTTPRequestFn)(CFAllocatorRef alloc, SFPHTTPMessageRef request);
+typedef CFIndex (*SFPCFHTTPMessageGetResponseStatusCodeFn)(SFPHTTPMessageRef response);
+typedef CFURLRef (*SFPCFHTTPMessageCopyRequestURLFn)(SFPHTTPMessageRef request);
+typedef CFStringRef (*SFPCFURLCopyPathFn)(CFURLRef url);
+typedef CFStringRef (*SFPCFHTTPMessageCopyHeaderFieldValueFn)(SFPHTTPMessageRef response, CFStringRef headerField);
 
 static SFPCFReadStreamCreateForHTTPRequestFn sOrigCFReadStreamCreateForHTTPRequest = NULL;
 static SFPCFHTTPMessageGetResponseStatusCodeFn sOrigCFHTTPMessageGetResponseStatusCode = NULL;
 static pthread_mutex_t sSFPDLMutex = PTHREAD_MUTEX_INITIALIZER;
 static CFAbsoluteTime sLastDLCHitTime = 0.0;
 static CFAbsoluteTime sLastProgressUpdate = 0.0;
-static long long sCurrentDLTotal = 0;
-static long long sCurrentDLHighWater = 0;
+static unsigned long sCurrentDLTotal = 0;
+static unsigned long sCurrentDLHighWater = 0;
 
 static void SFPPostHUDStatusC(const char *cstr, double duration, BOOL isError) {
     if (!cstr || !cstr[0]) return;
@@ -2227,14 +2235,18 @@ static void SFPPostHUDStatusC(const char *cstr, double duration, BOOL isError) {
     });
 }
 
-static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc, CFHTTPMessageRef request) {
+static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc, SFPHTTPMessageRef request) {
     CFReadStreamRef stream = sOrigCFReadStreamCreateForHTTPRequest
         ? sOrigCFReadStreamCreateForHTTPRequest(alloc, request)
         : NULL;
-    if (request) {
-        CFURLRef url = CFHTTPMessageCopyRequestURL(request);
+    static SFPCFHTTPMessageCopyRequestURLFn sCopyReqURL = NULL;
+    static SFPCFURLCopyPathFn sCopyURLPath = NULL;
+    if (!sCopyReqURL) sCopyReqURL = (SFPCFHTTPMessageCopyRequestURLFn)dlsym(RTLD_DEFAULT, "CFHTTPMessageCopyRequestURL");
+    if (!sCopyURLPath) sCopyURLPath = (SFPCFURLCopyPathFn)dlsym(RTLD_DEFAULT, "CFURLCopyPath");
+    if (request && sCopyReqURL && sCopyURLPath) {
+        CFURLRef url = sCopyReqURL(request);
         if (url) {
-            CFStringRef pathCF = CFURLCopyPath(url);
+            CFStringRef pathCF = sCopyURLPath(url);
             if (pathCF) {
                 char pathBuf[512];
                 if (CFStringGetCString(pathCF, pathBuf, sizeof(pathBuf), kCFStringEncodingUTF8)) {
@@ -2282,29 +2294,30 @@ static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc
     return stream;
 }
 
-static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response) {
+static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(SFPHTTPMessageRef response) {
     CFIndex code = sOrigCFHTTPMessageGetResponseStatusCode
         ? sOrigCFHTTPMessageGetResponseStatusCode(response)
         : 0;
-    if (response) {
+    static SFPCFHTTPMessageCopyHeaderFieldValueFn sCopyHeader = NULL;
+    if (!sCopyHeader) sCopyHeader = (SFPCFHTTPMessageCopyHeaderFieldValueFn)dlsym(RTLD_DEFAULT, "CFHTTPMessageCopyHeaderFieldValue");
+    if (response && sCopyHeader) {
         CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
         pthread_mutex_lock(&sSFPDLMutex);
         CFAbsoluteTime lastHit = sLastDLCHitTime;
         pthread_mutex_unlock(&sSFPDLMutex);
 
         if ((now - lastHit) < 15.0) {
-            CFStringRef cr = CFHTTPMessageCopyHeaderFieldValue(response, CFSTR("Content-Range"));
+            CFStringRef cr = sCopyHeader(response, CFSTR("Content-Range"));
             if (cr) {
                 char buf[128];
                 if (CFStringGetCString(cr, buf, sizeof(buf), kCFStringEncodingUTF8)) {
-                    long long start = 0, end = 0, total = 0;
-                    if (sscanf(buf, "bytes %lld-%lld/%lld", &start, &end, &total) == 3 && total > 0) {
-                        long long done = end + 1;
-                        if (done < 0) done = 0;
+                    unsigned long start = 0, end = 0, total = 0;
+                    if (sscanf(buf, "bytes %lu-%lu/%lu", &start, &end, &total) == 3 && total > 0) {
+                        unsigned long done = end + 1UL;
                         if (done > total) done = total;
 
                         BOOL shouldEmit = NO;
-                        long long emitDone = 0;
+                        unsigned long emitDone = 0;
                         pthread_mutex_lock(&sSFPDLMutex);
                         if (total != sCurrentDLTotal || (now - sLastProgressUpdate) > 10.0) {
                             sCurrentDLTotal = total;
@@ -2314,7 +2327,7 @@ static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(CFHTTPMessageRef response)
                             sCurrentDLHighWater = done;
                         }
                         emitDone = sCurrentDLHighWater;
-                        int pct = (int)((emitDone * 100LL) / total);
+                        int pct = (int)(((double)emitDone * 100.0) / (double)total);
                         if (pct < 0) pct = 0;
                         if (pct > 100) pct = 100;
                         if (pct >= 100 || (now - sLastProgressUpdate) >= 0.25) {

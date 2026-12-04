@@ -351,9 +351,20 @@ def test_strip_m3g_normals_and_merge_character_submeshes() -> None:
     )
 
     stripped = strip_m3g_vertex_normals(base)
-    for ot, od in parse_im4m3g_objects(stripped):
+    assert validate_im4m3g_references(stripped) == []
+    stripped_objs = parse_im4m3g_objects(stripped)
+    for ot, od in stripped_objs:
         if ot == 21:
-            assert struct.unpack_from("<I", od, 40)[0] == 0
+            pos_id = struct.unpack_from("<I", od, 20)[0]
+            norm_id, col_id = struct.unpack_from("<II", od, 40)
+            assert norm_id == 0
+            assert col_id != 0
+            assert stripped_objs[col_id - 1][0] == 20
+            col_od = stripped_objs[col_id - 1][1]
+            pos_vcnt = struct.unpack_from("<H", stripped_objs[pos_id - 1][1], 19)[0]
+            assert col_od[16:19] == b"\x01\x04\x00"
+            assert struct.unpack_from("<H", col_od, 19)[0] == pos_vcnt
+            assert col_od[21 : 21 + pos_vcnt * 4] == b"\xff\xff\xff\xff" * pos_vcnt
 
     merged = merge_m3g_character_submeshes(
         base,
@@ -367,7 +378,14 @@ def test_strip_m3g_normals_and_merge_character_submeshes() -> None:
     assert all(1 <= sid < new_sm_id for sid in sm.sub_ids)
 
     vb_od = objs[sm.vb_id - 1][1]
-    assert struct.unpack_from("<I", vb_od, 40)[0] == 0  # normals cleared
+    norm_id, col_id = struct.unpack_from("<II", vb_od, 40)
+    assert norm_id == 0  # normals cleared
+    assert col_id != 0
+    assert objs[col_id - 1][0] == 20
+    col_od = objs[col_id - 1][1]
+    assert col_od[16:19] == b"\x01\x04\x00"
+    assert struct.unpack_from("<H", col_od, 19)[0] == 6
+    assert col_od[21 : 21 + 6 * 4] == b"\xff\xff\xff\xff" * 6
 
     sub_names = [_parse_submesh(objs[sid - 1][1])[0] for sid in sm.sub_ids]
     assert sub_names == ["M_teen_torso", "USERID_SF_HEAD"]
@@ -385,6 +403,25 @@ def test_strip_m3g_normals_and_merge_character_submeshes() -> None:
     for sid in sm.sub_ids:
         _, ib_id, _ = _parse_submesh(objs[sid - 1][1])
         assert max(_decode_index_buffer(objs[ib_id - 1][1])) < vcnt
+
+
+def test_validate_im4m3g_rejects_orphaned_vertex_array() -> None:
+    base = _make_character_m3g(
+        bones=["J_pelvis"],
+        submeshes={"M_teen_torso": [(0.0, 1.0, 0.0, 0), (1.0, 1.0, 0.0, 0), (0.0, 2.0, 0.0, 0)]},
+        with_normals=True,
+    )
+    broken_objs: list[tuple[int, bytes]] = []
+    for ot, od in parse_im4m3g_objects(base):
+        if ot == 21:
+            buf = bytearray(od)
+            struct.pack_into("<I", buf, 40, 0)  # Drop normals without rebinding colors
+            od = bytes(buf)
+        broken_objs.append((ot, od))
+    broken = build_im4m3g(broken_objs, compress=False)
+    errs = validate_im4m3g_references(broken)
+    assert errs
+    assert any("Expected 1 root object" in err for err in errs)
 
 
 def test_build_empty_im4m3g_valid_im4_layout() -> None:
