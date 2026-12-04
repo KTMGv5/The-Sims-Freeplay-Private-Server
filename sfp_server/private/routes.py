@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from datetime import datetime, timezone
+import hashlib
 import html
 import logging
+import os
+from pathlib import Path
+import re
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
@@ -50,6 +56,19 @@ class StorePurchaseRequest(BaseModel):
 class RedeemRewardRequest(BaseModel):
     token: str = ""
     reward_key: str
+
+
+class CrashReportRequest(BaseModel):
+    token: str = ""
+    source: str = "signal"
+    filename: str = ""
+    device_model: str = ""
+    ios_version: str = ""
+    tweak_version: str = ""
+    app_version: str = ""
+    signal: str = ""
+    crashed_at: str = ""
+    report: str
 
 
 PLAYTIME_REWARD_PACKS: dict[str, dict[str, Any]] = {
@@ -539,5 +558,78 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
                 detail=f"{filename} has not been built yet. Run tweak/build.sh first.",
             )
         return FileResponse(path=target, filename=filename, media_type=allowed[filename])
+
+    @router.post("/private/crash-report")
+    async def private_crash_report(
+        body: CrashReportRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        report_text = body.report.strip()
+        if not report_text:
+            raise HTTPException(status_code=400, detail="report cannot be empty")
+        if len(report_text) > 1_048_576:
+            report_text = report_text[:1_048_576] + "\n[truncated]\n"
+
+        tok = _extract_token(explicit_token=body.token, authorization=authorization)
+        acct = storage.get_private_account_by_token(tok) if tok else None
+        username = str(acct["username"]) if acct else "anonymous"
+        member_id = str(acct.get("member_id") or "") if acct else ""
+
+        report_hash = hashlib.sha256(report_text.encode("utf-8", errors="replace")).hexdigest()[:12]
+        cfg.crashes_dir.mkdir(parents=True, exist_ok=True)
+        existing = list(cfg.crashes_dir.glob(f"*_{report_hash}.txt"))
+        if existing:
+            return {"ok": True, "duplicate": True, "id": existing[0].name}
+
+        def _sanitize_slug(raw: str, default: str) -> str:
+            cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", raw).strip("_")[:32]
+            return cleaned or default
+
+        safe_device = _sanitize_slug(body.device_model, "unknown")
+        safe_source = _sanitize_slug(body.source, "signal")
+        now_utc = datetime.now(timezone.utc)
+        ts_utc = now_utc.strftime("%Y%m%d_%H%M%S")
+        fname = f"{ts_utc}_{safe_device}_{safe_source}_{report_hash}.txt"
+        dest_path = cfg.crashes_dir / fname
+
+        header_lines = [
+            f"Received-At: {now_utc.isoformat()}",
+            f"Device: {body.device_model or 'unknown'}",
+            f"iOS: {body.ios_version or ''}",
+            f"Tweak: {body.tweak_version or ''}",
+            f"App: {body.app_version or ''}",
+            f"Source: {body.source or 'signal'}",
+            f"Signal: {body.signal or ''}",
+            f"Original-Filename: {body.filename or ''}",
+            f"User: {username}",
+            f"Member-ID: {member_id}",
+            f"Crashed-At: {body.crashed_at or ''}",
+            f"SHA256: {report_hash}",
+            "",
+            "--- REPORT ---",
+            report_text,
+            "",
+        ]
+        payload_bytes = "\n".join(header_lines).encode("utf-8", errors="replace")
+
+        def _write_atomic() -> int:
+            tmp_path = cfg.crashes_dir / f".{fname}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+            tmp_path.write_bytes(payload_bytes)
+            os.replace(tmp_path, dest_path)
+            return len(payload_bytes)
+
+        size_bytes = await asyncio.to_thread(_write_atomic)
+        request.state.capture_note = f"Crash report saved: {fname}"
+        logger.warning(
+            "Crash report saved: id=%s device=%s ios=%s source=%s signal=%s bytes=%d",
+            fname,
+            safe_device,
+            body.ios_version or "?",
+            safe_source,
+            body.signal or "-",
+            size_bytes,
+        )
+        return {"ok": True, "duplicate": False, "id": fname, "size_bytes": size_bytes}
 
     return router

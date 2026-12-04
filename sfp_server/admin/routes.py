@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from sfp_server import __version__
@@ -23,6 +23,7 @@ from sfp_server.vpn.routes import require_local_access
 
 _UI_HTML_PATH = Path(__file__).resolve().parent / "ui.html"
 _SAFE_SLOT_KEY_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+_SAFE_CRASH_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,128}\.txt$")
 
 # Known stock v5.26.1 DLC pack metadata (MD5s of dist/assets/asset_list_*.txt)
 STOCK_5261_PACKS: tuple[dict[str, Any], ...] = (
@@ -550,5 +551,73 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         if not storage.delete_store_price_override(product_id):
             raise HTTPException(status_code=404, detail="Override not found")
         return {"deleted": True, "product_id": product_id}
+
+    # ------------------------------------------------------------------
+    # Auto-submitted Client Crash Reports (/private/crash-report)
+    # ------------------------------------------------------------------
+    def _resolve_crash_path(crash_id: str) -> Path:
+        if not _SAFE_CRASH_ID_RE.match(crash_id) or crash_id in (".", ".."):
+            raise HTTPException(status_code=400, detail="Invalid crash report ID")
+        crashes_root = cfg.crashes_dir.resolve()
+        try:
+            target = (crashes_root / crash_id).resolve()
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid crash report path") from exc
+        if not target.is_relative_to(crashes_root):
+            raise HTTPException(status_code=400, detail="Invalid crash report path")
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Crash report {crash_id} not found")
+        return target
+
+    @router.get("/admin/crashes")
+    async def list_crash_reports(limit: int = 50) -> dict[str, Any]:
+        capped = max(1, min(int(limit), 200))
+        crashes_root = cfg.crashes_dir
+        items: list[dict[str, Any]] = []
+        if crashes_root.is_dir():
+            files: list[tuple[float, Path]] = []
+            for p in crashes_root.iterdir():
+                if p.is_file() and _SAFE_CRASH_ID_RE.match(p.name):
+                    try:
+                        st = p.stat()
+                        files.append((st.st_mtime, p))
+                    except OSError:
+                        continue
+            files.sort(key=lambda pair: pair[0], reverse=True)
+            for mtime, p in files[:capped]:
+                try:
+                    st = p.stat()
+                    with p.open("r", encoding="utf-8", errors="replace") as fh:
+                        preview_lines: list[str] = []
+                        for line in fh:
+                            stripped = line.rstrip("\r\n")
+                            if stripped:
+                                preview_lines.append(stripped)
+                                if len(preview_lines) >= 8:
+                                    break
+                    items.append(
+                        {
+                            "id": p.name,
+                            "size_bytes": st.st_size,
+                            "modified_at": mtime,
+                            "preview": "\n".join(preview_lines),
+                        }
+                    )
+                except OSError:
+                    continue
+        return {"crashes": items, "crashes_dir": str(crashes_root)}
+
+    @router.get("/admin/crashes/{crash_id}")
+    async def get_crash_report(crash_id: str, download: bool = False) -> Response:
+        target = _resolve_crash_path(crash_id)
+        if download:
+            return FileResponse(path=target, filename=crash_id, media_type="text/plain; charset=utf-8")
+        return PlainTextResponse(content=target.read_text(encoding="utf-8", errors="replace"))
+
+    @router.delete("/admin/crashes/{crash_id}")
+    async def delete_crash_report(crash_id: str) -> dict[str, Any]:
+        target = _resolve_crash_path(crash_id)
+        target.unlink(missing_ok=True)
+        return {"deleted": True, "id": crash_id}
 
     return router

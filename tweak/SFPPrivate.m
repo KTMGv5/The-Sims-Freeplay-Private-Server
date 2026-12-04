@@ -23,11 +23,22 @@
 #import <GameKit/GameKit.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <execinfo.h>
+#import <fcntl.h>
+#import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <math.h>
 #import <pthread.h>
+#import <signal.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <string.h>
+#import <sys/sysctl.h>
+#import <sys/ucontext.h>
+#import <time.h>
+#import <unistd.h>
+
+#define SFP_TWEAK_VERSION "1.2.8"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -362,6 +373,450 @@ static BOOL SFPIsPlaytimeLocale(NSLocale *loc) {
 @end
 
 // ============================================================================
+// Async-Signal-Safe Crash Capture, Exception Logger & Auto-Upload Helpers
+// ============================================================================
+#define SFP_MAX_IMAGES 192
+#define SFP_BREADCRUMB_SLOTS 24
+#define SFP_BREADCRUMB_LEN 96
+#define SFP_CRASH_STACK_SIZE 32768
+
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    uint32_t slide;
+    char name[48];
+} SFPImageEntry;
+
+static SFPImageEntry sImageTable[SFP_MAX_IMAGES];
+static uint32_t sImageCount = 0;
+static char sCrashDirPath[512];
+static char sDeviceModel[64] = "unknown";
+static char sIOSVersion[32] = "";
+static char sAppVersion[32] = "";
+static char sCrashMetaHeader[1024];
+static char sBreadcrumbs[SFP_BREADCRUMB_SLOTS][SFP_BREADCRUMB_LEN];
+static volatile int sBreadcrumbSeq = 0;
+static volatile sig_atomic_t sInCrashHandler = 0;
+static uint8_t sCrashAltStack[SFP_CRASH_STACK_SIZE];
+static NSUncaughtExceptionHandler *sPrevExceptionHandler = NULL;
+static BOOL sCrashHandlersInstalled = NO;
+
+static void SFPRecordBreadcrumbC(const char *tag, const char *detail) {
+    unsigned int seq = (unsigned int)__sync_fetch_and_add(&sBreadcrumbSeq, 1);
+    unsigned int idx = seq % (unsigned int)SFP_BREADCRUMB_SLOTS;
+    char *slot = sBreadcrumbs[idx];
+    size_t pos = 0;
+    if (tag) {
+        for (size_t i = 0; tag[i] && pos < 16; i++) {
+            slot[pos++] = tag[i];
+        }
+    }
+    if (pos + 2 < SFP_BREADCRUMB_LEN) {
+        slot[pos++] = ':';
+        slot[pos++] = ' ';
+    }
+    if (detail) {
+        for (size_t i = 0; detail[i] && pos < SFP_BREADCRUMB_LEN - 1; i++) {
+            char c = detail[i];
+            slot[pos++] = (c == '\n' || c == '\r') ? ' ' : c;
+        }
+    }
+    slot[pos] = '\0';
+}
+
+static void sfp_write_raw(int fd, const char *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = write(fd, buf + sent, len - sent);
+        if (n <= 0) break;
+        sent += (size_t)n;
+    }
+}
+
+static void sfp_write_str(int fd, const char *s) {
+    if (!s) return;
+    size_t len = 0;
+    while (s[len]) len++;
+    sfp_write_raw(fd, s, len);
+}
+
+static void sfp_write_hex32(int fd, uint32_t v) {
+    static const char kHex[] = "0123456789abcdef";
+    char buf[10];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (int i = 7; i >= 0; i--) {
+        buf[2 + i] = kHex[v & 0xFU];
+        v >>= 4;
+    }
+    sfp_write_raw(fd, buf, 10);
+}
+
+static void sfp_write_u32(int fd, uint32_t v) {
+    char tmp[16];
+    int n = 0;
+    if (v == 0) {
+        sfp_write_raw(fd, "0", 1);
+        return;
+    }
+    while (v > 0 && n < 15) {
+        tmp[n++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    }
+    char out[16];
+    for (int i = 0; i < n; i++) {
+        out[i] = tmp[n - 1 - i];
+    }
+    sfp_write_raw(fd, out, (size_t)n);
+}
+
+static void sfp_write_i32(int fd, int v) {
+    if (v < 0) {
+        sfp_write_raw(fd, "-", 1);
+        uint32_t uv = (uint32_t)(-(v + 1)) + 1U;
+        sfp_write_u32(fd, uv);
+    } else {
+        sfp_write_u32(fd, (uint32_t)v);
+    }
+}
+
+static const SFPImageEntry *sfp_find_image(uint32_t addr) {
+    for (uint32_t i = 0; i < sImageCount; i++) {
+        if (addr >= sImageTable[i].start && addr < sImageTable[i].end) {
+            return &sImageTable[i];
+        }
+    }
+    return NULL;
+}
+
+static void sfp_write_addr_sym(int fd, uint32_t addr) {
+    sfp_write_hex32(fd, addr);
+    const SFPImageEntry *img = sfp_find_image(addr);
+    if (img) {
+        uint32_t off = addr - img->start;
+        uint32_t unslid = addr - img->slide;
+        sfp_write_str(fd, " ");
+        sfp_write_str(fd, img->name);
+        sfp_write_str(fd, " + ");
+        sfp_write_hex32(fd, off);
+        sfp_write_str(fd, " (unslid ");
+        sfp_write_hex32(fd, unslid);
+        sfp_write_str(fd, ")");
+    }
+}
+
+static const char *sfp_signal_name(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGBUS:  return "SIGBUS";
+        case SIGABRT: return "SIGABRT";
+        case SIGILL:  return "SIGILL";
+        case SIGFPE:  return "SIGFPE";
+        case SIGTRAP: return "SIGTRAP";
+        default:      return "SIGNAL";
+    }
+}
+
+static void sfp_write_breadcrumbs(int fd) {
+    sfp_write_str(fd, "\n--- BREADCRUMBS ---\n");
+    unsigned int total = (unsigned int)sBreadcrumbSeq;
+    unsigned int start = (total > (unsigned int)SFP_BREADCRUMB_SLOTS)
+        ? (total - (unsigned int)SFP_BREADCRUMB_SLOTS)
+        : 0U;
+    for (unsigned int seq = start; seq < total; seq++) {
+        const char *msg = sBreadcrumbs[seq % (unsigned int)SFP_BREADCRUMB_SLOTS];
+        if (msg[0]) {
+            sfp_write_str(fd, "[");
+            sfp_write_u32(fd, seq);
+            sfp_write_str(fd, "] ");
+            sfp_write_str(fd, msg);
+            sfp_write_str(fd, "\n");
+        }
+    }
+}
+
+static size_t sfp_append_u32_buf(char *dst, size_t pos, size_t maxLen, uint32_t v) {
+    char tmp[16];
+    int n = 0;
+    if (v == 0) {
+        if (pos + 1 < maxLen) dst[pos++] = '0';
+        return pos;
+    }
+    while (v > 0 && n < 15) {
+        tmp[n++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    }
+    for (int i = 0; i < n && pos + 1 < maxLen; i++) {
+        dst[pos++] = tmp[n - 1 - i];
+    }
+    return pos;
+}
+
+static size_t sfp_append_str_buf(char *dst, size_t pos, size_t maxLen, const char *s) {
+    if (!s) return pos;
+    while (*s && pos + 1 < maxLen) {
+        dst[pos++] = *s++;
+    }
+    return pos;
+}
+
+static void sfp_signal_handler(int sig, siginfo_t *info, void *uctx) {
+    if (sInCrashHandler) {
+        signal(sig, SIG_DFL);
+        kill(getpid(), sig);
+        return;
+    }
+    sInCrashHandler = 1;
+
+    if (sCrashDirPath[0]) {
+        char path[576];
+        size_t pos = 0;
+        pos = sfp_append_str_buf(path, pos, sizeof(path), sCrashDirPath);
+        pos = sfp_append_str_buf(path, pos, sizeof(path), "/crash_");
+        pos = sfp_append_u32_buf(path, pos, sizeof(path), (uint32_t)time(NULL));
+        pos = sfp_append_str_buf(path, pos, sizeof(path), "_sig");
+        pos = sfp_append_u32_buf(path, pos, sizeof(path), (uint32_t)(sig >= 0 ? sig : 0));
+        pos = sfp_append_str_buf(path, pos, sizeof(path), ".txt");
+        path[pos] = '\0';
+
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            sfp_write_str(fd, sCrashMetaHeader);
+            sfp_write_str(fd, "Crash-Time-Unix: ");
+            sfp_write_u32(fd, (uint32_t)time(NULL));
+            sfp_write_str(fd, "\nException-Type: ");
+            sfp_write_str(fd, sfp_signal_name(sig));
+            sfp_write_str(fd, " (sig=");
+            sfp_write_i32(fd, sig);
+            sfp_write_str(fd, ")\n");
+            if (info) {
+                sfp_write_str(fd, "Signal-Code: ");
+                sfp_write_i32(fd, info->si_code);
+                sfp_write_str(fd, "\nFault-Address: ");
+                sfp_write_hex32(fd, (uint32_t)(uintptr_t)info->si_addr);
+                sfp_write_str(fd, "\n");
+            }
+
+#if defined(__arm__) && !defined(__arm64__)
+            if (uctx) {
+                ucontext_t *uc = (ucontext_t *)uctx;
+                if (uc->uc_mcontext) {
+                    sfp_write_str(fd, "\n--- ARMv7 REGISTERS ---\n");
+                    sfp_write_str(fd, "pc = ");
+                    sfp_write_addr_sym(fd, uc->uc_mcontext->__ss.__pc);
+                    sfp_write_str(fd, "\nlr = ");
+                    sfp_write_addr_sym(fd, uc->uc_mcontext->__ss.__lr);
+                    sfp_write_str(fd, "\nsp = ");
+                    sfp_write_hex32(fd, uc->uc_mcontext->__ss.__sp);
+                    sfp_write_str(fd, "  cpsr = ");
+                    sfp_write_hex32(fd, uc->uc_mcontext->__ss.__cpsr);
+                    sfp_write_str(fd, "\nes.exc = ");
+                    sfp_write_hex32(fd, uc->uc_mcontext->__es.__exception);
+                    sfp_write_str(fd, "  fsr = ");
+                    sfp_write_hex32(fd, uc->uc_mcontext->__es.__fsr);
+                    sfp_write_str(fd, "  far = ");
+                    sfp_write_hex32(fd, uc->uc_mcontext->__es.__far);
+                    sfp_write_str(fd, "\n");
+                    for (int r = 0; r < 13; r++) {
+                        sfp_write_str(fd, "r");
+                        sfp_write_u32(fd, (uint32_t)r);
+                        sfp_write_str(fd, (r < 10) ? "  = " : " = ");
+                        sfp_write_hex32(fd, uc->uc_mcontext->__ss.__r[r]);
+                        sfp_write_str(fd, ((r % 3) == 2 || r == 12) ? "\n" : "  ");
+                    }
+                }
+            }
+#endif
+
+            sfp_write_str(fd, "\n--- CRASHING THREAD BACKTRACE ---\n");
+            void *frames[48];
+            int frameCount = backtrace(frames, 48);
+            for (int i = 0; i < frameCount; i++) {
+                sfp_write_str(fd, "#");
+                sfp_write_u32(fd, (uint32_t)i);
+                sfp_write_str(fd, " ");
+                sfp_write_addr_sym(fd, (uint32_t)(uintptr_t)frames[i]);
+                sfp_write_str(fd, "\n");
+            }
+
+            sfp_write_breadcrumbs(fd);
+            close(fd);
+        }
+    }
+
+    signal(sig, SIG_DFL);
+    kill(getpid(), sig);
+}
+
+static void sfp_uncaught_exception_handler(NSException *exc) {
+    if (sCrashDirPath[0] && exc) {
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        NSMutableString *txt = [NSMutableString stringWithUTF8String:sCrashMetaHeader];
+        if (!txt) txt = [NSMutableString string];
+        [txt appendFormat:@"Crash-Time-Unix: %lu\n", (unsigned long)time(NULL)];
+        [txt appendFormat:@"Exception-Type: NSException (%@)\n", [exc name] ?: @"Unknown"];
+        [txt appendFormat:@"Reason: %@\n\n--- CALL STACK ---\n", [exc reason] ?: @"(none)"];
+
+        NSArray *addrs = [exc callStackReturnAddresses];
+        NSArray *syms = [exc callStackSymbols];
+        NSUInteger count = addrs.count;
+        for (NSUInteger i = 0; i < count; i++) {
+            uint32_t addr = (uint32_t)[[addrs objectAtIndex:i] unsignedLongValue];
+            const SFPImageEntry *img = sfp_find_image(addr);
+            NSString *sym = (i < syms.count) ? [syms objectAtIndex:i] : @"";
+            if (img) {
+                [txt appendFormat:@"#%lu 0x%08lx %s + 0x%08lx (unslid 0x%08lx) %@\n",
+                    (unsigned long)i, (unsigned long)addr, img->name,
+                    (unsigned long)(addr - img->start), (unsigned long)(addr - img->slide), sym];
+            } else {
+                [txt appendFormat:@"#%lu 0x%08lx %@\n", (unsigned long)i, (unsigned long)addr, sym];
+            }
+        }
+
+        [txt appendString:@"\n--- BREADCRUMBS ---\n"];
+        unsigned int total = (unsigned int)sBreadcrumbSeq;
+        unsigned int start = (total > (unsigned int)SFP_BREADCRUMB_SLOTS)
+            ? (total - (unsigned int)SFP_BREADCRUMB_SLOTS)
+            : 0U;
+        for (unsigned int seq = start; seq < total; seq++) {
+            const char *msg = sBreadcrumbs[seq % (unsigned int)SFP_BREADCRUMB_SLOTS];
+            if (msg[0]) {
+                [txt appendFormat:@"[%u] %s\n", seq, msg];
+            }
+        }
+
+        NSString *dirStr = [NSString stringWithUTF8String:sCrashDirPath];
+        NSString *filePath = [dirStr stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"exc_%lu.txt", (unsigned long)time(NULL)]];
+        [txt writeToFile:filePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [pool drain];
+    }
+    if (sPrevExceptionHandler) {
+        sPrevExceptionHandler(exc);
+    }
+}
+
+static void SFPInstallSignalAction(int sig) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sfp_signal_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(sig, &sa, NULL);
+}
+
+static void SFPVerifyCrashSignalHandlers(void) {
+    if (!sCrashHandlersInstalled) return;
+    static const int kSignals[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP };
+    for (size_t i = 0; i < sizeof(kSignals) / sizeof(kSignals[0]); i++) {
+        struct sigaction cur;
+        if (sigaction(kSignals[i], NULL, &cur) == 0) {
+            if (!(cur.sa_flags & SA_SIGINFO) || cur.sa_sigaction != sfp_signal_handler) {
+                SFPInstallSignalAction(kSignals[i]);
+            }
+        }
+    }
+}
+
+static void SFPSnapshotLoadedImages(void) {
+    uint32_t cnt = _dyld_image_count();
+    if (cnt > SFP_MAX_IMAGES) cnt = SFP_MAX_IMAGES;
+    sImageCount = 0;
+    for (uint32_t i = 0; i < cnt; i++) {
+        const struct mach_header *mh = _dyld_get_image_header(i);
+        if (!mh || mh->magic != MH_MAGIC) continue;
+        uint32_t textSize = (i == 0) ? 0x02000000U : 0x00100000U;
+        const uint8_t *cmdPtr = (const uint8_t *)(mh + 1);
+        uint32_t ncmds = mh->ncmds;
+        if (ncmds > 256) ncmds = 256;
+        for (uint32_t c = 0; c < ncmds; c++) {
+            const struct load_command *lc = (const struct load_command *)cmdPtr;
+            if (lc->cmdsize < sizeof(struct load_command)) break;
+            if (lc->cmd == LC_SEGMENT && lc->cmdsize >= sizeof(struct segment_command)) {
+                const struct segment_command *seg = (const struct segment_command *)lc;
+                const char *sn = seg->segname;
+                if (sn[0] == '_' && sn[1] == '_' && sn[2] == 'T' && sn[3] == 'E' &&
+                    sn[4] == 'X' && sn[5] == 'T' && sn[6] == '\0' && seg->vmsize > 0) {
+                    textSize = seg->vmsize;
+                    break;
+                }
+            }
+            cmdPtr += lc->cmdsize;
+        }
+        SFPImageEntry *ent = &sImageTable[sImageCount++];
+        ent->start = (uint32_t)(uintptr_t)mh;
+        ent->end = ent->start + textSize;
+        ent->slide = (uint32_t)_dyld_get_image_vmaddr_slide(i);
+        const char *full = _dyld_get_image_name(i);
+        const char *base = full ? strrchr(full, '/') : NULL;
+        const char *shortName = base ? (base + 1) : (full ? full : "?");
+        strncpy(ent->name, shortName, sizeof(ent->name) - 1);
+        ent->name[sizeof(ent->name) - 1] = '\0';
+    }
+}
+
+static void SFPInstallCrashHandlers(void) {
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/sfp_crashes"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    const char *dirCStr = [dir UTF8String];
+    if (dirCStr) {
+        strncpy(sCrashDirPath, dirCStr, sizeof(sCrashDirPath) - 1);
+        sCrashDirPath[sizeof(sCrashDirPath) - 1] = '\0';
+    }
+
+    size_t msz = sizeof(sDeviceModel) - 1;
+    if (sysctlbyname("hw.machine", sDeviceModel, &msz, NULL, 0) != 0 || msz == 0) {
+        strncpy(sDeviceModel, "unknown", sizeof(sDeviceModel) - 1);
+    } else {
+        sDeviceModel[msz] = '\0';
+    }
+
+    NSString *iosVer = [[UIDevice currentDevice] systemVersion] ?: @"";
+    strncpy(sIOSVersion, [iosVer UTF8String] ?: "", sizeof(sIOSVersion) - 1);
+    sIOSVersion[sizeof(sIOSVersion) - 1] = '\0';
+
+    NSBundle *mb = [NSBundle mainBundle];
+    NSString *appVer = [[mb infoDictionary] objectForKey:@"CFBundleShortVersionString"]
+        ?: [[mb infoDictionary] objectForKey:@"CFBundleVersion"]
+        ?: @"5.26.1";
+    strncpy(sAppVersion, [appVer UTF8String] ?: "5.26.1", sizeof(sAppVersion) - 1);
+    sAppVersion[sizeof(sAppVersion) - 1] = '\0';
+
+    SFPSnapshotLoadedImages();
+    uint32_t mainBase = (sImageCount > 0) ? sImageTable[0].start : 0;
+    uint32_t mainSlide = (sImageCount > 0) ? sImageTable[0].slide : 0;
+    uint32_t tweakBase = 0, tweakSlide = 0;
+    for (uint32_t i = 0; i < sImageCount; i++) {
+        if (strstr(sImageTable[i].name, "SFPPrivate") != NULL) {
+            tweakBase = sImageTable[i].start;
+            tweakSlide = sImageTable[i].slide;
+            break;
+        }
+    }
+
+    snprintf(sCrashMetaHeader, sizeof(sCrashMetaHeader),
+        "SFPPrivate Crash Report\nTweak: %s\nApp: %s\nDevice: %s\niOS: %s\nMain-Base: 0x%08lx (slide 0x%08lx)\nTweak-Base: 0x%08lx (slide 0x%08lx)\n",
+        SFP_TWEAK_VERSION, sAppVersion, sDeviceModel, sIOSVersion,
+        (unsigned long)mainBase, (unsigned long)mainSlide,
+        (unsigned long)tweakBase, (unsigned long)tweakSlide);
+
+    stack_t altStack;
+    altStack.ss_sp = sCrashAltStack;
+    altStack.ss_size = sizeof(sCrashAltStack);
+    altStack.ss_flags = 0;
+    sigaltstack(&altStack, NULL);
+
+    static const int kSignals[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE, SIGTRAP };
+    for (size_t i = 0; i < sizeof(kSignals) / sizeof(kSignals[0]); i++) {
+        SFPInstallSignalAction(kSignals[i]);
+    }
+    sCrashHandlersInstalled = YES;
+
+    sPrevExceptionHandler = NSGetUncaughtExceptionHandler();
+    NSSetUncaughtExceptionHandler(&sfp_uncaught_exception_handler);
+}
+
+// ============================================================================
 // Central Private Server Session, Playtime Heartbeat, Store & HUD Manager
 // ============================================================================
 typedef void (^SFPJSONCallback)(NSDictionary *json, NSError *error);
@@ -443,6 +898,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)updateHUDPill;
 - (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError;
 - (void)hideHUDPill;
+- (void)uploadPendingCrashReports;
 @end
 
 // ============================================================================
@@ -1370,10 +1826,163 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     }];
 }
 
+- (void)uploadNextCrashItemAtIndex:(NSUInteger)idx items:(NSArray *)items uploadedCount:(NSInteger)uploadedCount {
+    if (idx >= items.count) {
+        if (uploadedCount > 0) {
+            [self setHUDStatus:[NSString stringWithFormat:@"Sent %ld crash log%s",
+                                (long)uploadedCount, uploadedCount == 1 ? "" : "s"]
+                      duration:3.0
+                       isError:NO];
+        }
+        return;
+    }
+
+    NSDictionary *item = [items objectAtIndex:idx];
+    NSString *path = [item objectForKey:@"path"];
+    NSString *filename = [item objectForKey:@"filename"] ?: @"crash.txt";
+    NSString *source = [item objectForKey:@"source"] ?: @"signal";
+
+    NSData *rawData = [NSData dataWithContentsOfFile:path];
+    if (!rawData || rawData.length == 0) {
+        if (![source isEqualToString:@"apple_ips"]) {
+            [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        }
+        [self uploadNextCrashItemAtIndex:(idx + 1) items:items uploadedCount:uploadedCount];
+        return;
+    }
+
+    NSUInteger maxBytes = 524288;
+    NSData *slice = (rawData.length > maxBytes)
+        ? [rawData subdataWithRange:NSMakeRange(0, maxBytes)]
+        : rawData;
+    NSString *reportText = [[[NSString alloc] initWithData:slice encoding:NSUTF8StringEncoding] autorelease];
+    if (!reportText) {
+        reportText = [[[NSString alloc] initWithData:slice encoding:NSISOLatin1StringEncoding] autorelease];
+    }
+    if (!reportText || reportText.length == 0) {
+        if (![source isEqualToString:@"apple_ips"]) {
+            [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        }
+        [self uploadNextCrashItemAtIndex:(idx + 1) items:items uploadedCount:uploadedCount];
+        return;
+    }
+
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    NSDate *mtime = [attrs objectForKey:NSFileModificationDate];
+    NSString *crashedAt = mtime ? [NSString stringWithFormat:@"%.0f", [mtime timeIntervalSince1970]] : @"";
+    NSString *sigStr = @"";
+    NSRange sigRange = [reportText rangeOfString:@"Exception-Type: "];
+    if (sigRange.location != NSNotFound) {
+        NSUInteger lineStart = sigRange.location + sigRange.length;
+        NSRange lineEnd = [reportText rangeOfString:@"\n" options:0 range:NSMakeRange(lineStart, reportText.length - lineStart)];
+        if (lineEnd.location != NSNotFound && lineEnd.location > lineStart) {
+            sigStr = [reportText substringWithRange:NSMakeRange(lineStart, MIN((NSUInteger)64, lineEnd.location - lineStart))];
+        }
+    }
+
+    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+        source, @"source",
+        filename, @"filename",
+        [NSString stringWithUTF8String:sDeviceModel], @"device_model",
+        [NSString stringWithUTF8String:sIOSVersion], @"ios_version",
+        @SFP_TWEAK_VERSION, @"tweak_version",
+        [NSString stringWithUTF8String:sAppVersion], @"app_version",
+        sigStr, @"signal",
+        crashedAt, @"crashed_at",
+        reportText, @"report",
+        nil];
+
+    [self requestPath:@"/private/crash-report" method:@"POST" body:payload completion:^(NSDictionary *json, NSError *err) {
+        NSInteger nextUploaded = uploadedCount;
+        if (!err && [json objectForKey:@"ok"] && [[json objectForKey:@"ok"] boolValue]) {
+            if (![source isEqualToString:@"apple_ips"]) {
+                [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+            } else {
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                NSMutableArray *sent = [NSMutableArray arrayWithArray:([ud arrayForKey:@"sfp_uploaded_apple_crashes"] ?: [NSArray array])];
+                if (![sent containsObject:filename]) {
+                    [sent addObject:filename];
+                    while (sent.count > 50) {
+                        [sent removeObjectAtIndex:0];
+                    }
+                    [ud setObject:sent forKey:@"sfp_uploaded_apple_crashes"];
+                    [ud synchronize];
+                }
+            }
+            if (![[json objectForKey:@"duplicate"] boolValue]) {
+                nextUploaded++;
+            }
+        }
+        [self uploadNextCrashItemAtIndex:(idx + 1) items:items uploadedCount:nextUploaded];
+    }];
+}
+
+- (void)uploadPendingCrashReports {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *queue = [NSMutableArray array];
+
+    // 1. Tweak's own signal / uncaught-exception logs
+    if (sCrashDirPath[0]) {
+        NSString *crashDir = [NSString stringWithUTF8String:sCrashDirPath];
+        NSArray *files = [fm contentsOfDirectoryAtPath:crashDir error:nil];
+        NSArray *sorted = [files sortedArrayUsingSelector:@selector(compare:)];
+        for (NSString *fn in sorted) {
+            if (![fn hasSuffix:@".txt"]) continue;
+            NSString *src = [fn hasPrefix:@"exc_"] ? @"exception" : @"signal";
+            [queue addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                [crashDir stringByAppendingPathComponent:fn], @"path",
+                fn, @"filename",
+                src, @"source",
+                nil]];
+            if (queue.count >= 10) break;
+        }
+    }
+
+    // 2. Opportunistically collect recent Apple ReportCrash logs if readable
+    NSString *appleCrashDir = @"/var/mobile/Library/Logs/CrashReporter";
+    NSArray *appleFiles = [fm contentsOfDirectoryAtPath:appleCrashDir error:nil];
+    if (appleFiles && appleFiles.count > 0) {
+        NSArray *alreadySent = [[NSUserDefaults standardUserDefaults] arrayForKey:@"sfp_uploaded_apple_crashes"] ?: [NSArray array];
+        NSSet *sentSet = [NSSet setWithArray:alreadySent];
+        NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+        NSMutableArray *candidates = [NSMutableArray array];
+        for (NSString *fn in appleFiles) {
+            if (![fn hasPrefix:@"SIMS3_UNIVERSAL"]) continue;
+            if ([fn rangeOfString:@".synced"].location != NSNotFound) continue;
+            if (![fn hasSuffix:@".ips"] && ![fn hasSuffix:@".crash"] && ![fn hasSuffix:@".plist"]) continue;
+            if ([sentSet containsObject:fn]) continue;
+            NSString *fullPath = [appleCrashDir stringByAppendingPathComponent:fn];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:fullPath error:nil];
+            NSDate *mtime = [attrs objectForKey:NSFileModificationDate];
+            if (!mtime || (now - [mtime timeIntervalSince1970]) > (7.0 * 86400.0)) continue;
+            [candidates addObject:[NSDictionary dictionaryWithObjectsAndKeys:
+                fullPath, @"path",
+                fn, @"filename",
+                @"apple_ips", @"source",
+                [NSNumber numberWithDouble:[mtime timeIntervalSince1970]], @"mtime",
+                nil]];
+        }
+        [candidates sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            return [[b objectForKey:@"mtime"] compare:[a objectForKey:@"mtime"]];
+        }];
+        NSUInteger added = 0;
+        for (NSDictionary *c in candidates) {
+            [queue addObject:c];
+            if (++added >= 3) break;
+        }
+    }
+
+    if (queue.count > 0) {
+        [self uploadNextCrashItemAtIndex:0 items:queue uploadedCount:0];
+    }
+}
+
 // ============================================================================
 // Lifecycle & Floating HUD Pill
 // ============================================================================
 - (void)onAppDidBecomeActive {
+    SFPRecordBreadcrumbC("life", "didBecomeActive");
+    SFPVerifyCrashSignalHandlers();
     if (!_heartbeatTimer) {
         _heartbeatTimer = [[NSTimer scheduledTimerWithTimeInterval:60.0
                                                             target:self
@@ -1384,12 +1993,20 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     if ([self isLoggedIn]) {
         [self refreshProfileWithCompletion:nil];
     }
+    static BOOL sCrashUploadStarted = NO;
+    if (!sCrashUploadStarted) {
+        sCrashUploadStarted = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self uploadPendingCrashReports];
+        });
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self ensureHUDPill];
     });
 }
 
 - (void)onAppDidEnterBackground {
+    SFPRecordBreadcrumbC("life", "didEnterBackground");
     [_heartbeatTimer invalidate];
     [_heartbeatTimer release];
     _heartbeatTimer = nil;
@@ -2223,6 +2840,7 @@ static unsigned long sCurrentDLHighWater = 0;
 
 static void SFPPostHUDStatusC(const char *cstr, double duration, BOOL isError) {
     if (!cstr || !cstr[0]) return;
+    SFPRecordBreadcrumbC("hud", cstr);
     char *copy = strdup(cstr);
     if (!copy) return;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -2250,6 +2868,7 @@ static CFReadStreamRef sfp_CFReadStreamCreateForHTTPRequest(CFAllocatorRef alloc
             if (pathCF) {
                 char pathBuf[512];
                 if (CFStringGetCString(pathCF, pathBuf, sizeof(pathBuf), kCFStringEncodingUTF8)) {
+                    SFPRecordBreadcrumbC("http", pathBuf);
                     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
                     size_t plen = strlen(pathBuf);
                     if (strstr(pathBuf, "/fm-0036/manifest") != NULL) {
@@ -2369,7 +2988,10 @@ static void SFPPrivateInitialize(void) {
     sSFPLaunchTime = CFAbsoluteTimeGetCurrent();
     sSFPIsLegacyIOS6 = ([[[UIDevice currentDevice] systemVersion] floatValue] < 7.0f);
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
-    NSLog(@"[SFPPrivate] Initializing Private Server Tweak inside %@ (iOS6=%d)", bid, (int)sSFPIsLegacyIOS6);
+    SFPInstallCrashHandlers();
+    SFPRecordBreadcrumbC("init", [bid UTF8String] ?: "app");
+    NSLog(@"[SFPPrivate] Initializing Private Server Tweak v%s inside %@ (iOS6=%d)",
+          SFP_TWEAK_VERSION, bid, (int)sSFPIsLegacyIOS6);
 
     if (sSFPIsLegacyIOS6) {
         Class appDelCls = objc_getClass("AppDelegate");

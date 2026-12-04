@@ -130,10 +130,15 @@ class ServerSettings(BaseSettings):
     def tweak_dir(self) -> Path:
         return self.data_dir / "tweak"
 
+    @property
+    def crashes_dir(self) -> Path:
+        return self.data_dir / "crashes"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "saves").mkdir(parents=True, exist_ok=True)
         self.tweak_dir.mkdir(parents=True, exist_ok=True)
+        self.crashes_dir.mkdir(parents=True, exist_ok=True)
         self.assets_dir.mkdir(parents=True, exist_ok=True)
         (self.assets_dir / "fm-0036").mkdir(parents=True, exist_ok=True)
         (self.assets_dir / "skumasset" / "gameasset").mkdir(parents=True, exist_ok=True)
