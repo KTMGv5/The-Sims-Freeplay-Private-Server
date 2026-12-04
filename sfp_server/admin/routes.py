@@ -12,13 +12,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from sfp_server import __version__
 from sfp_server.config import GAME_DOMAINS, ServerSettings
 from sfp_server.storage import ServerStorage
+from sfp_server.ui_compat import apply_ui_classes
 from sfp_server.vpn.routes import require_local_access
 
 _UI_HTML_PATH = Path(__file__).resolve().parent / "ui.html"
@@ -195,16 +196,23 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
 
     @router.get("/admin", response_class=HTMLResponse)
     @router.get("/admin/", response_class=HTMLResponse)
-    async def admin_dashboard() -> HTMLResponse:
+    async def admin_dashboard(request: Request, ui: str | None = None) -> HTMLResponse:
         if not _UI_HTML_PATH.is_file():
             return HTMLResponse("<h1>Admin UI missing</h1>", status_code=500)
-        return HTMLResponse(_UI_HTML_PATH.read_text(encoding="utf-8"))
+        ua = request.headers.get("user-agent", "")
+        return HTMLResponse(apply_ui_classes(_UI_HTML_PATH.read_text(encoding="utf-8"), ua, ui))
 
     @router.get("/admin/status")
     async def admin_status() -> dict[str, Any]:
         fm_dir = cfg.assets_dir / "fm-0036"
         packs = sorted(p.name for p in fm_dir.glob("*.bin")) if fm_dir.exists() else []
         manifests = sorted(p.name for p in fm_dir.glob("manifest_*")) if fm_dir.exists() else []
+        crash_reports_count = 0
+        if cfg.crashes_dir.is_dir():
+            crash_reports_count = sum(
+                1 for p in cfg.crashes_dir.iterdir()
+                if p.is_file() and _SAFE_CRASH_ID_RE.match(p.name)
+            )
         stock_status = [
             {
                 **entry,
@@ -228,6 +236,8 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
             "playtime_points_per_usd": cfg.playtime_points_per_usd,
             "playtime_starter_points": cfg.playtime_starter_points,
             "tweak_deb_ready": (cfg.tweak_dir / "sfp-private.deb").is_file(),
+            "android_apk_ready": (cfg.data_dir / "android" / "sfp-v119-private.apk").is_file(),
+            "crash_reports_count": crash_reports_count,
             "assets_dir": str(cfg.assets_dir),
             "installed_packs": packs,
             "installed_manifests": manifests,

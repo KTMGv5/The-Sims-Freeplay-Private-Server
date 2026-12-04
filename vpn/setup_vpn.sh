@@ -61,23 +61,100 @@ if [ -n "${SUDO_USER:-}" ] && id "$SUDO_USER" >/dev/null 2>&1; then
   chown -R "$SUDO_USER:$SUDO_USER" "$PROJECT_ROOT/data/vpn" || true
 fi
 
-# 3. Render /etc/ipsec.conf, /etc/ipsec.secrets, /etc/xl2tpd/xl2tpd.conf, /etc/ppp/options.xl2tpd, /etc/ppp/chap-secrets
-echo "[3/5] Writing strongSwan & xl2tpd configs from $CFG_JSON..."
+# 3. Ensure IKEv2 server certificate signed by SFP Private CA exists for Android .sswan profiles
+echo "[3/5] Writing strongSwan (L2TP + IKEv2) & xl2tpd configs from $CFG_JSON..."
+"$PROJECT_ROOT/.venv/bin/python" - "$PROJECT_ROOT" "$CFG_JSON" <<'PY'
+import datetime
+import ipaddress
+import json
+import os
+import sys
+from pathlib import Path
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from sfp_server.tls.ca import CertificateAuthority
+
+project_root = Path(sys.argv[1])
+cfg = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+public_host = str(cfg.get("public_host") or "").strip().split(":")[0]
+lan_ip = str(cfg.get("lan_ip") or "192.168.1.100").strip()
+vpn_id = public_host or lan_ip
+
+ca = CertificateAuthority(project_root / "certs")
+ca_cert_path, ca_key_path = ca.ensure_ca()
+ca_cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
+ca_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
+
+key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+san_entries = []
+seen_san = set()
+for host in (vpn_id, public_host, lan_ip):
+    h = (host or "").strip()
+    if not h or h in seen_san:
+        continue
+    seen_san.add(h)
+    try:
+        ip_obj = ipaddress.ip_address(h)
+        san_entries.append(x509.IPAddress(ip_obj))
+        # Android strongSwan also matches raw IPv4 string as DNS/FQDN id in some versions
+        san_entries.append(x509.DNSName(h))
+    except ValueError:
+        san_entries.append(x509.DNSName(h))
+
+now = datetime.datetime.now(datetime.timezone.utc)
+srv_cert = (
+    x509.CertificateBuilder()
+    .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, vpn_id)]))
+    .issuer_name(ca_cert.subject)
+    .public_key(key.public_key())
+    .serial_number(x509.random_serial_number())
+    .not_valid_before(now - datetime.timedelta(days=1))
+    .not_valid_after(now + datetime.timedelta(days=3650))
+    .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+    .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+    .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+    .sign(ca_key, hashes.SHA256())
+)
+
+for d in ("/etc/ipsec.d/cacerts", "/etc/ipsec.d/certs", "/etc/ipsec.d/private"):
+    Path(d).mkdir(parents=True, exist_ok=True)
+Path("/etc/ipsec.d/cacerts/sfp-ca.crt").write_bytes(ca_cert_path.read_bytes())
+Path("/etc/ipsec.d/certs/sfp-vpn-server.crt").write_bytes(
+    srv_cert.public_bytes(serialization.Encoding.PEM)
+)
+key_dest = Path("/etc/ipsec.d/private/sfp-vpn-server.key")
+key_dest.write_bytes(
+    key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+)
+os.chmod(key_dest, 0o600)
+print(f"Refreshed IKEv2 server cert for SANs: {sorted(seen_san)}")
+PY
+
 python3 - "$CFG_JSON" <<'PY'
 import json, os, sys
 from pathlib import Path
 
 cfg = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 psk = str(cfg["psk"])
+public_host = str(cfg.get("public_host") or "").strip().split(":")[0]
+lan_ip = str(cfg.get("lan_ip") or "192.168.1.100").strip()
+vpn_id = public_host or lan_ip
 local_ip = str(cfg.get("vpn_local_ip") or "10.10.20.1")
 pool_start = str(cfg.get("vpn_pool_start") or "10.10.20.10")
 pool_end = str(cfg.get("vpn_pool_end") or "10.10.20.200")
-dns1 = str(cfg.get("dns_primary") or cfg.get("lan_ip") or "192.168.1.100")
+dns1 = str(cfg.get("dns_primary") or lan_ip or "192.168.1.100")
 dns2 = str(cfg.get("dns_secondary") or "1.1.1.1")
 users = cfg.get("users") or []
 
-# /etc/ipsec.conf — IKEv1 transport mode tuned for iOS 6.1.6, iOS 8.4.1, macOS, and Windows
-ipsec_conf = """# Managed by Sims FreePlay Private Server (vpn/setup_vpn.sh)
+# /etc/ipsec.conf — L2TP/IPSec PSK (iOS 6/8, legacy Android) + IKEv2 PSK (Android 12+) + IKEv2 EAP (strongSwan .sswan)
+ipsec_conf = f"""# Managed by Sims FreePlay Private Server (vpn/setup_vpn.sh)
 config setup
   uniqueids=no
   charondebug="ike 1, knl 1, cfg 0"
@@ -99,12 +176,64 @@ conn sfp-l2tp
   keylife=12h
   ike=aes256-sha256-modp2048,aes256-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024
   esp=aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1
+
+conn sfp-ikev2-psk
+  auto=add
+  keyexchange=ikev2
+  authby=secret
+  left=%defaultroute
+  leftid={vpn_id}
+  leftsubnet=0.0.0.0/0
+  right=%any
+  rightid=%any
+  rightsourceip=10.10.20.201-10.10.20.240
+  rightdns={dns1},{dns2}
+  dpddelay=60
+  dpdtimeout=300
+  dpdaction=clear
+  ikelifetime=24h
+  keylife=12h
+  ike=aes256-sha256-modp2048,aes128-sha256-modp2048,aes256gcm16-prfsha256-ecp256,aes128gcm16-prfsha256-ecp256,aes256-sha1-modp2048!
+  esp=aes256-sha256,aes128-sha256,aes256gcm16,aes128gcm16,aes256-sha1!
+
+conn sfp-ikev2-eap
+  auto=add
+  keyexchange=ikev2
+  left=%defaultroute
+  leftid={vpn_id}
+  leftauth=pubkey
+  leftcert=sfp-vpn-server.crt
+  leftsendcert=always
+  leftsubnet=0.0.0.0/0
+  right=%any
+  rightid=%any
+  rightauth=eap-mschapv2
+  eap_identity=%identity
+  rightsourceip=10.10.20.201-10.10.20.240
+  rightdns={dns1},{dns2}
+  dpddelay=60
+  dpdtimeout=300
+  dpdaction=clear
+  ikelifetime=24h
+  keylife=12h
+  ike=aes256-sha256-modp2048,aes128-sha256-modp2048,aes256gcm16-prfsha256-ecp256,aes128gcm16-prfsha256-ecp256,aes256-sha1-modp2048!
+  esp=aes256-sha256,aes128-sha256,aes256gcm16,aes128gcm16,aes256-sha1!
 """
 Path("/etc/ipsec.conf").write_text(ipsec_conf, encoding="utf-8")
 
 # /etc/ipsec.secrets
+sec_lines = [
+    "# Managed by SFP VPN",
+    f': PSK "{psk}"',
+    ": RSA sfp-vpn-server.key",
+]
+for u in users:
+    uname = str(u.get("username", "")).strip()
+    pw = str(u.get("password", "")).strip()
+    if uname and pw:
+        sec_lines.append(f'"{uname}" : EAP "{pw}"')
 secrets_path = Path("/etc/ipsec.secrets")
-secrets_path.write_text(f'# Managed by SFP VPN\n: PSK "{psk}"\n', encoding="utf-8")
+secrets_path.write_text("\n".join(sec_lines) + "\n", encoding="utf-8")
 os.chmod(secrets_path, 0o600)
 
 # /etc/xl2tpd/xl2tpd.conf (note: xl2tpd uses ';' for comments, not '#')
@@ -210,6 +339,7 @@ if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ufw allow 4500/udp comment "SFP IPSec NAT-T" >/dev/null || true
   ufw allow from "$VPN_SUBNET" to any comment "SFP VPN clients -> local server" >/dev/null || true
   ufw route allow in on ppp+ out on "$WAN_IFACE" comment "SFP VPN internet NAT" >/dev/null || true
+  ufw route allow from "$VPN_SUBNET" out on "$WAN_IFACE" comment "SFP IKEv2 VPN internet NAT" >/dev/null || true
 fi
 
 # 5. Start & enable strongSwan + xl2tpd cleanly

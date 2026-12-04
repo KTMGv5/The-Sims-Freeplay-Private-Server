@@ -31,12 +31,13 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from sfp_server.config import PROJECT_ROOT, ServerSettings
 from sfp_server.storage import ServerStorage
 from sfp_server.tls.ca import CertificateAuthority
+from sfp_server.ui_compat import apply_ui_classes
 
 logger = logging.getLogger("sfp.vpn")
 
@@ -253,6 +254,8 @@ def get_vpn_runtime_status(cfg: ServerSettings) -> dict[str, Any]:
         "running": running,
         "running_as_root": os.geteuid() == 0,
         "ip_forward": ip_forward,
+        "ikev2_supported": True,
+        "android_apk_ready": (cfg.data_dir / "android" / "sfp-v119-private.apk").is_file(),
         "ipsec": ipsec_svc,
         "xl2tpd": l2tp_svc,
         "active_clients": active_clients,
@@ -401,6 +404,73 @@ def build_ios_vpn_mobileconfig(
     return xml.encode("utf-8")
 
 
+def build_android_sswan_profile(
+    *,
+    server_host: str,
+    username: str,
+    ca_cert_der: bytes,
+) -> bytes:
+    """Build a strongSwan Android `.sswan` one-tap JSON profile (`ikev2-eap`)."""
+    host_only = server_host.strip().split(":", 1)[0]
+    prof_uuid = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"sfp.vpn.sswan.{host_only}.{username}"))
+    payload = {
+        "uuid": prof_uuid,
+        "name": f"Sims FreePlay VPN ({username})",
+        "type": "ikev2-eap",
+        "remote": {
+            "addr": host_only,
+            "id": host_only,
+            "cert": base64.b64encode(ca_cert_der).decode("ascii"),
+        },
+        "local": {
+            "eap_id": username,
+        },
+        "mtu": 1280,
+    }
+    return (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+
+
+def build_android_vpn_guide_text(
+    *,
+    server_host: str,
+    psk: str,
+    username: str,
+    password: str,
+    dns_primary: str,
+) -> str:
+    """Render a plain-text copy-pasteable Android VPN setup sheet."""
+    host_only = server_host.strip().split(":", 1)[0]
+    return "\n".join(
+        [
+            "=== Sims FreePlay Private Server — Android VPN Setup ===",
+            "",
+            "--- Method 1: Android 12–16+ Built-in VPN (Zero Extra Apps) ---",
+            "Settings -> Network & internet -> VPN -> +",
+            f"  Name             : Sims FreePlay Home VPN",
+            f"  Type             : IKEv2/IPSec PSK",
+            f"  Server address   : {host_only}",
+            f"  IPSec identifier : {host_only}",
+            f"  IPSec pre-shared : {psk}",
+            f"  DNS server       : {dns_primary} (if shown in Advanced)",
+            "",
+            "--- Method 2: strongSwan App (.sswan One-Tap, Android 5–16+) ---",
+            "Download sfp-vpn.sswan from the VPN Portal and open it with strongSwan VPN Client:",
+            f"  Server           : {host_only}",
+            f"  Username         : {username}",
+            f"  Password         : {password}",
+            "",
+            "--- Method 3: Legacy Android 4–11 Built-in VPN ---",
+            "Settings -> More / Wireless & networks -> VPN -> +",
+            f"  Type             : L2TP/IPSec PSK",
+            f"  Server address   : {host_only}",
+            f"  IPSec pre-shared : {psk}",
+            f"  Username         : {username}",
+            f"  Password         : {password}",
+            "",
+        ]
+    )
+
+
 class VpnConfigUpdateRequest(BaseModel):
     public_host: str | None = None
     lan_ip: str | None = None
@@ -437,8 +507,9 @@ def create_vpn_router(
 
     @router.get("/vpn", response_class=HTMLResponse)
     @router.get("/vpn/", response_class=HTMLResponse)
-    async def vpn_portal_page(request: Request) -> HTMLResponse:
-        return HTMLResponse(content=_read_portal_html())
+    async def vpn_portal_page(request: Request, ui: str | None = None) -> HTMLResponse:
+        ua = request.headers.get("user-agent", "")
+        return HTMLResponse(content=apply_ui_classes(_read_portal_html(), ua, ui))
 
     @router.get("/vpn/api/status")
     async def vpn_status(request: Request) -> Response:
@@ -696,5 +767,56 @@ def create_vpn_router(
                 "Cache-Control": "no-store",
             },
         )
+
+    @router.get("/vpn/android.sswan")
+    async def download_android_sswan_profile(
+        request: Request, user: str | None = None, use_lan: bool = False
+    ) -> Response:
+        with _VPN_CFG_LOCK:
+            vcfg = load_vpn_config(cfg, storage)
+        u = _resolve_profile_user(vcfg, user)
+        target_host = (
+            vcfg["lan_ip"]
+            if use_lan
+            else (vcfg.get("public_host") or vcfg.get("lan_ip") or detect_lan_ip())
+        )
+        await asyncio.to_thread(ca.ensure_ca)
+        ca_der = ca.ca_cert_der()
+        data = build_android_sswan_profile(
+            server_host=target_host,
+            username=u["username"],
+            ca_cert_der=ca_der,
+        )
+        safe_user = re.sub(r"[^A-Za-z0-9._-]", "_", u["username"])
+        fname = f"sfp-vpn-{safe_user}.sswan"
+        return Response(
+            content=data,
+            media_type="application/vnd.strongswan.profile",
+            headers={
+                "Content-Disposition": f'attachment; filename="{fname}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @router.get("/vpn/android-guide.txt")
+    async def download_android_vpn_guide(
+        request: Request, user: str | None = None, use_lan: bool = False
+    ) -> PlainTextResponse:
+        with _VPN_CFG_LOCK:
+            vcfg = load_vpn_config(cfg, storage)
+        u = _resolve_profile_user(vcfg, user)
+        target_host = (
+            vcfg["lan_ip"]
+            if use_lan
+            else (vcfg.get("public_host") or vcfg.get("lan_ip") or detect_lan_ip())
+        )
+        text = build_android_vpn_guide_text(
+            server_host=target_host,
+            psk=vcfg["psk"],
+            username=u["username"],
+            password=u["password"],
+            dns_primary=vcfg.get("dns_primary") or vcfg.get("lan_ip") or detect_lan_ip(),
+        )
+        return PlainTextResponse(content=text, headers={"Cache-Control": "no-store"})
 
     return router

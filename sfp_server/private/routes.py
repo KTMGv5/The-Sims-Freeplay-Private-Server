@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from sfp_server.config import ServerSettings, strip_host_port
 from sfp_server.private.catalog import resolve_product
 from sfp_server.storage import ServerStorage
+from sfp_server.ui_compat import UI_HEAD_BOOTSTRAP_SCRIPT, apply_ui_classes
 
 logger = logging.getLogger("sfp.private")
 
@@ -455,18 +456,26 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         }
 
     # ------------------------------------------------------------------
-    # Tweak (.deb / .dylib / .plist) Safari Setup Page & Direct Downloads
+    # Tweak & Device Setup Portal (/tweak, /install) & Artifact Downloads
     # ------------------------------------------------------------------
     @router.get("/tweak", response_class=HTMLResponse)
     @router.get("/tweak/", response_class=HTMLResponse)
     @router.get("/install", response_class=HTMLResponse)
-    async def tweak_setup_page(request: Request) -> HTMLResponse:
+    async def tweak_setup_page(request: Request, ui: str | None = None) -> HTMLResponse:
         deb_ready = False
         deb_kb = 0.0
         try:
             st = (cfg.tweak_dir / "sfp-private.deb").stat()
             deb_ready = True
             deb_kb = round(st.st_size / 1024, 1)
+        except OSError:
+            pass
+        apk_ready = False
+        apk_mb = 0.0
+        try:
+            apk_st = (cfg.data_dir / "android" / "sfp-v119-private.apk").stat()
+            apk_ready = True
+            apk_mb = round(apk_st.st_size / (1024 * 1024), 1)
         except OSError:
             pass
         host_only = strip_host_port(request.headers.get("host") or "") or "your-server-ip"
@@ -476,71 +485,136 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             if deb_ready
             else '<div class="warn">Tweak .deb not built yet — run <code>bash tweak/build.sh</code> on the server.</div>'
         )
+        apk_btn = (
+            f'<a class="btn green" href="/tweak/sfp-v119-private.apk">Download Android Patched APK ({apk_mb} MB)</a>'
+            if apk_ready
+            else '<div class="warn">Android APK not placed in <code>data/android/sfp-v119-private.apk</code> yet.</div>'
+        )
         page_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Sims FreePlay v5.26.1 Private Server Setup</title>
+{UI_HEAD_BOOTSTRAP_SCRIPT}
 <style>
-  body {{ margin:0; padding:18px; background:#0f172a; color:#f1f5f9; font-family:-apple-system,Helvetica,Arial,sans-serif; }}
-  .card {{ max-width:460px; margin:0 auto; background:#1e293b; border:1px solid #334155; border-radius:14px; padding:20px; }}
-  h1 {{ margin:0 0 6px; font-size:20px; color:#38bdf8; text-align:center; }}
-  p.sub {{ margin:0 0 18px; font-size:13px; color:#94a3b8; text-align:center; }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; padding:16px; background:#0f172a; color:#f1f5f9; font-family:-apple-system,Helvetica,Arial,sans-serif; font-size:14px; line-height:1.45; }}
+  .card {{ max-width:520px; margin:0 auto; background:#1e293b; border:1px solid #334155; border-radius:14px; padding:18px; }}
+  h1 {{ margin:0 0 4px; font-size:20px; color:#38bdf8; text-align:center; }}
+  p.sub {{ margin:0 0 14px; font-size:12.5px; color:#94a3b8; text-align:center; }}
+  .top-bar {{ overflow:hidden; margin-bottom:12px; text-align:center; }}
+  .plat-tabs {{ text-align:center; margin-bottom:14px; border-bottom:1px solid #334155; padding-bottom:10px; }}
+  .plat-tab {{ display:inline-block; padding:8px 14px; margin:2px 4px; border-radius:8px; border:1px solid #334155; background:#0f172a; color:#cbd5e1; font-size:13px; font-weight:bold; cursor:pointer; }}
+  .plat-tab.active {{ background:#0284c7; border-color:#38bdf8; color:#fff; }}
+  .plat-pane {{ display:none; }}
+  .plat-pane.active {{ display:block; }}
   .step {{ background:#0f172a; border:1px solid #334155; border-radius:10px; padding:12px 14px; margin-bottom:12px; }}
   .step h2 {{ margin:0 0 6px; font-size:14px; color:#fbbf24; }}
   .step p {{ margin:0 0 10px; font-size:12.5px; color:#cbd5e1; line-height:1.4; }}
-  a.btn {{ display:block; text-align:center; text-decoration:none; padding:12px 14px; border-radius:9px; font-weight:bold; font-size:15px; color:#fff; margin-bottom:8px; }}
-  a.primary {{ background:#0284c7; }}
-  a.green {{ background:#15803d; }}
-  a.slate {{ background:#334155; font-size:13px; padding:9px 12px; }}
+  a.btn, button.btn {{ display:block; width:100%; text-align:center; text-decoration:none; padding:11px 14px; border-radius:9px; font-weight:bold; font-size:14px; color:#fff; margin-bottom:8px; border:1px solid #475569; background:#334155; cursor:pointer; }}
+  a.primary {{ background:#0284c7; border-color:#38bdf8; }}
+  a.green {{ background:#15803d; border-color:#22c55e; }}
+  a.slate, button.slate {{ background:#334155; font-size:13px; padding:9px 12px; }}
   .row {{ overflow:hidden; }}
-  .half {{ width:48%; float:left; box-sizing:border-box; }}
+  .half {{ width:48.5% !important; float:left; box-sizing:border-box; }}
   .half.r {{ float:right; }}
-  .warn {{ background:#7f1d1d; color:#fecaca; padding:10px; border-radius:8px; font-size:13px; }}
+  .warn {{ background:#7f1d1d; color:#fecaca; padding:10px; border-radius:8px; font-size:13px; margin-bottom:8px; }}
   code {{ background:#020617; padding:2px 5px; border-radius:4px; font-size:12px; color:#7dd3fc; }}
-  .foot {{ text-align:center; font-size:11.5px; color:#64748b; margin-top:14px; }}
+  .foot {{ text-align:center; font-size:11.5px; color:#64748b; margin-top:12px; }}
+  .ui-modern body {{ background: radial-gradient(circle at top center, #0c2340 0%, #090e1a 50%, #050811 100%); }}
+  .ui-modern .card {{ background: rgba(30, 41, 59, 0.92); box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45); }}
 </style>
 </head>
 <body>
   <div class="card">
     <h1>Sims FreePlay Private Server</h1>
-    <p class="sub">v5.26.1 · iOS 6.1.6 &amp; iOS 8.4.1 (armv7)</p>
+    <p class="sub">v5.26.1 · Android + iOS 6.1.6 &amp; iOS 8.4.1 Setup</p>
 
-    <div class="step">
-      <h2>1. Point Wi-Fi DNS to this Server</h2>
-      <p>In iOS <b>Settings &rarr; Wi-Fi &rarr; (i) &rarr; DNS</b>, set DNS to <code>{safe_host_html}</code>.</p>
+    <div class="top-bar">
+      <button type="button" class="btn slate" id="ui-mode-toggle" onclick="sfpToggleUiMode()" style="display:inline-block;width:auto;padding:5px 12px;font-size:12px;margin:0">Classic UI</button>
     </div>
 
-    <div class="step">
-      <h2>2. Install Private Server Root CA</h2>
-      <p>Allows your iPad / iPhone to trust the private Cloudcell &amp; Synergy HTTPS endpoints.</p>
-      <a class="btn green" href="/profile.mobileconfig">Install iOS Root CA Profile</a>
-      <a class="btn slate" href="/ca.crt">Download Raw ca.crt</a>
+    <div class="plat-tabs">
+      <button type="button" class="plat-tab" id="tab-btn-android" onclick="pickSetupPlat('android')">Android Device</button>
+      <button type="button" class="plat-tab" id="tab-btn-ios" onclick="pickSetupPlat('ios')">iPhone / iPad (iOS)</button>
     </div>
 
-    <div class="step">
-      <h2>3. Install Private Login &amp; Playtime Store Tweak</h2>
-      <p>Tap below in Safari, choose <b>Open in Filza</b> (or <b>iFile</b>), tap <b>Install</b>, then relaunch The Sims FreePlay.</p>
-      {deb_btn}
-      <div class="row">
-        <a class="btn slate half" href="/tweak/SFPPrivate.dylib">Raw .dylib</a>
-        <a class="btn slate half r" href="/tweak/SFPPrivate.plist">Filter .plist</a>
+    <!-- ANDROID SETUP PANE -->
+    <div class="plat-pane" id="setup-android">
+      <div class="step">
+        <h2>1. Install Private Server Android APK (No Ads)</h2>
+        <p>Includes ad removal, Skip-Time ads removed, Playtime Store &amp; automatic server routing.</p>
+        {apk_btn}
+      </div>
+
+      <div class="step">
+        <h2>2. Connect Home VPN (Away From Home)</h2>
+        <p>Android 12–16+ supports built-in <b>IKEv2/IPSec PSK</b> (zero extra apps), or tap below to download a one-tap <b>strongSwan (.sswan)</b> profile.</p>
+        <a class="btn primary" href="/vpn#android">Open Android VPN Setup</a>
+        <a class="btn slate" href="/vpn/android.sswan">Download 1-Tap .sswan Profile</a>
+      </div>
+
+      <div class="step">
+        <h2>3. Optional: Private Root CA (LAN Direct Mode)</h2>
+        <p>If playing on home Wi-Fi without VPN using DNS <code>{safe_host_html}</code>, install our Root CA in Android Security settings if prompted.</p>
+        <a class="btn slate" href="/ca.crt">Download ca.crt</a>
       </div>
     </div>
 
-    <div class="step">
-      <h2>4. Play Away From Home (Home VPN Portal)</h2>
-      <p>Install a native iOS L2TP/IPSec VPN profile (zero extra apps) to connect back to this server from any Wi-Fi or cellular network.</p>
-      <a class="btn primary" href="/vpn">Open Local VPN Portal</a>
+    <!-- iOS SETUP PANE -->
+    <div class="plat-pane" id="setup-ios">
+      <div class="step">
+        <h2>1. Point Wi-Fi DNS to this Server</h2>
+        <p>In iOS <b>Settings &rarr; Wi-Fi &rarr; (i) &rarr; DNS</b>, set DNS to <code>{safe_host_html}</code> (or use our Home VPN below).</p>
+      </div>
+
+      <div class="step">
+        <h2>2. Install Private Server Root CA</h2>
+        <p>Allows your iPad / iPhone to trust the private Cloudcell &amp; Synergy HTTPS endpoints.</p>
+        <a class="btn green" href="/profile.mobileconfig">Install iOS Root CA Profile</a>
+        <a class="btn slate" href="/ca.crt">Download Raw ca.crt</a>
+      </div>
+
+      <div class="step">
+        <h2>3. Install Private Login &amp; Playtime Store Tweak</h2>
+        <p>Tap below in Safari, choose <b>Open in Filza</b> (or <b>iFile</b>), tap <b>Install</b>, then relaunch The Sims FreePlay.</p>
+        {deb_btn}
+        <div class="row">
+          <a class="btn slate half" href="/tweak/SFPPrivate.dylib">Raw .dylib</a>
+          <a class="btn slate half r" href="/tweak/SFPPrivate.plist">Filter .plist</a>
+        </div>
+      </div>
+
+      <div class="step">
+        <h2>4. Play Away From Home (Home VPN Portal)</h2>
+        <p>Install a native iOS L2TP/IPSec VPN profile (zero extra apps) to connect back to this server from any Wi-Fi or cellular network.</p>
+        <a class="btn primary" href="/vpn">Open Local VPN Portal</a>
+      </div>
     </div>
 
     <a class="btn slate" href="/admin">Open Server Admin Dashboard</a>
     <div class="foot">Playtime rate: +{cfg.playtime_points_per_minute} PT/min · Starter: {cfg.playtime_starter_points} PT</div>
   </div>
+<script>
+function pickSetupPlat(p) {{
+  var isAnd = (p === "android");
+  document.getElementById("tab-btn-android").className = "plat-tab" + (isAnd ? " active" : "");
+  document.getElementById("tab-btn-ios").className = "plat-tab" + (isAnd ? "" : " active");
+  document.getElementById("setup-android").className = "plat-pane" + (isAnd ? " active" : "");
+  document.getElementById("setup-ios").className = "plat-pane" + (isAnd ? "" : " active");
+}}
+(function() {{
+  if (window.sfpSyncUiToggleButton) window.sfpSyncUiToggleButton();
+  var plat = document.documentElement.getAttribute("data-platform") || "desktop";
+  var h = (window.location.hash || "").toLowerCase();
+  pickSetupPlat((plat === "android" || h === "#android") ? "android" : "ios");
+}})();
+</script>
 </body>
 </html>"""
-        return HTMLResponse(content=page_html)
+        ua = request.headers.get("user-agent", "")
+        return HTMLResponse(content=apply_ui_classes(page_html, ua, ui))
 
     @router.get("/tweak/{filename}")
     async def download_tweak_artifact(filename: str) -> Response:
@@ -548,15 +622,22 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             "sfp-private.deb": "application/vnd.debian.binary-package",
             "SFPPrivate.dylib": "application/octet-stream",
             "SFPPrivate.plist": "application/xml",
+            "sfp-v119-private.apk": "application/vnd.android.package-archive",
         }
         if filename not in allowed:
             raise HTTPException(status_code=404, detail="Unknown tweak file")
-        target = cfg.tweak_dir / filename
+        target = (
+            (cfg.data_dir / "android" / filename)
+            if filename.endswith(".apk")
+            else (cfg.tweak_dir / filename)
+        )
         if not target.is_file():
-            raise HTTPException(
-                status_code=404,
-                detail=f"{filename} has not been built yet. Run tweak/build.sh first.",
+            detail = (
+                f"{filename} is not placed in data/android/ yet."
+                if filename.endswith(".apk")
+                else f"{filename} has not been built yet. Run tweak/build.sh first."
             )
+            raise HTTPException(status_code=404, detail=detail)
         return FileResponse(path=target, filename=filename, media_type=allowed[filename])
 
     @router.post("/private/crash-report")
