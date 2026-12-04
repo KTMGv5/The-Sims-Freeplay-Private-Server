@@ -826,7 +826,7 @@
     move-result-object v4
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getDisplayName()Ljava/lang/String;
     move-result-object v5
-    const/4 v6, 0x1
+    const/4 v6, 0x0
     const-wide/16 v9, 0x0
     move-object v1, p0
     move-wide v7, p1
@@ -1187,7 +1187,7 @@
     move-result-object v4
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getDisplayName()Ljava/lang/String;
     move-result-object v5
-    const/4 v6, 0x1
+    const/4 v6, 0x0
     const-wide/16 v9, 0x0
     invoke-static/range {v0 .. v10}, Lcom/sfp/privateclient/SFPPrivateClient;->postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
 

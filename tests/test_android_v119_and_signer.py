@@ -639,3 +639,71 @@ def test_android_store_skus_and_offerwall_gift_filter(tmp_path: Path) -> None:
         r_10769 = BinaryReader(blob_10769)
         assert r_10769.read_u32() == 0
         assert r_10769.eof()
+
+
+def test_android_google_play_login_callback_not_cancelled_and_head_headers(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    client_smali = (repo_root / "android-tweak" / "smali" / "com" / "sfp" / "privateclient" / "SFPPrivateClient.smali").read_text(encoding="utf-8")
+    cb_smali = (repo_root / "android-tweak" / "smali" / "com" / "sfp" / "privateclient" / "SFPPrivateClient$7.smali").read_text(encoding="utf-8")
+
+    def _method_body(src: str, header: str) -> str:
+        start = src.index(header)
+        end = src.index(".end method", start)
+        return src[start:end]
+
+    handle_login_body = _method_body(
+        client_smali,
+        ".method public static handleLogin(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;JZ)V",
+    )
+    logged_in_branch = handle_login_body[: handle_login_body.index("\n    :cond_not_logged_in")]
+    assert "const/4 v6, 0x0" in logged_in_branch
+    assert "const/4 v6, 0x1" not in logged_in_branch
+
+    notify_body = _method_body(client_smali, ".method public static notifyPendingLoginSuccess()V")
+    gp_pending_branch = notify_body[: notify_body.index("\n    :cond_chk_acct")]
+    assert "const/4 v6, 0x0" in gp_pending_branch
+    assert "const/4 v6, 0x1" not in gp_pending_branch
+
+    run_body = _method_body(cb_smali, ".method public run()V")
+    mode0_branch = run_body[: run_body.index("\n    :cond_chk1")]
+    assert "cmp-long" in mode0_branch
+    assert "sSessionChanged:Z" in mode0_branch
+    assert "GooglePlayWorker;->c(" in mode0_branch
+
+    cfg = ServerSettings(
+        data_dir=tmp_path / "data",
+        assets_dir=tmp_path / "assets",
+        certs_dir=tmp_path / "certs",
+        routing_mode="multi_domain",
+    )
+    with TestClient(create_app(cfg)) as client:
+        reg = client.post(
+            "/private/register",
+            json={"username": "headcheck", "password": "secret-password-123"},
+        ).json()["account"]
+        tok = reg["auth_token"]
+        mid = client.get(f"/private/me?token={tok}").json()["account"]["member_id"]
+
+        payload = b"SFP_V119_TEST_SAVE"
+        expected_md5_hex = hashlib.md5(payload).hexdigest()
+        expected_md5_b64 = base64.b64encode(hashlib.md5(payload).digest()).decode("ascii")
+        fake_meta_db = base64.b64encode(b"SBIN\x04TESTMETA").decode("ascii")
+
+        r_up = client.put(
+            f"/cloudsave/upload/{mid}/v119",
+            content=payload,
+            headers={"x-amz-meta-db": fake_meta_db},
+        )
+        assert r_up.status_code == 200
+
+        r_head_ok = client.head(f"/cloudsave/download/{mid}/v119")
+        assert r_head_ok.status_code == 200
+        assert r_head_ok.content == b""
+        assert r_head_ok.headers["x-amz-meta-db"] == fake_meta_db
+        assert r_head_ok.headers["content-length"] == str(len(payload))
+        assert r_head_ok.headers["etag"] == f'"{expected_md5_hex}"'
+        assert r_head_ok.headers["content-md5"] == expected_md5_b64
+
+        r_head_miss = client.head(f"/cloudsave/download/{mid}/legacy_p0")
+        assert r_head_miss.status_code == 404
+        assert r_head_miss.content == b""

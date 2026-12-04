@@ -41,6 +41,14 @@
     iget-object v3, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mB:Ljava/lang/String;
     iget-boolean v4, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mSuccess:Z
     iget-wide v5, p0, Lcom/sfp/privateclient/SFPPrivateClient$7;->mCb:J
+    const-wide/16 v7, 0x0
+    cmp-long v0, v5, v7
+    if-nez v0, :cond_gp_invoke
+    const/4 v0, 0x1
+    sput-boolean v0, Lcom/sfp/privateclient/SFPPrivateClient;->sSessionChanged:Z
+    return-void
+
+    :cond_gp_invoke
     invoke-static/range {v1 .. v6}, Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;->c(Lcom/firemonkeys/cloudcellapi/GooglePlayWorker;Ljava/lang/String;Ljava/lang/String;ZJ)V
     return-void
 

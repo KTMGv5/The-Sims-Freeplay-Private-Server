@@ -197,11 +197,11 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
         save = sync_handler.storage.get_cloud_save(member_id, safe_slot)
         if save is None:
             request.state.capture_note = f"CloudSave MISS member={member_id} slot={safe_slot}"
-            return Response(status_code=404, content=b"Not Found")
+            return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Not Found")
 
         save_path = Path(save["file_path"])
         if not save_path.is_file():
-            return Response(status_code=404, content=b"Save file missing on disk")
+            return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Save file missing on disk")
 
         raw = save_path.read_bytes()
         digest = hashlib.md5(raw)
