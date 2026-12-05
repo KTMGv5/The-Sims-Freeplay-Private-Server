@@ -25,6 +25,7 @@
 #import <dlfcn.h>
 #import <execinfo.h>
 #import <fcntl.h>
+#import <libkern/OSAtomic.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <math.h>
@@ -38,7 +39,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.5.0"
+#define SFP_TWEAK_VERSION "1.5.1"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -3770,6 +3771,7 @@ typedef struct {
 } SFPWeatherSlot;
 
 static BOOL sSFPEngineHooksInstalled = NO;
+static BOOL sSFPRunLoopHooked = NO;
 static uintptr_t sSFPEngineSlide = 0;
 static uint8_t *sSFPEngineGraphsPtr = NULL;
 static int *sSFPEngineDiscardMipsPtr = NULL;
@@ -3777,6 +3779,12 @@ static float *sSFPEngineLODBiasPtr = NULL;
 static SFPWeatherSlot sSFPWeatherActions[7];
 static int sSFPEngineNCPU = 1;
 static uint64_t sSFPEnginePhysMem = 0;
+static volatile int32_t sSFPPendingWeatherIdx = -1;
+static volatile int32_t sSFPPendingGraphVal = -1;
+static volatile int32_t sSFPPendingDiscardMipsVal = -1;
+
+typedef void (*SFPGameTickFn)(void *appEngine);
+static SFPGameTickFn sOrigGameTick = NULL;
 
 static BOOL SFPCStringEqual(const char *a, const char *b) {
     if (!a || !b) return NO;
@@ -3799,8 +3807,12 @@ static void SFPSetPerfGraphEnabled(BOOL enabled) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setBool:enabled forKey:kSFPPrefPerfGraph];
     [ud synchronize];
-    if (sSFPEngineGraphsPtr != NULL) {
-        *sSFPEngineGraphsPtr = enabled ? 1 : 0;
+    int32_t val = enabled ? 1 : 0;
+    if (sSFPRunLoopHooked) {
+        sSFPPendingGraphVal = val;
+        OSMemoryBarrier();
+    } else if (sSFPEngineGraphsPtr != NULL) {
+        *sSFPEngineGraphsPtr = (uint8_t)val;
     }
 }
 
@@ -3824,28 +3836,49 @@ static void SFPSetVramSaverMode(int mode) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setInteger:mode forKey:kSFPPrefVRAMSaver];
     [ud synchronize];
-    if (sSFPEngineDiscardMipsPtr != NULL) {
-        *sSFPEngineDiscardMipsPtr = SFPComputeEffectiveDiscardMips() ? 1 : 0;
+    int32_t val = SFPComputeEffectiveDiscardMips() ? 1 : 0;
+    if (sSFPRunLoopHooked) {
+        sSFPPendingDiscardMipsVal = val;
+        OSMemoryBarrier();
+    } else if (sSFPEngineDiscardMipsPtr != NULL) {
+        *sSFPEngineDiscardMipsPtr = (int)val;
+    }
+}
+
+static void sfp_GameRunLoopTick(void *appEngine) {
+    int32_t gVal = sSFPPendingGraphVal;
+    if (gVal >= 0 && OSAtomicCompareAndSwap32Barrier(gVal, -1, &sSFPPendingGraphVal)) {
+        if (sSFPEngineGraphsPtr != NULL) {
+            *sSFPEngineGraphsPtr = (uint8_t)gVal;
+        }
+    }
+    int32_t dVal = sSFPPendingDiscardMipsVal;
+    if (dVal >= 0 && OSAtomicCompareAndSwap32Barrier(dVal, -1, &sSFPPendingDiscardMipsVal)) {
+        if (sSFPEngineDiscardMipsPtr != NULL) {
+            *sSFPEngineDiscardMipsPtr = (int)dVal;
+        }
+    }
+    int32_t wIdx = sSFPPendingWeatherIdx;
+    if (wIdx >= 0 && OSAtomicCompareAndSwap32Barrier(wIdx, -1, &sSFPPendingWeatherIdx)) {
+        if (wIdx < 7 && sSFPWeatherActions[wIdx].ready && sSFPWeatherActions[wIdx].invoker) {
+            SFPWeatherSlot slot = sSFPWeatherActions[wIdx];
+            const void *pPtr = slot.functorWords;
+            SFPRecordBreadcrumbC("weather", "runloop");
+            slot.invoker(&pPtr);
+        }
+    }
+    if (sOrigGameTick) {
+        sOrigGameTick(appEngine);
     }
 }
 
 static BOOL SFPTriggerWeatherIndex(int idx) {
-    if (idx < 0 || idx >= 7 || !sSFPWeatherActions[idx].ready || !sSFPWeatherActions[idx].invoker) {
+    if (!sSFPRunLoopHooked || idx < 0 || idx >= 7 ||
+        !sSFPWeatherActions[idx].ready || !sSFPWeatherActions[idx].invoker) {
         return NO;
     }
-    SFPWeatherSlot slot = sSFPWeatherActions[idx];
-    if ([NSThread isMainThread]) {
-        const void *pPtr = slot.functorWords;
-        slot.invoker(&pPtr);
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            SFPWeatherSlot mainSlot = sSFPWeatherActions[idx];
-            if (mainSlot.ready && mainSlot.invoker) {
-                const void *pPtr = mainSlot.functorWords;
-                mainSlot.invoker(&pPtr);
-            }
-        });
-    }
+    sSFPPendingWeatherIdx = idx;
+    OSMemoryBarrier();
     return YES;
 }
 
@@ -3987,6 +4020,17 @@ static void SFPInstallEngineRegistryHooks(NSString *bundleID) {
     hookFn((void *)addrInt,    (void *)sfp_DebugAddInt,    (void **)&sOrigDebugAddInt);
     hookFn((void *)addrAction, (void *)sfp_DebugAddAction, (void **)&sOrigDebugAddAction);
     sSFPEngineHooksInstalled = YES;
+
+    uintptr_t addrTick = slide + 0x000237f0UL;
+    const uint32_t *tickInsns = (const uint32_t *)addrTick;
+    if (tickInsns[0] == 0xe92d40f0U && tickInsns[1] == 0xe28d700cU &&
+        tickInsns[2] == 0xe52d8004U && tickInsns[3] == 0xe24dd030U) {
+        hookFn((void *)addrTick, (void *)sfp_GameRunLoopTick, (void **)&sOrigGameTick);
+        sSFPRunLoopHooked = YES;
+        NSLog(@"[SFPPrivate] Run Loop frame hook installed cleanly for thread-safe weather.");
+    } else {
+        NSLog(@"[SFPPrivate] Run Loop signature mismatch; weather triggers disabled for safety.");
+    }
     NSLog(@"[SFPPrivate] Engine Debug/Renderer/Weather registry bridge installed cleanly.");
 }
 
