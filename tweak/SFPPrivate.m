@@ -38,7 +38,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.3.0"
+#define SFP_TWEAK_VERSION "1.3.1"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -115,6 +115,8 @@ static void SFPShowAlert(NSString *title, NSString *message) {
 @class SFPPrivateManager;
 @class SFPLoginViewController;
 @class SFPControlPanelViewController;
+static BOOL SFPHasDownloadedDataPushDLC(void);
+static int SFPClearStaleDLCStateFiles(void);
 
 // ============================================================================
 // Synthetic StoreKit & GameKit Objects (zero private _internal dereferences)
@@ -1334,7 +1336,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     CGFloat x = MAX(12.0f, (self.view.bounds.size.width - w) * 0.5f);
     CGFloat halfW = (w - 40.0f) * 0.5f;
 
-    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 14.0f, w, 496.0f)];
+    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 14.0f, w, 538.0f)];
     _cardView.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.15f alpha:1.0f];
     _cardView.layer.cornerRadius = 14.0f;
     _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.55f].CGColor;
@@ -1474,26 +1476,33 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                             bg:[UIColor colorWithRed:0.17f green:0.24f blue:0.34f alpha:1.0f]
                         action:@selector(onHidePill)]];
 
+    [card addSubview:[self btn:@"Fix Stuck Update (Reset DLC State)"
+                         frame:CGRectMake(16, 412, w - 32, 36)
+                            bg:[UIColor colorWithRed:0.65f green:0.35f blue:0.06f alpha:1.0f]
+                        action:@selector(onFixStuckUpdate)]];
+
     [card addSubview:[self btn:@"Log Out"
-                         frame:CGRectMake(16, 412, halfW, 36)
+                         frame:CGRectMake(16, 456, halfW, 36)
                             bg:[UIColor colorWithRed:0.58f green:0.11f blue:0.11f alpha:1.0f]
                         action:@selector(onLogout)]];
     [card addSubview:[self btn:@"Close"
-                         frame:CGRectMake(24 + halfW, 412, halfW, 36)
+                         frame:CGRectMake(24 + halfW, 456, halfW, 36)
                             bg:[UIColor colorWithRed:0.25f green:0.32f blue:0.41f alpha:1.0f]
                         action:@selector(onClose)]];
 
-    UILabel *verFoot = [[UILabel alloc] initWithFrame:CGRectMake(16, 458, w - 32, 20)];
+    UILabel *verFoot = [[UILabel alloc] initWithFrame:CGRectMake(16, 502, w - 32, 20)];
     verFoot.backgroundColor = [UIColor clearColor];
     verFoot.textColor = [UIColor colorWithRed:0.46f green:0.54f blue:0.65f alpha:1.0f];
     verFoot.font = [UIFont systemFontOfSize:10.5f];
     verFoot.textAlignment = NSTextAlignmentCenter;
-    verFoot.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · Auto-Crash Upload",
-                    SFP_TWEAK_VERSION, [[UIDevice currentDevice] systemVersion] ?: @""];
+    verFoot.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · DLC: %@",
+                    SFP_TWEAK_VERSION,
+                    [[UIDevice currentDevice] systemVersion] ?: @"",
+                    (SFPHasDownloadedDataPushDLC() ? @"Ready" : @"Pending")];
     [card addSubview:verFoot];
     [verFoot release];
 
-    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 528.0f);
+    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 570.0f);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1553,6 +1562,20 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 - (void)onHidePill {
     [[SFPPrivateManager shared] hideHUDPill];
     [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)onFixStuckUpdate {
+    int cleared = SFPClearStaleDLCStateFiles();
+    BOOL ready = SFPHasDownloadedDataPushDLC();
+    _rewardStatusLabel.text = [NSString stringWithFormat:@"Cleared %d dlc_state file(s) · DLC %@",
+                               cleared, (ready ? @"Ready" : @"Pending")];
+    NSString *msg = [NSString stringWithFormat:
+                     @"DataPush DLC status: %@\nCleared %d stale dlc_state.sb file(s).\n\n%@",
+                     (ready ? @"Ready (manifest_400 on disk)" : @"Pending download"),
+                     cleared,
+                     (ready
+                      ? @"Force-close and relaunch The Sims FreePlay to load straight into town."
+                      : @"Force-close and relaunch The Sims FreePlay so it can download DataPush manifest_400 cleanly.")];
+    SFPShowAlert(@"Update Lock Reset", msg);
 }
 - (void)onClose {
     [self dismissViewControllerAnimated:YES completion:nil];
@@ -2843,13 +2866,77 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 }
 @end
 
+static BOOL sSFPDataPushDLCReady = NO;
+static int sSFPClearedDLCStateCount = 0;
+
+static BOOL SFPIsSkippableScanDir(NSString *name) {
+    if (!name || [name length] == 0) return YES;
+    if ([name hasPrefix:@"com.apple."]) return YES;
+    return ([name caseInsensitiveCompare:@"savegames"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"Crashes"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"Cookies"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"WebKit"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"Snapshots"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"Preferences"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"models"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"textures"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"textures_cas"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"sound"] == NSOrderedSame ||
+            [name caseInsensitiveCompare:@"animations"] == NSOrderedSame);
+}
+
+static BOOL SFPScanDirForDataPushDLC(NSFileManager *fm, NSString *dir, int depth,
+                                     NSData *needle1, NSData *needle2) {
+    if (!fm || !dir || depth > 5) return NO;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSArray *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+    BOOL found = NO;
+    for (NSString *entry in entries) {
+        NSString *lower = [entry lowercaseString];
+        NSString *full = [dir stringByAppendingPathComponent:entry];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir]) {
+            continue;
+        }
+        if (!isDir) {
+            if ([lower isEqualToString:@"universal_dlc_streaming.sb"] ||
+                [lower isEqualToString:@"universal_dlc_streaming.sba"]) {
+                found = YES;
+                break;
+            }
+            if ([lower isEqualToString:@"datapush_manifest.sb"]) {
+                NSDictionary *attrs = [fm attributesOfItemAtPath:full error:nil];
+                unsigned long long fsize = [attrs fileSize];
+                if (fsize > 512ULL && fsize <= 8ULL * 1024ULL * 1024ULL) {
+                    NSData *blob = [NSData dataWithContentsOfFile:full];
+                    if (blob && [blob length] > 512) {
+                        NSRange fullRange = NSMakeRange(0, [blob length]);
+                        if ((needle1 && [blob rangeOfData:needle1 options:0 range:fullRange].location != NSNotFound) ||
+                            (needle2 && [blob rangeOfData:needle2 options:0 range:fullRange].location != NSNotFound)) {
+                            found = YES;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (depth < 5 && !SFPIsSkippableScanDir(entry)) {
+            if (SFPScanDirForDataPushDLC(fm, full, depth + 1, needle1, needle2)) {
+                found = YES;
+                break;
+            }
+        }
+    }
+    [pool drain];
+    return found;
+}
+
 static BOOL SFPHasDownloadedDataPushDLC(void) {
-    static BOOL sCachedReady = NO;
-    if (sCachedReady) return YES;
+    if (sSFPDataPushDLCReady) return YES;
 
     NSString *home = NSHomeDirectory();
     if (!home || [home length] == 0) return NO;
 
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     NSFileManager *fm = [[[NSFileManager alloc] init] autorelease];
     NSArray *roots = [NSArray arrayWithObjects:
         [home stringByAppendingPathComponent:@"Library/Caches"],
@@ -2858,7 +2945,7 @@ static BOOL SFPHasDownloadedDataPushDLC(void) {
         [home stringByAppendingPathComponent:@"Library"],
         nil];
 
-    // 1. Direct check for extracted universal_dlc_streaming.sb in any DataPush mount root
+    // 1. Direct fast-path check for extracted universal_dlc_streaming.sb in common mount roots
     NSArray *streamingRelPaths = [NSArray arrayWithObjects:
         @"download_updates/published/texturepacks_universal/universal_dlc_streaming.sb",
         @"download_updates/texturepacks_universal/universal_dlc_streaming.sb",
@@ -2873,60 +2960,86 @@ static BOOL SFPHasDownloadedDataPushDLC(void) {
     for (NSString *root in roots) {
         for (NSString *rel in streamingRelPaths) {
             if ([fm fileExistsAtPath:[root stringByAppendingPathComponent:rel]]) {
-                sCachedReady = YES;
+                sSFPDataPushDLCReady = YES;
+                [pool drain];
                 return YES;
             }
         }
     }
 
-    // 2. Check persisted DataPush manifest (updates/datapush_manifest.sb) written after all
-    //    manifest_400 packs finish downloading and staging. Verify it references
-    //    universal_dlc_streaming.sb so an old/empty manifest never triggers early unlock.
-    NSArray *manifestRelPaths = [NSArray arrayWithObjects:
-        @"updates/datapush_manifest.sb",
-        @"download_updates/updates/datapush_manifest.sb",
-        @"download_to/updates/datapush_manifest.sb",
-        @"download_to/published.updates/updates/datapush_manifest.sb",
-        nil];
-    NSData *needle = [@"universal_dlc_streaming.sb" dataUsingEncoding:NSASCIIStringEncoding];
-
+    // 2. Bounded recursive scan (depth <= 5) catches dp_update_* mounts, nested
+    //    datapush_manifest.sb referencing manifest_400 packs, and universal_dlc_streaming.sb/.sba
+    NSData *needle1 = [@"universal_dlc_streaming.sb" dataUsingEncoding:NSASCIIStringEncoding];
+    NSData *needle2 = [@"datapush_dlc_" dataUsingEncoding:NSASCIIStringEncoding];
     for (NSString *root in roots) {
-        for (NSString *rel in manifestRelPaths) {
-            NSString *full = [root stringByAppendingPathComponent:rel];
-            if ([fm fileExistsAtPath:full]) {
-                NSData *blob = [NSData dataWithContentsOfFile:full];
-                if (blob && [blob length] > 1024 && needle) {
-                    NSRange hit = [blob rangeOfData:needle options:0 range:NSMakeRange(0, [blob length])];
-                    if (hit.location != NSNotFound) {
-                        sCachedReady = YES;
-                        return YES;
-                    }
-                }
-            }
+        if (SFPScanDirForDataPushDLC(fm, root, 0, needle1, needle2)) {
+            sSFPDataPushDLCReady = YES;
+            [pool drain];
+            return YES;
         }
     }
 
-    // 3. Fallback: scan one directory level inside download_updates / download_to mounts
-    for (NSString *root in roots) {
-        NSArray *mountBases = [NSArray arrayWithObjects:
-            [root stringByAppendingPathComponent:@"download_updates"],
-            [root stringByAppendingPathComponent:@"download_to"],
-            [root stringByAppendingPathComponent:@"download_to/published.updates"],
-            nil];
-        for (NSString *mb in mountBases) {
-            NSArray *subs = [fm contentsOfDirectoryAtPath:mb error:nil];
-            for (NSString *sub in subs) {
-                NSString *subDir = [mb stringByAppendingPathComponent:sub];
-                if ([fm fileExistsAtPath:[subDir stringByAppendingPathComponent:@"published/texturepacks_universal/universal_dlc_streaming.sb"]] ||
-                    [fm fileExistsAtPath:[subDir stringByAppendingPathComponent:@"texturepacks_universal/universal_dlc_streaming.sb"]]) {
-                    sCachedReady = YES;
-                    return YES;
-                }
-            }
-        }
-    }
-
+    [pool drain];
     return NO;
+}
+
+static int SFPClearStaleDLCStateInDir(NSFileManager *fm, NSString *dir, int depth) {
+    if (!fm || !dir || depth > 4) return 0;
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSArray *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+    int cleared = 0;
+    for (NSString *entry in entries) {
+        NSString *lower = [entry lowercaseString];
+        NSString *full = [dir stringByAppendingPathComponent:entry];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&isDir]) {
+            continue;
+        }
+        if (!isDir) {
+            if ([lower isEqualToString:@"dlc_state.sb"] ||
+                [lower isEqualToString:@"dlc_state.sb.tmp"] ||
+                [lower isEqualToString:@"dlc_state.sb.bak"]) {
+                if ([fm removeItemAtPath:full error:nil]) {
+                    NSLog(@"[SFPPrivate] Cleared stale %@ to prevent stuck Post-Lv10 404 update loop", full);
+                    cleared++;
+                }
+            }
+        } else if (depth < 4 &&
+                   !SFPIsSkippableScanDir(entry) &&
+                   [entry caseInsensitiveCompare:@"published"] != NSOrderedSame &&
+                   [entry caseInsensitiveCompare:@"published.updates"] != NSOrderedSame &&
+                   [entry caseInsensitiveCompare:@"texturepacks_universal"] != NSOrderedSame) {
+            cleared += SFPClearStaleDLCStateInDir(fm, full, depth + 1);
+        }
+    }
+    [pool drain];
+    return cleared;
+}
+
+static int SFPClearStaleDLCStateFiles(void) {
+    NSString *home = NSHomeDirectory();
+    if (!home || [home length] == 0) return 0;
+
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    NSFileManager *fm = [[[NSFileManager alloc] init] autorelease];
+    NSArray *roots = [NSArray arrayWithObjects:
+        [home stringByAppendingPathComponent:@"Documents"],
+        [home stringByAppendingPathComponent:@"Library/Caches"],
+        [home stringByAppendingPathComponent:@"Library/Application Support"],
+        [home stringByAppendingPathComponent:@"Library"],
+        nil];
+
+    int removed = 0;
+    for (NSString *root in roots) {
+        removed += SFPClearStaleDLCStateInDir(fm, root, 0);
+    }
+    if (removed > 0) {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "cleared=%d", removed);
+        SFPRecordBreadcrumbC("dlc_reset", buf);
+    }
+    [pool drain];
+    return removed;
 }
 
 @implementation NSBundle (SFPPlaytimeReceipt)
@@ -3320,6 +3433,10 @@ static void SFPPrivateInitialize(void) {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
     SFPInstallCrashHandlers();
     SFPRecordBreadcrumbC("init", [bid UTF8String] ?: "app");
+    sSFPClearedDLCStateCount = SFPClearStaleDLCStateFiles();
+    BOOL dlcReady = SFPHasDownloadedDataPushDLC();
+    NSLog(@"[SFPPrivate] Boot DLC check: ready=%d cleared_dlc_state=%d",
+          (int)dlcReady, sSFPClearedDLCStateCount);
     NSLog(@"[SFPPrivate] Initializing Private Server Tweak v%s inside %@ (iOS6=%d)",
           SFP_TWEAK_VERSION, bid, (int)sSFPIsLegacyIOS6);
 
