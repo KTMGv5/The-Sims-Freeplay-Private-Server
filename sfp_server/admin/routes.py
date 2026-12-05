@@ -23,7 +23,9 @@ from sfp_server.cdn.game_tweaks import (
     GAME_TWEAK_PRESETS,
     _read_manifest_meta,
     apply_game_tweaks_to_datapush,
+    get_world_weather,
     normalize_tweaks_config,
+    set_world_weather,
 )
 from sfp_server.config import GAME_DOMAINS, ServerSettings
 from sfp_server.storage import ServerStorage
@@ -166,6 +168,12 @@ class GameTweaksUpdateRequest(BaseModel):
     unlock_specials_store: bool | None = None
 
 
+class WorldWeatherUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    weather: str | None = None
+    time_of_day: str | None = None
+
+
 def compile_reward_spec(body: GiftCreateRequest) -> str:
     """Compile structured currency amounts + optional raw spec into the exact v5.26.1 reward string.
 
@@ -267,6 +275,7 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
             "playtime_points_per_usd": cfg.playtime_points_per_usd,
             "playtime_starter_points": cfg.playtime_starter_points,
             "tweak_deb_ready": (cfg.tweak_dir / "sfp-private.deb").is_file(),
+            "modded_ipa_ready": (cfg.tweak_dir / "sfp-private-5261.ipa").is_file(),
             "android_apk_ready": (cfg.data_dir / "android" / "sfp-v119-private.apk").is_file(),
             "crash_reports_count": crash_reports_count,
             "assets_dir": str(cfg.assets_dir),
@@ -736,5 +745,17 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
 
         storage.set_kv("game_tweaks_config", json.dumps(norm_cfg))
         return {"ok": True, **summary}
+
+    @router.get("/admin/weather")
+    async def get_admin_weather() -> dict[str, Any]:
+        return get_world_weather(storage)
+
+    @router.post("/admin/weather")
+    async def update_admin_weather(body: WorldWeatherUpdateRequest) -> dict[str, Any]:
+        try:
+            state = set_world_weather(storage, body.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **state}
 
     return router

@@ -18,6 +18,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 
+from sfp_server.cdn.game_tweaks import get_world_weather
 from sfp_server.config import ServerSettings, strip_host_port
 from sfp_server.private.catalog import resolve_product
 from sfp_server.storage import ServerStorage
@@ -212,6 +213,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             "account": acct,
             "friends": friends,
             "points_per_minute": cfg.playtime_points_per_minute,
+            "world_weather": get_world_weather(storage),
         }
         if ann is not None:
             resp["announcement"] = ann
@@ -277,10 +279,19 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             "earned_seconds": res["earned_seconds"],
             "earned_points": res["earned_points"],
             "points_per_minute": cfg.playtime_points_per_minute,
+            "world_weather": get_world_weather(storage),
         }
         if ann is not None:
             resp["announcement"] = ann
         return resp
+
+    @router.get("/private/world")
+    async def private_world_state(request: Request) -> dict[str, Any]:
+        ww = get_world_weather(storage)
+        request.state.capture_note = (
+            f"Private WORLD enabled={ww['enabled']} weather={ww['weather']} tod={ww['time_of_day']} rev={ww['revision']}"
+        )
+        return {"ok": True, "world_weather": ww}
 
     @router.get("/private/announcements/poll")
     async def private_announcements_poll(
@@ -298,7 +309,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
         request.state.capture_note = (
             f"Private POLL user={acct['username']}" + (f" ann={ann['id']}" if ann else "")
         )
-        return {"ok": True, "announcement": ann}
+        return {"ok": True, "announcement": ann, "world_weather": get_world_weather(storage)}
 
     # ------------------------------------------------------------------
     # Playtime Store (replaces Apple StoreKit SKProductsRequest & SKPaymentQueue)
@@ -509,6 +520,19 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
             if deb_ready
             else '<div class="warn">Tweak .deb not built yet — run <code>bash tweak/build.sh</code> on the server.</div>'
         )
+        ipa_ready = False
+        ipa_mb = 0.0
+        try:
+            ipa_st = (cfg.tweak_dir / "sfp-private-5261.ipa").stat()
+            ipa_ready = True
+            ipa_mb = round(ipa_st.st_size / (1024 * 1024), 1)
+        except OSError:
+            pass
+        ipa_btn = (
+            f'<a class="btn green" href="/tweak/sfp-private-5261.ipa">Download Modded Private Edition IPA ({ipa_mb} MB · No .deb Needed)</a>'
+            if ipa_ready
+            else '<div class="warn">Standalone modded IPA not built yet — run <code>python tools/build_modded_ipa.py</code>.</div>'
+        )
         apk_btn = (
             f'<a class="btn green" href="/tweak/sfp-v119-private.apk">Download Android Patched APK ({apk_mb} MB)</a>'
             if apk_ready
@@ -601,8 +625,10 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
       </div>
 
       <div class="step">
-        <h2>3. Install Private Login &amp; Playtime Store Tweak</h2>
-        <p>Tap below in Safari, choose <b>Open in Filza</b> (or <b>iFile</b>), tap <b>Install</b>, then relaunch The Sims FreePlay.</p>
+        <h2>3. Install Private Edition (Modded IPA OR Cydia Tweak)</h2>
+        <p><b>Option A (All-in-One Modded IPA):</b> Install with AppSync Unified (Filza / Sideload) — includes static engine patches &amp; Private Hub built-in, zero Cydia Substrate tweak needed:</p>
+        {ipa_btn}
+        <p style="margin-top:10px"><b>Option B (Cydia Tweak .deb for stock IPA):</b> Tap below in Safari, choose <b>Open in Filza</b> (or <b>iFile</b>), tap <b>Install</b>, then relaunch The Sims FreePlay.</p>
         {deb_btn}
         <div class="row">
           <a class="btn slate half" href="/tweak/SFPPrivate.dylib">Raw .dylib</a>
@@ -646,6 +672,7 @@ function pickSetupPlat(p) {{
             "sfp-private.deb": "application/vnd.debian.binary-package",
             "SFPPrivate.dylib": "application/octet-stream",
             "SFPPrivate.plist": "application/xml",
+            "sfp-private-5261.ipa": "application/octet-stream",
             "sfp-v119-private.apk": "application/vnd.android.package-archive",
         }
         if filename not in allowed:

@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import struct
+import time
 from pathlib import Path
 from typing import Any
 
@@ -177,6 +178,72 @@ GAME_TWEAK_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 DEFAULT_TWEAKS_CONFIG: dict[str, Any] = dict(GAME_TWEAK_PRESETS["fast_fun"])
+
+VALID_WEATHER_MODES: tuple[str, ...] = ("auto", "sunny", "snow", "snow_xmas", "stormy")
+VALID_TIME_OF_DAY_MODES: tuple[str, ...] = ("auto", "day", "night", "daynight")
+DEFAULT_WORLD_WEATHER: dict[str, Any] = {
+    "enabled": False,
+    "weather": "sunny",
+    "time_of_day": "daynight",
+    "revision": 0,
+    "updated_at": 0,
+}
+
+
+def normalize_world_weather(raw: dict[str, Any] | None, *, strict: bool = False) -> dict[str, Any]:
+    """Validate and normalize a server-wide world weather state dict."""
+    base = dict(DEFAULT_WORLD_WEATHER)
+    if not isinstance(raw, dict):
+        return base
+    if "enabled" in raw and raw["enabled"] is not None:
+        base["enabled"] = bool(raw["enabled"])
+    if "weather" in raw and raw["weather"] is not None:
+        w = str(raw["weather"]).strip().lower()
+        if w not in VALID_WEATHER_MODES:
+            if strict:
+                raise ValueError(f"Invalid weather mode {w!r}; expected one of {VALID_WEATHER_MODES}")
+        else:
+            base["weather"] = w
+    if "time_of_day" in raw and raw["time_of_day"] is not None:
+        tod = str(raw["time_of_day"]).strip().lower()
+        if tod not in VALID_TIME_OF_DAY_MODES:
+            if strict:
+                raise ValueError(f"Invalid time_of_day {tod!r}; expected one of {VALID_TIME_OF_DAY_MODES}")
+        else:
+            base["time_of_day"] = tod
+    if "revision" in raw and raw["revision"] is not None:
+        base["revision"] = max(0, int(raw["revision"]))
+    if "updated_at" in raw and raw["updated_at"] is not None:
+        base["updated_at"] = max(0, int(raw["updated_at"]))
+    return base
+
+
+def get_world_weather(storage: Any) -> dict[str, Any]:
+    """Read current server-wide world weather settings from ServerStorage KV."""
+    kv = storage.get_all_kv()
+    saved = kv.get("world_weather_config")
+    if saved:
+        try:
+            parsed = json.loads(saved)
+            if isinstance(parsed, dict):
+                return normalize_world_weather(parsed)
+        except ValueError:
+            pass
+    return dict(DEFAULT_WORLD_WEATHER)
+
+
+def set_world_weather(storage: Any, updates: dict[str, Any]) -> dict[str, Any]:
+    """Merge updates into server-wide world weather, bump revision, and persist."""
+    current = get_world_weather(storage)
+    merged = dict(current)
+    for k in ("enabled", "weather", "time_of_day"):
+        if k in updates and updates[k] is not None:
+            merged[k] = updates[k]
+    norm = normalize_world_weather(merged, strict=True)
+    norm["revision"] = int(current.get("revision", 0)) + 1
+    norm["updated_at"] = int(time.time())
+    storage.set_kv("world_weather_config", json.dumps(norm))
+    return norm
 
 
 def normalize_tweaks_config(raw: dict[str, Any] | None) -> dict[str, Any]:

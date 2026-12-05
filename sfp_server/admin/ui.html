@@ -747,6 +747,23 @@
 
     <div class="card">
       <div class="card-header">
+        <h2>iOS Client Distribution (Modded IPA &amp; Tweak .deb)</h2>
+        <div class="card-header-actions">
+          <a class="btn sm ghost" href="/setup">Open Device Setup Page</a>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Install the standalone <b>Modded Private Edition IPA</b> (AppSync Unified / jailbroken, no <code>.deb</code> needed) or the Cydia Substrate <code>.deb</code>:
+      </p>
+      <div class="btn-row" style="margin-top:10px">
+        <a class="btn primary sm" href="/tweak/sfp-private-5261.ipa">Download Modded IPA (v5.26.1)</a>
+        <a class="btn ghost sm" href="/tweak/sfp-private.deb">Download Tweak .deb</a>
+        <a class="btn ghost sm" href="/tweak/SFPPrivate.dylib">Download Raw .dylib</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
         <h2>Stock v5.26.1 DLC Asset Packs (<span class="mono" id="assets-dir-lbl">assets/fm-0036</span>)</h2>
       </div>
       <div class="table-wrap">
@@ -768,6 +785,62 @@
 
   <!-- PRIVATE EDITION STUDIO TAB -->
   <section class="tab-panel" id="tab-tweaks">
+    <div class="card">
+      <div class="card-header">
+        <h2>Server-Wide Weather Control (All Connected Clients)</h2>
+        <div class="card-header-actions">
+          <span class="mono muted" id="ww-status-lbl">Loading...</span>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Broadcasts live weather and time-of-day to all connected Private Edition iOS clients via heartbeat &amp; startup sync (thread-safe Run Loop dispatch).
+      </p>
+      <div style="margin-top:10px">
+        <label style="display:inline-block;cursor:pointer;font-weight:bold">
+          <input type="checkbox" id="ww-enabled" style="width:auto;vertical-align:middle" onchange="saveWorldWeather()" />
+          Enable Server-Wide Weather Sync (overrides local device weather)
+        </label>
+      </div>
+      <div class="split-2" style="margin-top:12px">
+        <div class="col">
+          <label for="ww-weather">Server Weather Condition</label>
+          <select id="ww-weather" onchange="saveWorldWeather(true)">
+            <option value="sunny">Sunny / Clear</option>
+            <option value="snow">Winter Snow</option>
+            <option value="snow_xmas">Christmas Snowfall</option>
+            <option value="stormy">Thunderstorm</option>
+            <option value="auto">Automatic (Game Default)</option>
+          </select>
+          <div class="btn-row" style="margin-top:8px">
+            <button type="button" class="ghost sm" onclick="pickWorldWeather('sunny')">Sunny</button>
+            <button type="button" class="ghost sm" onclick="pickWorldWeather('snow')">Snow</button>
+            <button type="button" class="ghost sm" onclick="pickWorldWeather('snow_xmas')">Xmas Snow</button>
+            <button type="button" class="ghost sm" onclick="pickWorldWeather('stormy')">Storm</button>
+            <button type="button" class="ghost sm" onclick="pickWorldWeather('auto')">Auto</button>
+          </div>
+        </div>
+        <div class="col">
+          <label for="ww-tod">Server Time of Day</label>
+          <select id="ww-tod" onchange="saveWorldWeather(true)">
+            <option value="daynight">Day / Night Cycle</option>
+            <option value="day">Always Day</option>
+            <option value="night">Always Night</option>
+            <option value="auto">Automatic (Game Default)</option>
+          </select>
+          <div class="btn-row" style="margin-top:8px">
+            <button type="button" class="ghost sm" onclick="pickWorldTod('daynight')">Cycle</button>
+            <button type="button" class="ghost sm" onclick="pickWorldTod('day')">Day</button>
+            <button type="button" class="ghost sm" onclick="pickWorldTod('night')">Night</button>
+            <button type="button" class="ghost sm" onclick="pickWorldTod('auto')">Auto</button>
+          </div>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:12px">
+        <button type="button" class="primary sm" onclick="saveWorldWeather(true)">Push Live Weather Now</button>
+        <button type="button" class="warn sm" onclick="saveWorldWeather(false)">Turn Off Server Weather</button>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-header">
         <h2>Private Edition Studio (v5.26.1 Engine &amp; DataPush)</h2>
@@ -1594,6 +1667,7 @@ function refreshAll() {
   loadAccountsAndStore();
   loadSaves();
   loadCrashes();
+  loadWorldWeather();
   loadGameTweaks();
   loadTraffic();
 }
@@ -1877,6 +1951,60 @@ function applyGameTweaks() {
     toast("Applied game tweaks & rebuilt manifest_400" + pid);
     loadGameTweaks();
     loadStatus();
+  });
+}
+
+function renderWorldWeatherState(ww) {
+  if (!ww) return;
+  var en = document.getElementById("ww-enabled");
+  var wSel = document.getElementById("ww-weather");
+  var tSel = document.getElementById("ww-tod");
+  var lbl = document.getElementById("ww-status-lbl");
+  if (en) en.checked = !!ww.enabled;
+  if (wSel && ww.weather) wSel.value = ww.weather;
+  if (tSel && ww.time_of_day) tSel.value = ww.time_of_day;
+  if (lbl) {
+    lbl.textContent = ww.enabled
+      ? ("LIVE: " + ww.weather + " + " + ww.time_of_day + " (rev #" + ww.revision + ")")
+      : ("OFF (local control · rev #" + ww.revision + ")");
+  }
+}
+
+function loadWorldWeather() {
+  api("/admin/weather", {}, function(err, data) {
+    if (err || !data) return;
+    renderWorldWeatherState(data);
+  });
+}
+
+function pickWorldWeather(w) {
+  var sel = document.getElementById("ww-weather");
+  if (sel) sel.value = w;
+  saveWorldWeather(true);
+}
+
+function pickWorldTod(t) {
+  var sel = document.getElementById("ww-tod");
+  if (sel) sel.value = t;
+  saveWorldWeather(true);
+}
+
+function saveWorldWeather(forceEnable) {
+  var enBox = document.getElementById("ww-enabled");
+  var enabledVal = (typeof forceEnable === "boolean") ? forceEnable : !!(enBox && enBox.checked);
+  if (enBox) enBox.checked = enabledVal;
+  var payload = {
+    enabled: enabledVal,
+    weather: document.getElementById("ww-weather").value,
+    time_of_day: document.getElementById("ww-tod").value
+  };
+  api("/admin/weather", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    renderWorldWeatherState(res);
+    toast(res.enabled ? ("Server weather LIVE: " + res.weather + " / " + res.time_of_day) : "Server weather disabled (local mode)");
   });
 }
 

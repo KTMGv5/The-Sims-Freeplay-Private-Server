@@ -459,3 +459,133 @@ def test_real_v5261_sbin_patchers_preserve_v3_integrity() -> None:
         patched_sp, count = patch_specials_store_sb((_BASE_SBINS_DIR / fn).read_bytes(), filename=fn)
         validate_v3_sbin_integrity(f"/published/data/{fn}", patched_sp)
         assert count >= 0
+
+
+def test_world_weather_admin_and_private_endpoints(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, routing_mode="multi_domain")
+    with TestClient(create_app(cfg)) as client:
+        # 1. Default weather is disabled / revision 0
+        r0 = client.get("/admin/weather")
+        assert r0.status_code == 200
+        assert r0.json()["enabled"] is False
+        assert r0.json()["revision"] == 0
+
+        # 2. Invalid weather value rejected with 400
+        r_bad = client.post("/admin/weather", json={"enabled": True, "weather": "tornado"})
+        assert r_bad.status_code == 400
+
+        # 3. Enable snow + night from admin -> bumps revision & reflects in /private/world, /private/me, /private/heartbeat
+        r_set = client.post(
+            "/admin/weather",
+            json={"enabled": True, "weather": "snow", "time_of_day": "night"},
+        )
+        assert r_set.status_code == 200
+        j_set = r_set.json()
+        assert j_set["ok"] is True
+        assert j_set["enabled"] is True
+        assert j_set["weather"] == "snow"
+        assert j_set["time_of_day"] == "night"
+        assert j_set["revision"] == 1
+
+        r_world = client.get("/private/world")
+        assert r_world.status_code == 200
+        assert r_world.json()["world_weather"]["weather"] == "snow"
+        assert r_world.json()["world_weather"]["revision"] == 1
+
+        # Register account and check /private/me and /private/heartbeat include world_weather
+        reg = client.post(
+            "/private/register",
+            json={"username": "weatheruser", "password": "secret123"},
+        ).json()
+        tok = reg["account"]["auth_token"]
+
+        me = client.get(f"/private/me?token={tok}").json()
+        assert me["world_weather"]["weather"] == "snow"
+        assert me["world_weather"]["time_of_day"] == "night"
+
+        hb = client.post("/private/heartbeat", json={"token": tok, "elapsed_sec": 60}).json()
+        assert hb["world_weather"]["revision"] == 1
+
+        # Turn off server weather
+        r_off = client.post("/admin/weather", json={"enabled": False})
+        assert r_off.status_code == 200
+        assert r_off.json()["enabled"] is False
+        assert r_off.json()["revision"] == 2
+
+
+def test_inject_load_dylib_and_patch_macho32() -> None:
+    from tools.build_modded_ipa import (
+        DEFAULT_EMBED_NAME,
+        LC_CODE_SIGNATURE,
+        LC_LOAD_DYLIB,
+        LC_SEGMENT,
+        MH_MAGIC,
+        _parse_macho32,
+        inject_load_dylib_and_patch_macho32,
+    )
+
+    # Construct a minimal valid 32-bit Mach-O with __TEXT segment (with 1 section at offset 1024),
+    # __LINKEDIT segment, and trailing LC_CODE_SIGNATURE (at offset 960..1024 -> wait sig past section)
+    hdr_space = 1024
+    sec_off = 1024
+    # Segment 1: __TEXT (56 + 68 = 124 bytes) with section offset = 1024
+    seg_text = struct.pack(
+        "<2I16s8I",
+        LC_SEGMENT,
+        124,
+        b"__TEXT\x00".ljust(16, b"\x00"),
+        0x4000,
+        0x1000,
+        0,
+        sec_off + 256,
+        7,
+        5,
+        1,
+        0,
+    ) + struct.pack(
+        "<16s16s9I",
+        b"__text\x00".ljust(16, b"\x00"),
+        b"__TEXT\x00".ljust(16, b"\x00"),
+        0x4400,
+        256,
+        sec_off,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    sig_dataoff = sec_off + 256
+    # Segment 2: __LINKEDIT (56 bytes)
+    seg_le = struct.pack(
+        "<2I16s8I",
+        LC_SEGMENT,
+        56,
+        b"__LINKEDIT\x00".ljust(16, b"\x00"),
+        0x5000,
+        0x1000,
+        sig_dataoff,
+        64,
+        1,
+        1,
+        0,
+        0,
+    )
+    # LC_CODE_SIGNATURE (16 bytes)
+    lc_sig = struct.pack("<4I", LC_CODE_SIGNATURE, 16, sig_dataoff, 64)
+    cmds_blob = seg_text + seg_le + lc_sig
+    mach_hdr = struct.pack("<7I", MH_MAGIC, 12, 9, 2, 3, len(cmds_blob), 0)
+    raw = bytearray(hdr_space + 256 + 64)
+    raw[:28] = mach_hdr
+    raw[28 : 28 + len(cmds_blob)] = cmds_blob
+
+    patched, meta = inject_load_dylib_and_patch_macho32(
+        bytes(raw), DEFAULT_EMBED_NAME, patch_thumb_constants=False
+    )
+    assert meta["sig_stripped"] is True
+    assert len(patched) == sig_dataoff
+    parsed = _parse_macho32(bytearray(patched))
+    assert parsed["code_sig"] is None
+    assert parsed["min_sec_off"] == sec_off
+    assert any(cmd == LC_LOAD_DYLIB for _, cmd, _ in parsed["cmds"])

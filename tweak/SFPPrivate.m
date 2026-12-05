@@ -39,7 +39,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.5.1"
+#define SFP_TWEAK_VERSION "1.6.0"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -65,6 +65,7 @@ static int  SFPVramSaverMode(void);
 static BOOL SFPComputeEffectiveDiscardMips(void);
 static void SFPSetVramSaverMode(int mode);
 static BOOL SFPTriggerWeatherIndex(int idx);
+static void SFPApplyServerWorldWeather(BOOL enabled, NSString *weather, NSString *tod, NSInteger rev);
 
 static char kSFPRequestedProductIDsKey;
 static char kSFPCancelledRequestKey;
@@ -960,6 +961,8 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)refreshProfileWithCompletion:(void (^)(BOOL ok))completion;
 - (void)fetchFriendsWithCompletion:(void (^)(NSArray *friendIDs, NSError *err))completion;
 - (void)sendHeartbeat;
+- (void)fetchWorldWeather;
+- (void)handleWorldWeatherFromJSON:(NSDictionary *)json;
 - (void)redeemRewardKey:(NSString *)key completion:(void (^)(BOOL ok, NSString *msg))completion;
 
 - (void)addStoreObserver:(id<SKPaymentTransactionObserver>)obs;
@@ -2103,9 +2106,32 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                 [self cacheFriendsArray:fr];
             }
             [self handleAnnouncementFromJSON:json];
+            [self handleWorldWeatherFromJSON:json];
         }
         if (cbCopy) {
             cbCopy(ok);
+        }
+    }];
+}
+
+- (void)handleWorldWeatherFromJSON:(NSDictionary *)json {
+    if (![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *ww = [json objectForKey:@"world_weather"];
+    if (![ww isKindOfClass:[NSDictionary class]]) return;
+    BOOL enabled = [[ww objectForKey:@"enabled"] boolValue];
+    NSString *weather = [ww objectForKey:@"weather"];
+    NSString *tod = [ww objectForKey:@"time_of_day"];
+    NSInteger rev = [[ww objectForKey:@"revision"] integerValue];
+    SFPApplyServerWorldWeather(enabled,
+                               [weather isKindOfClass:[NSString class]] ? weather : @"",
+                               [tod isKindOfClass:[NSString class]] ? tod : @"",
+                               rev);
+}
+
+- (void)fetchWorldWeather {
+    [self requestPath:@"/private/world" method:@"GET" body:nil completion:^(NSDictionary *json, NSError *err) {
+        if (!err && [[json objectForKey:@"ok"] boolValue]) {
+            [self handleWorldWeatherFromJSON:json];
         }
     }];
 }
@@ -2161,8 +2187,11 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 }
 
 - (void)sendHeartbeat {
-    if (![self isLoggedIn]) return;
     if ([[UIApplication sharedApplication] applicationState] != UIApplicationStateActive) return;
+    if (![self isLoggedIn]) {
+        [self fetchWorldWeather];
+        return;
+    }
 
     NSDictionary *body = [NSDictionary dictionaryWithObjectsAndKeys:
                           _authToken, @"token",
@@ -2177,6 +2206,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
             [self persistPrefs];
             [self updateHUDPill];
             [self handleAnnouncementFromJSON:json];
+            [self handleWorldWeatherFromJSON:json];
         }
     }];
 }
@@ -2382,6 +2412,8 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     }
     if ([self isLoggedIn]) {
         [self refreshProfileWithCompletion:nil];
+    } else {
+        [self fetchWorldWeather];
     }
     static BOOL sCrashUploadStarted = NO;
     if (!sCrashUploadStarted) {
@@ -3662,7 +3694,9 @@ static void SFPInstallHomeStoreEngineOptimizations(NSString *bundleID) {
     uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
     const uint32_t *consts = (const uint32_t *)(slide + 0x00762150);
     const uint32_t *ctorInsns = (const uint32_t *)(slide + 0x007635b0);
-    if (consts[0] != 1 || consts[1] != 0 || consts[2] != 1 || consts[3] != 4 ||
+    BOOL stockConsts = (consts[0] == 1 && consts[1] == 0 && consts[2] == 1 && consts[3] == 4);
+    BOOL patchedConsts = (consts[0] == 1 && consts[1] == 0 && consts[2] == 2 && consts[3] == 12);
+    if ((!stockConsts && !patchedConsts) ||
         ctorInsns[0] != 0xe30228b4 || ctorInsns[1] != 0xe3a03000 ||
         *(const uint32_t *)(slide + 0x007635f4) != 0xe3a01080) {
         NSLog(@"[SFPPrivate] HomeStore binary signature mismatch; skipping engine hooks.");
@@ -3779,9 +3813,15 @@ static float *sSFPEngineLODBiasPtr = NULL;
 static SFPWeatherSlot sSFPWeatherActions[7];
 static int sSFPEngineNCPU = 1;
 static uint64_t sSFPEnginePhysMem = 0;
+static volatile int32_t sSFPPendingTimeIdx = -1;
 static volatile int32_t sSFPPendingWeatherIdx = -1;
 static volatile int32_t sSFPPendingGraphVal = -1;
 static volatile int32_t sSFPPendingDiscardMipsVal = -1;
+static volatile BOOL sSFPServerWeatherActive = NO;
+static volatile int32_t sSFPServerWeatherDesiredTime = -1;
+static volatile int32_t sSFPServerWeatherDesiredWthr = -1;
+static volatile int32_t sSFPServerWeatherDesiredRev = -1;
+static volatile int32_t sSFPServerWeatherAppliedRev = -1;
 
 typedef void (*SFPGameTickFn)(void *appEngine);
 static SFPGameTickFn sOrigGameTick = NULL;
@@ -3845,6 +3885,41 @@ static void SFPSetVramSaverMode(int mode) {
     }
 }
 
+static void SFPApplyServerWorldWeather(BOOL enabled, NSString *weather, NSString *tod, NSInteger rev) {
+    sSFPServerWeatherActive = enabled;
+    if (!enabled) {
+        sSFPServerWeatherDesiredRev = (int32_t)rev;
+        sSFPServerWeatherAppliedRev = (int32_t)rev;
+        OSMemoryBarrier();
+        return;
+    }
+    int32_t wIdx = -1;
+    if ([weather isEqualToString:@"sunny"])          wIdx = 3;
+    else if ([weather isEqualToString:@"snow"])      wIdx = 4;
+    else if ([weather isEqualToString:@"snow_xmas"]) wIdx = 5;
+    else if ([weather isEqualToString:@"stormy"])    wIdx = 6;
+
+    int32_t tIdx = -1;
+    if ([tod isEqualToString:@"day"])           tIdx = 0;
+    else if ([tod isEqualToString:@"night"])    tIdx = 1;
+    else if ([tod isEqualToString:@"daynight"]) tIdx = 2;
+
+    sSFPServerWeatherDesiredTime = tIdx;
+    sSFPServerWeatherDesiredWthr = wIdx;
+    sSFPServerWeatherDesiredRev = (int32_t)rev;
+    OSMemoryBarrier();
+}
+
+static void sfp_InvokeWeatherSlot(int32_t idx) {
+    if (idx < 0 || idx >= 7) return;
+    if (sSFPWeatherActions[idx].ready && sSFPWeatherActions[idx].invoker) {
+        SFPWeatherSlot slot = sSFPWeatherActions[idx];
+        const void *pPtr = slot.functorWords;
+        SFPRecordBreadcrumbC("weather", "runloop");
+        slot.invoker(&pPtr);
+    }
+}
+
 static void sfp_GameRunLoopTick(void *appEngine) {
     int32_t gVal = sSFPPendingGraphVal;
     if (gVal >= 0 && OSAtomicCompareAndSwap32Barrier(gVal, -1, &sSFPPendingGraphVal)) {
@@ -3858,14 +3933,27 @@ static void sfp_GameRunLoopTick(void *appEngine) {
             *sSFPEngineDiscardMipsPtr = (int)dVal;
         }
     }
+    if (sSFPServerWeatherActive) {
+        int32_t dRev = sSFPServerWeatherDesiredRev;
+        if (dRev >= 0 && dRev != sSFPServerWeatherAppliedRev) {
+            int32_t tIdx = sSFPServerWeatherDesiredTime;
+            int32_t wIdx = sSFPServerWeatherDesiredWthr;
+            BOOL tReady = (tIdx < 0) || (tIdx < 7 && sSFPWeatherActions[tIdx].ready);
+            BOOL wReady = (wIdx < 0) || (wIdx < 7 && sSFPWeatherActions[wIdx].ready);
+            if (tReady && wReady && (tIdx >= 0 || wIdx >= 0)) {
+                sSFPServerWeatherAppliedRev = dRev;
+                if (tIdx >= 0) sfp_InvokeWeatherSlot(tIdx);
+                if (wIdx >= 0) sfp_InvokeWeatherSlot(wIdx);
+            }
+        }
+    }
+    int32_t tIdx = sSFPPendingTimeIdx;
+    if (tIdx >= 0 && OSAtomicCompareAndSwap32Barrier(tIdx, -1, &sSFPPendingTimeIdx)) {
+        sfp_InvokeWeatherSlot(tIdx);
+    }
     int32_t wIdx = sSFPPendingWeatherIdx;
     if (wIdx >= 0 && OSAtomicCompareAndSwap32Barrier(wIdx, -1, &sSFPPendingWeatherIdx)) {
-        if (wIdx < 7 && sSFPWeatherActions[wIdx].ready && sSFPWeatherActions[wIdx].invoker) {
-            SFPWeatherSlot slot = sSFPWeatherActions[wIdx];
-            const void *pPtr = slot.functorWords;
-            SFPRecordBreadcrumbC("weather", "runloop");
-            slot.invoker(&pPtr);
-        }
+        sfp_InvokeWeatherSlot(wIdx);
     }
     if (sOrigGameTick) {
         sOrigGameTick(appEngine);
@@ -3877,7 +3965,11 @@ static BOOL SFPTriggerWeatherIndex(int idx) {
         !sSFPWeatherActions[idx].ready || !sSFPWeatherActions[idx].invoker) {
         return NO;
     }
-    sSFPPendingWeatherIdx = idx;
+    if (idx <= 2) {
+        sSFPPendingTimeIdx = idx;
+    } else {
+        sSFPPendingWeatherIdx = idx;
+    }
     OSMemoryBarrier();
     return YES;
 }
@@ -4040,6 +4132,12 @@ static void SFPInstallEngineRegistryHooks(NSString *bundleID) {
 __attribute__((constructor))
 static void SFPPrivateInitialize(void) {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    if (getenv("SFP_PRIVATE_LOADED") != NULL) {
+        NSLog(@"[SFPPrivate] Already loaded in process; skipping duplicate initialization.");
+        [pool drain];
+        return;
+    }
+    setenv("SFP_PRIVATE_LOADED", "1", 1);
     sSFPLaunchTime = CFAbsoluteTimeGetCurrent();
     sSFPIsLegacyIOS6 = ([[[UIDevice currentDevice] systemVersion] floatValue] < 7.0f);
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
