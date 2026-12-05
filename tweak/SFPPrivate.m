@@ -38,7 +38,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.2.8"
+#define SFP_TWEAK_VERSION "1.3.0"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -50,6 +50,8 @@ static NSString *const kSFPPrefDisplayName  = @"sfp_priv_display_name";
 static NSString *const kSFPPrefPoints       = @"sfp_priv_playtime_points";
 static NSString *const kSFPPrefPlaySeconds  = @"sfp_priv_playtime_seconds";
 static NSString *const kSFPPrefPtsPerMin    = @"sfp_priv_pts_per_min";
+static NSString *const kSFPPrefPillNormX    = @"sfp_pill_norm_x";
+static NSString *const kSFPPrefPillNormY    = @"sfp_pill_norm_y";
 
 static char kSFPRequestedProductIDsKey;
 static char kSFPCancelledRequestKey;
@@ -843,10 +845,16 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
     SFPHUDOverlayView *_hudOverlay;
     UIButton *_hudPill;
+    CAGradientLayer *_hudPillGradient;
+    UIView *_hudStatusDot;
     NSString *_hudStatusText;
     CFAbsoluteTime _hudStatusExpiry;
     BOOL _hudStatusIsError;
     NSUInteger _hudStatusSeq;
+    NSUInteger _hudDimSeq;
+    BOOL _hasSavedPillPos;
+    double _pillNormX;
+    double _pillNormY;
     BOOL _pillHidden;
     BOOL _panelVisible;
     void (^_storedGCAuthHandler)(UIViewController *, NSError *);
@@ -898,8 +906,51 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)updateHUDPill;
 - (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError;
 - (void)hideHUDPill;
+- (void)savePillNormalizedPosition;
+- (void)resetHUDPillPosition;
 - (void)uploadPendingCrashReports;
 @end
+
+static void SFPStyleTextFieldPlaceholder(UITextField *tf, NSString *placeholder) {
+    tf.placeholder = placeholder;
+    if ([tf respondsToSelector:@selector(setAttributedPlaceholder:)]) {
+        Class attrCls = NSClassFromString(@"NSAttributedString");
+        NSString **fgKeyPtr = (NSString **)dlsym(RTLD_DEFAULT, "NSForegroundColorAttributeName");
+        if (attrCls && fgKeyPtr && *fgKeyPtr && placeholder) {
+            NSDictionary *attrs = [NSDictionary dictionaryWithObject:[UIColor colorWithRed:0.55f green:0.63f blue:0.75f alpha:1.0f]
+                                                            forKey:*fgKeyPtr];
+            NSAttributedString *as = [[attrCls alloc] initWithString:placeholder attributes:attrs];
+            [(id)tf setAttributedPlaceholder:as];
+            [as release];
+        }
+    }
+}
+
+static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height) {
+    UIView *banner = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, width, height)];
+    banner.backgroundColor = [UIColor colorWithRed:0.06f green:0.17f blue:0.29f alpha:1.0f];
+    banner.clipsToBounds = YES;
+    banner.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+    CAGradientLayer *grad = [CAGradientLayer layer];
+    grad.frame = banner.bounds;
+    grad.colors = [NSArray arrayWithObjects:
+        (id)[UIColor colorWithRed:0.05f green:0.25f blue:0.40f alpha:1.0f].CGColor,
+        (id)[UIColor colorWithRed:0.08f green:0.13f blue:0.22f alpha:1.0f].CGColor,
+        nil];
+    grad.startPoint = CGPointMake(0.0f, 0.0f);
+    grad.endPoint = CGPointMake(1.0f, 1.0f);
+    [banner.layer insertSublayer:grad atIndex:0];
+
+    UIView *accentLine = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, width, 3.0f)];
+    accentLine.backgroundColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
+    accentLine.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [banner addSubview:accentLine];
+    [accentLine release];
+
+    [card insertSubview:banner atIndex:0];
+    [banner release];
+}
 
 // ============================================================================
 // Native iOS 6 / iOS 8 Login View Controller
@@ -959,15 +1010,23 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
 - (UITextField *)makeField:(NSString *)placeholder frame:(CGRect)f secure:(BOOL)sec text:(NSString *)val {
     UITextField *tf = [[UITextField alloc] initWithFrame:f];
-    tf.placeholder = placeholder;
     tf.text = val;
     tf.secureTextEntry = sec;
     tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     tf.autocorrectionType = UITextAutocorrectionTypeNo;
-    tf.borderStyle = UITextBorderStyleRoundedRect;
-    tf.backgroundColor = [UIColor whiteColor];
-    tf.textColor = [UIColor blackColor];
-    tf.font = [UIFont systemFontOfSize:15.0f];
+    tf.borderStyle = UITextBorderStyleNone;
+    tf.backgroundColor = [UIColor colorWithRed:0.07f green:0.11f blue:0.19f alpha:1.0f];
+    tf.textColor = [UIColor whiteColor];
+    tf.font = [UIFont systemFontOfSize:14.0f];
+    tf.layer.cornerRadius = 8.0f;
+    tf.layer.borderWidth = 1.0f;
+    tf.layer.borderColor = [UIColor colorWithRed:0.22f green:0.30f blue:0.43f alpha:1.0f].CGColor;
+    UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0.0f, 0.0f, 10.0f, f.size.height)];
+    pad.backgroundColor = [UIColor clearColor];
+    tf.leftView = pad;
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    [pad release];
+    SFPStyleTextFieldPlaceholder(tf, placeholder);
     tf.delegate = self;
     tf.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     return [tf autorelease];
@@ -977,10 +1036,12 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = f;
     b.backgroundColor = bg;
-    b.layer.cornerRadius = 8.0f;
+    b.layer.cornerRadius = 9.0f;
+    b.layer.borderWidth = 1.0f;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.14f].CGColor;
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
     return b;
@@ -988,25 +1049,28 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithRed:0.06f green:0.09f blue:0.16f alpha:0.97f];
+    self.view.backgroundColor = [UIColor colorWithRed:0.03f green:0.06f blue:0.12f alpha:0.95f];
 
     _scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     _scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_scrollView];
 
     CGFloat landscapeW = MAX(self.view.bounds.size.width, self.view.bounds.size.height);
-    CGFloat w = MIN(landscapeW - 40.0f, 360.0f);
+    CGFloat w = MIN(landscapeW - 36.0f, 384.0f);
     CGFloat x = MAX(12.0f, (self.view.bounds.size.width - w) * 0.5f);
-    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 20.0f, w, 330.0f)];
-    _cardView.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
-    _cardView.layer.cornerRadius = 12.0f;
-    _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.5f].CGColor;
+    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 18.0f, w, 358.0f)];
+    _cardView.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.15f alpha:1.0f];
+    _cardView.layer.cornerRadius = 14.0f;
+    _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.50f].CGColor;
     _cardView.layer.borderWidth = 1.0f;
+    _cardView.clipsToBounds = YES;
     _cardView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     [_scrollView addSubview:_cardView];
     UIView *card = _cardView;
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 14, w - 32, 26)];
+    SFPAddTopGradientBanner(card, w, 68.0f);
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(16, 13, w - 32, 24)];
     title.backgroundColor = [UIColor clearColor];
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:18.0f];
@@ -1015,9 +1079,9 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [card addSubview:title];
     [title release];
 
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 40, w - 32, 20)];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 38, w - 32, 18)];
     sub.backgroundColor = [UIColor clearColor];
-    sub.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.72f alpha:1.0f];
+    sub.textColor = [UIColor colorWithRed:0.49f green:0.83f blue:0.99f alpha:1.0f];
     sub.font = [UIFont systemFontOfSize:12.0f];
     sub.textAlignment = NSTextAlignmentCenter;
     sub.text = @"Cloud Saves · Playtime Store · Neighbor Towns";
@@ -1025,25 +1089,25 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [sub release];
 
     _userField = [[self makeField:@"Username (2-32 chars)"
-                            frame:CGRectMake(16, 72, w - 32, 36)
+                            frame:CGRectMake(16, 80, w - 32, 38)
                            secure:NO
                              text:[[SFPPrivateManager shared] username] ?: @""] retain];
     [card addSubview:_userField];
 
     _passField = [[self makeField:@"Password (4+ chars)"
-                            frame:CGRectMake(16, 116, w - 32, 36)
+                            frame:CGRectMake(16, 126, w - 32, 38)
                            secure:YES
                              text:@""] retain];
     [card addSubview:_passField];
 
     _serverField = [[self makeField:@"Server URL"
-                              frame:CGRectMake(16, 160, w - 32, 32)
+                              frame:CGRectMake(16, 172, w - 32, 34)
                              secure:NO
                                text:[[SFPPrivateManager shared] serverURL]] retain];
     _serverField.font = [UIFont systemFontOfSize:12.0f];
     [card addSubview:_serverField];
 
-    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 198, w - 32, 32)];
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 212, w - 32, 32)];
     _statusLabel.backgroundColor = [UIColor clearColor];
     _statusLabel.textColor = [UIColor colorWithRed:0.98f green:0.75f blue:0.15f alpha:1.0f];
     _statusLabel.font = [UIFont systemFontOfSize:12.0f];
@@ -1054,24 +1118,33 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
     CGFloat halfW = (w - 42.0f) * 0.5f;
     _loginBtn = [[self makeButton:@"Log In"
-                            frame:CGRectMake(16, 236, halfW, 40)
+                            frame:CGRectMake(16, 250, halfW, 40)
                                bg:[UIColor colorWithRed:0.01f green:0.52f blue:0.78f alpha:1.0f]
                            action:@selector(onLogin)] retain];
     [card addSubview:_loginBtn];
 
     _regBtn = [[self makeButton:@"Create Account"
-                          frame:CGRectMake(26 + halfW, 236, halfW, 40)
+                          frame:CGRectMake(26 + halfW, 250, halfW, 40)
                              bg:[UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
                          action:@selector(onRegister)] retain];
     [card addSubview:_regBtn];
 
     UIButton *cancelBtn = [self makeButton:@"Cancel"
-                                     frame:CGRectMake(16, 284, w - 32, 34)
-                                        bg:[UIColor colorWithRed:0.20f green:0.25f blue:0.33f alpha:1.0f]
+                                     frame:CGRectMake(16, 298, w - 32, 34)
+                                        bg:[UIColor colorWithRed:0.16f green:0.22f blue:0.31f alpha:1.0f]
                                     action:@selector(onCancel)];
     [card addSubview:cancelBtn];
 
-    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 376.0f);
+    UILabel *foot = [[UILabel alloc] initWithFrame:CGRectMake(16, 336, w - 32, 16)];
+    foot.backgroundColor = [UIColor clearColor];
+    foot.textColor = [UIColor colorWithRed:0.45f green:0.53f blue:0.65f alpha:1.0f];
+    foot.font = [UIFont systemFontOfSize:10.5f];
+    foot.textAlignment = NSTextAlignmentCenter;
+    foot.text = [NSString stringWithFormat:@"SFPPrivate v%s", SFP_TWEAK_VERSION];
+    [card addSubview:foot];
+    [foot release];
+
+    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 396.0f);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1174,7 +1247,11 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 @interface SFPControlPanelViewController : UIViewController {
     UIScrollView *_scrollView;
     UIView *_cardView;
+    UILabel *_avatarLabel;
     UILabel *_infoLabel;
+    UILabel *_balanceValueLabel;
+    UILabel *_rateValueLabel;
+    UILabel *_serverValueLabel;
     UILabel *_rewardStatusLabel;
     BOOL _redeeming;
 }
@@ -1184,7 +1261,11 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)dealloc {
     [_scrollView release];
     [_cardView release];
+    [_avatarLabel release];
     [_infoLabel release];
+    [_balanceValueLabel release];
+    [_rateValueLabel release];
+    [_serverValueLabel release];
     [_rewardStatusLabel release];
     [super dealloc];
 }
@@ -1202,10 +1283,13 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.frame = f;
     b.backgroundColor = bg;
-    b.layer.cornerRadius = 8.0f;
+    b.layer.cornerRadius = 9.0f;
+    b.layer.borderWidth = 1.0f;
+    b.layer.borderColor = [UIColor colorWithWhite:1.0f alpha:0.14f].CGColor;
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
@@ -1213,121 +1297,203 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)updateInfoText {
     SFPPrivateManager *m = [SFPPrivateManager shared];
     if ([m isLoggedIn]) {
+        NSString *dn = [m displayName] ?: @"Player";
+        NSString *initial = (dn.length > 0) ? [[dn substringToIndex:1] uppercaseString] : @"P";
+        _avatarLabel.text = initial;
+        _avatarLabel.backgroundColor = [UIColor colorWithRed:0.02f green:0.52f blue:0.78f alpha:1.0f];
+        _infoLabel.text = [NSString stringWithFormat:@"%@\n@%@ · %@", dn, [m username] ?: @"-", [m gcPlayerID] ?: @"-"];
+
         NSInteger mins = [m playtimeSeconds] / 60;
         NSInteger hrs = mins / 60;
         NSInteger rem = mins % 60;
         NSString *tStr = hrs > 0
             ? [NSString stringWithFormat:@"%ldh %ldm", (long)hrs, (long)rem]
             : [NSString stringWithFormat:@"%ldm", (long)mins];
-        _infoLabel.text = [NSString stringWithFormat:
-            @"Account: %@ (@%@)\nPlayer ID: %@\nPlaytime: %@  (+%ld PT/min)\nBalance: %ld PT\nServer: %@",
-            [m displayName], [m username], [m gcPlayerID], tStr,
-            (long)[m pointsPerMinute], (long)[m playtimePoints], [m serverURL]];
+        _balanceValueLabel.text = [NSString stringWithFormat:@"%ld PT", (long)[m playtimePoints]];
+        _rateValueLabel.text = [NSString stringWithFormat:@"%@ (+%ld/m)", tStr, (long)[m pointsPerMinute]];
     } else {
-        _infoLabel.text = [NSString stringWithFormat:
-            @"Status: Not Signed In\nSign in to unlock the Playtime Store,\nCloud Saves, Ad-Hoc Gifts & Party Boat!\nServer: %@",
-            [m serverURL]];
+        _avatarLabel.text = @"?";
+        _avatarLabel.backgroundColor = [UIColor colorWithRed:0.24f green:0.30f blue:0.40f alpha:1.0f];
+        _infoLabel.text = @"Not Signed In\nTap Log In below to sync Cloud & Store";
+        _balanceValueLabel.text = @"-- PT";
+        _rateValueLabel.text = @"Sign in required";
     }
+    _serverValueLabel.text = [NSString stringWithFormat:@"Server: %@", [m serverURL]];
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.view.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.14f alpha:0.96f];
+    self.view.backgroundColor = [UIColor colorWithRed:0.03f green:0.06f blue:0.12f alpha:0.95f];
 
     _scrollView = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     _scrollView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [self.view addSubview:_scrollView];
 
     CGFloat landscapeW = MAX(self.view.bounds.size.width, self.view.bounds.size.height);
-    CGFloat w = MIN(landscapeW - 32.0f, 380.0f);
+    CGFloat w = MIN(landscapeW - 30.0f, 404.0f);
     CGFloat x = MAX(12.0f, (self.view.bounds.size.width - w) * 0.5f);
     CGFloat halfW = (w - 40.0f) * 0.5f;
 
-    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 16.0f, w, 464.0f)];
-    _cardView.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.23f alpha:1.0f];
-    _cardView.layer.cornerRadius = 12.0f;
+    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 14.0f, w, 496.0f)];
+    _cardView.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.15f alpha:1.0f];
+    _cardView.layer.cornerRadius = 14.0f;
     _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.55f].CGColor;
     _cardView.layer.borderWidth = 1.0f;
+    _cardView.clipsToBounds = YES;
     _cardView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin;
     [_scrollView addSubview:_cardView];
     UIView *card = _cardView;
 
-    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, w - 32, 24)];
+    SFPAddTopGradientBanner(card, w, 92.0f);
+
+    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, w - 32, 20)];
     hdr.backgroundColor = [UIColor clearColor];
-    hdr.textColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
-    hdr.font = [UIFont boldSystemFontOfSize:17.0f];
-    hdr.textAlignment = NSTextAlignmentCenter;
-    hdr.text = @"SFP Private Server Hub";
+    hdr.textColor = [UIColor colorWithRed:0.49f green:0.83f blue:0.99f alpha:1.0f];
+    hdr.font = [UIFont boldSystemFontOfSize:13.0f];
+    hdr.text = @"SIMS FREEPLAY PRIVATE HUB";
     [card addSubview:hdr];
     [hdr release];
 
-    _infoLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 38, w - 32, 86)];
+    _avatarLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 36, 42, 42)];
+    _avatarLabel.layer.cornerRadius = 21.0f;
+    _avatarLabel.layer.borderWidth = 1.5f;
+    _avatarLabel.layer.borderColor = [UIColor colorWithRed:0.49f green:0.83f blue:0.99f alpha:0.8f].CGColor;
+    _avatarLabel.clipsToBounds = YES;
+    _avatarLabel.textColor = [UIColor whiteColor];
+    _avatarLabel.font = [UIFont boldSystemFontOfSize:18.0f];
+    _avatarLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:_avatarLabel];
+
+    _infoLabel = [[UILabel alloc] initWithFrame:CGRectMake(68, 36, w - 84, 44)];
     _infoLabel.backgroundColor = [UIColor clearColor];
     _infoLabel.textColor = [UIColor whiteColor];
-    _infoLabel.font = [UIFont systemFontOfSize:12.5f];
-    _infoLabel.numberOfLines = 5;
-    _infoLabel.textAlignment = NSTextAlignmentCenter;
+    _infoLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+    _infoLabel.numberOfLines = 2;
     [card addSubview:_infoLabel];
+
+    // Stat tiles row
+    UIView *balTile = [[UIView alloc] initWithFrame:CGRectMake(16, 100, halfW, 54)];
+    balTile.backgroundColor = [UIColor colorWithRed:0.07f green:0.11f blue:0.19f alpha:1.0f];
+    balTile.layer.cornerRadius = 10.0f;
+    balTile.layer.borderWidth = 1.0f;
+    balTile.layer.borderColor = [UIColor colorWithRed:0.15f green:0.21f blue:0.32f alpha:1.0f].CGColor;
+    UILabel *balLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, halfW - 20, 14)];
+    balLbl.backgroundColor = [UIColor clearColor];
+    balLbl.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.72f alpha:1.0f];
+    balLbl.font = [UIFont boldSystemFontOfSize:10.0f];
+    balLbl.text = @"PLAYTIME BALANCE";
+    [balTile addSubview:balLbl];
+    [balLbl release];
+    _balanceValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 22, halfW - 20, 24)];
+    _balanceValueLabel.backgroundColor = [UIColor clearColor];
+    _balanceValueLabel.textColor = [UIColor colorWithRed:0.29f green:0.87f blue:0.50f alpha:1.0f];
+    _balanceValueLabel.font = [UIFont boldSystemFontOfSize:18.0f];
+    [balTile addSubview:_balanceValueLabel];
+    [card addSubview:balTile];
+    [balTile release];
+
+    UIView *rateTile = [[UIView alloc] initWithFrame:CGRectMake(24 + halfW, 100, halfW, 54)];
+    rateTile.backgroundColor = [UIColor colorWithRed:0.07f green:0.11f blue:0.19f alpha:1.0f];
+    rateTile.layer.cornerRadius = 10.0f;
+    rateTile.layer.borderWidth = 1.0f;
+    rateTile.layer.borderColor = [UIColor colorWithRed:0.15f green:0.21f blue:0.32f alpha:1.0f].CGColor;
+    UILabel *rateLbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, halfW - 20, 14)];
+    rateLbl.backgroundColor = [UIColor clearColor];
+    rateLbl.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.72f alpha:1.0f];
+    rateLbl.font = [UIFont boldSystemFontOfSize:10.0f];
+    rateLbl.text = @"PLAYTIME & RATE";
+    [rateTile addSubview:rateLbl];
+    [rateLbl release];
+    _rateValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(10, 22, halfW - 20, 24)];
+    _rateValueLabel.backgroundColor = [UIColor clearColor];
+    _rateValueLabel.textColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
+    _rateValueLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    _rateValueLabel.adjustsFontSizeToFitWidth = YES;
+    [rateTile addSubview:_rateValueLabel];
+    [card addSubview:rateTile];
+    [rateTile release];
+
+    _serverValueLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 159, w - 32, 16)];
+    _serverValueLabel.backgroundColor = [UIColor clearColor];
+    _serverValueLabel.textColor = [UIColor colorWithRed:0.55f green:0.62f blue:0.72f alpha:1.0f];
+    _serverValueLabel.font = [UIFont systemFontOfSize:10.5f];
+    _serverValueLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:_serverValueLabel];
     [self updateInfoText];
 
-    UILabel *rwHdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 128, w - 32, 18)];
+    UILabel *rwHdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 182, w - 32, 18)];
     rwHdr.backgroundColor = [UIColor clearColor];
     rwHdr.textColor = [UIColor colorWithRed:0.98f green:0.75f blue:0.15f alpha:1.0f];
-    rwHdr.font = [UIFont boldSystemFontOfSize:12.0f];
+    rwHdr.font = [UIFont boldSystemFontOfSize:11.5f];
     rwHdr.textAlignment = NSTextAlignmentCenter;
-    rwHdr.text = @"Redeem Playtime Points (Instant Town Gift)";
+    rwHdr.text = @"REDEEM PLAYTIME POINTS (INSTANT GIFT)";
     [card addSubview:rwHdr];
     [rwHdr release];
 
-    [card addSubview:[self btn:@"+250K Simoleons (50 PT)"
-                         frame:CGRectMake(16, 150, halfW, 36)
-                            bg:[UIColor colorWithRed:0.13f green:0.55f blue:0.28f alpha:1.0f]
+    [card addSubview:[self btn:@"+250K § (50 PT)"
+                         frame:CGRectMake(16, 204, halfW, 36)
+                            bg:[UIColor colorWithRed:0.09f green:0.50f blue:0.25f alpha:1.0f]
                         action:@selector(onRedeemSimoleons)]];
     [card addSubview:[self btn:@"+100 LP (50 PT)"
-                         frame:CGRectMake(24 + halfW, 150, halfW, 36)
-                            bg:[UIColor colorWithRed:0.72f green:0.46f blue:0.04f alpha:1.0f]
+                         frame:CGRectMake(24 + halfW, 204, halfW, 36)
+                            bg:[UIColor colorWithRed:0.70f green:0.44f blue:0.04f alpha:1.0f]
                         action:@selector(onRedeemLP)]];
     [card addSubview:[self btn:@"+100 SP (50 PT)"
-                         frame:CGRectMake(16, 192, halfW, 36)
-                            bg:[UIColor colorWithRed:0.49f green:0.23f blue:0.73f alpha:1.0f]
+                         frame:CGRectMake(16, 246, halfW, 36)
+                            bg:[UIColor colorWithRed:0.46f green:0.21f blue:0.69f alpha:1.0f]
                         action:@selector(onRedeemSP)]];
     [card addSubview:[self btn:@"Mega Pack (150 PT)"
-                         frame:CGRectMake(24 + halfW, 192, halfW, 36)
-                            bg:[UIColor colorWithRed:0.06f green:0.46f blue:0.65f alpha:1.0f]
+                         frame:CGRectMake(24 + halfW, 246, halfW, 36)
+                            bg:[UIColor colorWithRed:0.05f green:0.45f blue:0.65f alpha:1.0f]
                         action:@selector(onRedeemMega)]];
 
-    _rewardStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 232, w - 32, 32)];
+    _rewardStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 286, w - 32, 30)];
     _rewardStatusLabel.backgroundColor = [UIColor clearColor];
     _rewardStatusLabel.textColor = [UIColor colorWithRed:0.68f green:0.86f blue:0.98f alpha:1.0f];
     _rewardStatusLabel.font = [UIFont systemFontOfSize:11.5f];
     _rewardStatusLabel.numberOfLines = 2;
     _rewardStatusLabel.textAlignment = NSTextAlignmentCenter;
-    _rewardStatusLabel.text = @"Tap a reward pack above or open the in-game Store!";
+    _rewardStatusLabel.text = @"Drag pill anywhere to save spot · tap packs above!";
     [card addSubview:_rewardStatusLabel];
 
-    [card addSubview:[self btn:@"Log In / Switch Private Account"
-                         frame:CGRectMake(16, 270, w - 32, 38)
+    [card addSubview:[self btn:@"Log In / Switch Account"
+                         frame:CGRectMake(16, 322, halfW, 38)
                             bg:[UIColor colorWithRed:0.01f green:0.52f blue:0.78f alpha:1.0f]
                         action:@selector(onSwitchAccount)]];
-    [card addSubview:[self btn:@"Sync Playtime & Balance Now"
-                         frame:CGRectMake(16, 316, w - 32, 38)
+    [card addSubview:[self btn:@"Sync Now"
+                         frame:CGRectMake(24 + halfW, 322, halfW, 38)
                             bg:[UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
                         action:@selector(onSyncNow)]];
-    [card addSubview:[self btn:@"Log Out"
-                         frame:CGRectMake(16, 362, w - 32, 36)
-                            bg:[UIColor colorWithRed:0.60f green:0.11f blue:0.11f alpha:1.0f]
-                        action:@selector(onLogout)]];
 
+    [card addSubview:[self btn:@"Reset Pill Pos"
+                         frame:CGRectMake(16, 368, halfW, 36)
+                            bg:[UIColor colorWithRed:0.17f green:0.24f blue:0.34f alpha:1.0f]
+                        action:@selector(onResetPillPos)]];
     [card addSubview:[self btn:@"Hide Pill"
-                         frame:CGRectMake(16, 408, halfW, 36)
-                            bg:[UIColor colorWithRed:0.22f green:0.27f blue:0.35f alpha:1.0f]
+                         frame:CGRectMake(24 + halfW, 368, halfW, 36)
+                            bg:[UIColor colorWithRed:0.17f green:0.24f blue:0.34f alpha:1.0f]
                         action:@selector(onHidePill)]];
+
+    [card addSubview:[self btn:@"Log Out"
+                         frame:CGRectMake(16, 412, halfW, 36)
+                            bg:[UIColor colorWithRed:0.58f green:0.11f blue:0.11f alpha:1.0f]
+                        action:@selector(onLogout)]];
     [card addSubview:[self btn:@"Close"
-                         frame:CGRectMake(24 + halfW, 408, halfW, 36)
-                            bg:[UIColor colorWithRed:0.30f green:0.36f blue:0.45f alpha:1.0f]
+                         frame:CGRectMake(24 + halfW, 412, halfW, 36)
+                            bg:[UIColor colorWithRed:0.25f green:0.32f blue:0.41f alpha:1.0f]
                         action:@selector(onClose)]];
 
-    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 504.0f);
+    UILabel *verFoot = [[UILabel alloc] initWithFrame:CGRectMake(16, 458, w - 32, 20)];
+    verFoot.backgroundColor = [UIColor clearColor];
+    verFoot.textColor = [UIColor colorWithRed:0.46f green:0.54f blue:0.65f alpha:1.0f];
+    verFoot.font = [UIFont systemFontOfSize:10.5f];
+    verFoot.textAlignment = NSTextAlignmentCenter;
+    verFoot.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · Auto-Crash Upload",
+                    SFP_TWEAK_VERSION, [[UIDevice currentDevice] systemVersion] ?: @""];
+    [card addSubview:verFoot];
+    [verFoot release];
+
+    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 528.0f);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1379,6 +1545,10 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)onLogout {
     [[SFPPrivateManager shared] logout];
     [self updateInfoText];
+}
+- (void)onResetPillPos {
+    [[SFPPrivateManager shared] resetHUDPillPosition];
+    _rewardStatusLabel.text = @"HUD pill position reset to top-right.";
 }
 - (void)onHidePill {
     [[SFPPrivateManager shared] hideHUDPill];
@@ -1451,6 +1621,8 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [_lastReceiptFileURL release];
     [_hudOverlay release];
     [_hudPill release];
+    [_hudPillGradient release];
+    [_hudStatusDot release];
     [_hudStatusText release];
     [_storedGCAuthHandler release];
     [super dealloc];
@@ -1469,6 +1641,15 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     _playtimeSeconds = [ud integerForKey:kSFPPrefPlaySeconds];
     _pointsPerMinute = [ud integerForKey:kSFPPrefPtsPerMin];
     if (_pointsPerMinute <= 0) _pointsPerMinute = 10;
+    if ([ud objectForKey:kSFPPrefPillNormX] && [ud objectForKey:kSFPPrefPillNormY]) {
+        double nx = [ud doubleForKey:kSFPPrefPillNormX];
+        double ny = [ud doubleForKey:kSFPPrefPillNormY];
+        if (nx >= 0.0 && nx <= 1.0 && ny >= 0.0 && ny <= 1.0) {
+            _hasSavedPillPos = YES;
+            _pillNormX = nx;
+            _pillNormY = ny;
+        }
+    }
 }
 
 - (void)persistPrefs {
@@ -2062,11 +2243,15 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
         _hudOverlay.transform = CGAffineTransformMakeRotation(angle);
     }
 
-    if (_hudPill) {
+    if (_hudPill && _hudOverlay) {
         CGSize os = _hudOverlay.bounds.size;
         CGFloat halfW = _hudPill.bounds.size.width * 0.5f + 4.0f;
         CGFloat halfH = _hudPill.bounds.size.height * 0.5f + 4.0f;
         CGPoint c = _hudPill.center;
+        if (_hasSavedPillPos && os.width > 0.0f && os.height > 0.0f) {
+            c.x = (CGFloat)(os.width * _pillNormX);
+            c.y = (CGFloat)(os.height * _pillNormY);
+        }
         c.x = MAX(halfW, MIN(os.width - halfW, c.x));
         c.y = MAX(halfH, MIN(os.height - halfH, c.y));
         _hudPill.center = c;
@@ -2094,23 +2279,55 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 
     if (!_hudPill) {
         CGSize os = _hudOverlay.bounds.size;
-        CGFloat pillW = 124.0f;
-        CGFloat pillH = 28.0f;
-        CGFloat x = MAX(10.0f, os.width - pillW - 10.0f);
-        CGFloat y = (os.height <= 400.0f) ? 10.0f : 22.0f;
+        CGFloat pillW = 132.0f;
+        CGFloat pillH = 30.0f;
+        CGFloat cx = MAX(pillW * 0.5f + 8.0f, os.width - pillW * 0.5f - 10.0f);
+        CGFloat cy = ((os.height <= 400.0f) ? 10.0f : 22.0f) + pillH * 0.5f;
+        if (_hasSavedPillPos && os.width > 0.0f && os.height > 0.0f) {
+            cx = MAX(pillW * 0.5f + 4.0f, MIN(os.width - pillW * 0.5f - 4.0f, (CGFloat)(os.width * _pillNormX)));
+            cy = MAX(pillH * 0.5f + 4.0f, MIN(os.height - pillH * 0.5f - 4.0f, (CGFloat)(os.height * _pillNormY)));
+        }
+
         _hudPill = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
-        _hudPill.frame = CGRectMake(x, y, pillW, pillH);
-        _hudPill.backgroundColor = [UIColor colorWithRed:0.06f green:0.12f blue:0.22f alpha:0.82f];
-        _hudPill.layer.cornerRadius = 14.0f;
+        _hudPill.bounds = CGRectMake(0.0f, 0.0f, pillW, pillH);
+        _hudPill.center = CGPointMake(cx, cy);
+        _hudPill.backgroundColor = [UIColor colorWithRed:0.06f green:0.12f blue:0.22f alpha:0.90f];
+        _hudPill.layer.cornerRadius = 15.0f;
         _hudPill.layer.borderWidth = 1.0f;
         _hudPill.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.85f].CGColor;
+        _hudPill.layer.shadowColor = [UIColor blackColor].CGColor;
+        _hudPill.layer.shadowOffset = CGSizeMake(0.0f, 2.0f);
+        _hudPill.layer.shadowRadius = 4.0f;
+        _hudPill.layer.shadowOpacity = 0.45f;
+
+        _hudPillGradient = [[CAGradientLayer layer] retain];
+        _hudPillGradient.frame = _hudPill.bounds;
+        _hudPillGradient.cornerRadius = 15.0f;
+        _hudPillGradient.masksToBounds = YES;
+        _hudPillGradient.colors = [NSArray arrayWithObjects:
+            (id)[UIColor colorWithRed:0.05f green:0.10f blue:0.19f alpha:0.94f].CGColor,
+            (id)[UIColor colorWithRed:0.09f green:0.18f blue:0.31f alpha:0.94f].CGColor,
+            nil];
+        _hudPillGradient.startPoint = CGPointMake(0.0f, 0.0f);
+        _hudPillGradient.endPoint = CGPointMake(1.0f, 1.0f);
+        [_hudPill.layer insertSublayer:_hudPillGradient atIndex:0];
+
+        _hudStatusDot = [[UIView alloc] initWithFrame:CGRectMake(10.0f, 11.5f, 7.0f, 7.0f)];
+        _hudStatusDot.layer.cornerRadius = 3.5f;
+        _hudStatusDot.userInteractionEnabled = NO;
+        _hudStatusDot.backgroundColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
+        [_hudPill addSubview:_hudStatusDot];
+
+        _hudPill.contentEdgeInsets = UIEdgeInsetsMake(0.0f, 16.0f, 0.0f, 8.0f);
         _hudPill.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
         _hudPill.titleLabel.adjustsFontSizeToFitWidth = YES;
         if ([_hudPill.titleLabel respondsToSelector:@selector(setMinimumScaleFactor:)]) {
-            _hudPill.titleLabel.minimumScaleFactor = 0.78f;
+            _hudPill.titleLabel.minimumScaleFactor = 0.75f;
         }
         [_hudPill setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         [_hudPill addTarget:self action:@selector(presentControlPanel) forControlEvents:UIControlEventTouchUpInside];
+        [_hudPill addTarget:self action:@selector(onPillTouchDown) forControlEvents:UIControlEventTouchDown];
+        [_hudPill addTarget:self action:@selector(onPillTouchReset) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
 
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onPillDragged:)];
         [_hudPill addGestureRecognizer:pan];
@@ -2124,9 +2341,75 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     [self updateHUDPill];
 }
 
+- (void)onPillTouchDown {
+    if (!_hudPill) return;
+    _hudDimSeq += 1;
+    _hudPill.alpha = 1.0f;
+    [UIView animateWithDuration:0.10 animations:^{
+        _hudPill.transform = CGAffineTransformMakeScale(0.95f, 0.95f);
+    }];
+}
+
+- (void)onPillTouchReset {
+    if (!_hudPill) return;
+    [UIView animateWithDuration:0.15 animations:^{
+        _hudPill.transform = CGAffineTransformIdentity;
+    }];
+}
+
+- (void)savePillNormalizedPosition {
+    if (!_hudPill || !_hudOverlay) return;
+    CGSize os = _hudOverlay.bounds.size;
+    if (os.width <= 0.0f || os.height <= 0.0f) return;
+    double nx = (double)_hudPill.center.x / (double)os.width;
+    double ny = (double)_hudPill.center.y / (double)os.height;
+    if (nx < 0.0) nx = 0.0;
+    if (nx > 1.0) nx = 1.0;
+    if (ny < 0.0) ny = 0.0;
+    if (ny > 1.0) ny = 1.0;
+    _hasSavedPillPos = YES;
+    _pillNormX = nx;
+    _pillNormY = ny;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setDouble:nx forKey:kSFPPrefPillNormX];
+    [ud setDouble:ny forKey:kSFPPrefPillNormY];
+    [ud synchronize];
+}
+
+- (void)resetHUDPillPosition {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        _hasSavedPillPos = NO;
+        _pillNormX = 0.0;
+        _pillNormY = 0.0;
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud removeObjectForKey:kSFPPrefPillNormX];
+        [ud removeObjectForKey:kSFPPrefPillNormY];
+        [ud synchronize];
+        if (_hudPill && _hudOverlay) {
+            CGSize os = _hudOverlay.bounds.size;
+            CGFloat pillW = _hudPill.bounds.size.width;
+            CGFloat pillH = _hudPill.bounds.size.height;
+            CGFloat cx = MAX(pillW * 0.5f + 8.0f, os.width - pillW * 0.5f - 10.0f);
+            CGFloat cy = ((os.height <= 400.0f) ? 10.0f : 22.0f) + pillH * 0.5f;
+            [UIView animateWithDuration:0.25 animations:^{
+                _hudPill.center = CGPointMake(cx, cy);
+                _hudPill.alpha = 1.0f;
+            }];
+        }
+    });
+}
+
 - (void)onPillDragged:(UIPanGestureRecognizer *)pan {
     UIView *superv = [_hudPill superview];
     if (!superv) return;
+    UIGestureRecognizerState st = [pan state];
+    if (st == UIGestureRecognizerStateBegan) {
+        _hudDimSeq += 1;
+        _hudPill.alpha = 1.0f;
+        [UIView animateWithDuration:0.10 animations:^{
+            _hudPill.transform = CGAffineTransformMakeScale(0.95f, 0.95f);
+        }];
+    }
     CGPoint delta = [pan translationInView:superv];
     CGPoint c = _hudPill.center;
     CGFloat halfW = _hudPill.bounds.size.width * 0.5f + 4.0f;
@@ -2135,6 +2418,13 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     c.y = MAX(halfH, MIN(superv.bounds.size.height - halfH, c.y + delta.y));
     _hudPill.center = c;
     [pan setTranslation:CGPointZero inView:superv];
+    if (st == UIGestureRecognizerStateEnded || st == UIGestureRecognizerStateCancelled) {
+        [UIView animateWithDuration:0.15 animations:^{
+            _hudPill.transform = CGAffineTransformIdentity;
+        }];
+        [self savePillNormalizedPosition];
+        [self updateHUDPill];
+    }
 }
 
 - (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError {
@@ -2171,31 +2461,71 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!_hudPill) return;
         BOOL hasStatus = (_hudStatusText.length > 0 && CFAbsoluteTimeGetCurrent() < _hudStatusExpiry);
+        BOOL loggedIn = [self isLoggedIn];
         NSString *txt = hasStatus
             ? _hudStatusText
-            : ([self isLoggedIn]
+            : (loggedIn
                 ? [NSString stringWithFormat:@"SFP · %ld PT", (long)_playtimePoints]
                 : @"SFP · Sign In");
         [_hudPill setTitle:txt forState:UIControlStateNormal];
 
+        UIColor *dotCol = nil;
         if (hasStatus && _hudStatusIsError) {
             _hudPill.layer.borderColor = [UIColor colorWithRed:0.97f green:0.35f blue:0.35f alpha:0.95f].CGColor;
+            dotCol = [UIColor colorWithRed:0.94f green:0.27f blue:0.27f alpha:1.0f];
         } else if (hasStatus) {
             _hudPill.layer.borderColor = [UIColor colorWithRed:0.98f green:0.75f blue:0.20f alpha:0.95f].CGColor;
-        } else {
+            dotCol = [UIColor colorWithRed:0.96f green:0.62f blue:0.04f alpha:1.0f];
+        } else if (loggedIn) {
             _hudPill.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.85f].CGColor;
+            dotCol = [UIColor colorWithRed:0.13f green:0.77f blue:0.37f alpha:1.0f];
+        } else {
+            _hudPill.layer.borderColor = [UIColor colorWithRed:0.94f green:0.27f blue:0.27f alpha:0.85f].CGColor;
+            dotCol = [UIColor colorWithRed:0.94f green:0.27f blue:0.27f alpha:1.0f];
+        }
+        if (_hudStatusDot && dotCol) {
+            _hudStatusDot.backgroundColor = dotCol;
         }
 
-        CGFloat targetW = hasStatus ? 178.0f : 124.0f;
-        CGRect f = _hudPill.frame;
-        if (fabs((double)(f.size.width - targetW)) > 0.5 && _hudOverlay) {
+        CGFloat targetW = hasStatus ? 186.0f : 132.0f;
+        CGRect b = _hudPill.bounds;
+        if (fabs((double)(b.size.width - targetW)) > 0.5 && _hudOverlay) {
             CGSize os = _hudOverlay.bounds.size;
-            CGFloat rightEdge = CGRectGetMaxX(f);
-            CGFloat newX = rightEdge - targetW;
+            CGFloat curW = b.size.width;
+            CGPoint c = _hudPill.center;
+            BOOL onLeftHalf = (os.width > 0.0f && c.x < os.width * 0.5f);
+            CGFloat newCenterX = onLeftHalf
+                ? (c.x + (targetW - curW) * 0.5f)
+                : (c.x - (targetW - curW) * 0.5f);
+            CGFloat halfW = targetW * 0.5f + 6.0f;
             if (os.width > 0.0f) {
-                newX = MAX(6.0f, MIN(os.width - targetW - 6.0f, newX));
+                newCenterX = MAX(halfW, MIN(os.width - halfW, newCenterX));
             }
-            _hudPill.frame = CGRectMake(newX, f.origin.y, targetW, f.size.height);
+            _hudPill.bounds = CGRectMake(0.0f, 0.0f, targetW, b.size.height);
+            _hudPill.center = CGPointMake(newCenterX, c.y);
+        }
+        if (_hudPillGradient) {
+            _hudPillGradient.frame = _hudPill.bounds;
+        }
+
+        _hudDimSeq += 1;
+        NSUInteger dimSeq = _hudDimSeq;
+        if (!hasStatus && loggedIn) {
+            _hudPill.alpha = 1.0f;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (_hudDimSeq == dimSeq && _hudPill && !_pillHidden) {
+                    BOOL stillHasStatus = (_hudStatusText.length > 0 && CFAbsoluteTimeGetCurrent() < _hudStatusExpiry);
+                    if (!stillHasStatus && [self isLoggedIn]) {
+                        [UIView animateWithDuration:0.35 animations:^{
+                            _hudPill.alpha = 0.72f;
+                        }];
+                    }
+                }
+            });
+        } else {
+            [UIView animateWithDuration:0.15 animations:^{
+                _hudPill.alpha = 1.0f;
+            }];
         }
     });
 }

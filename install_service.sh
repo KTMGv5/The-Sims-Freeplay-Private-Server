@@ -20,7 +20,7 @@ fi
 cat > /etc/systemd/system/sfp-server.service <<EOF
 [Unit]
 Description=The Sims FreePlay v5.26.1 Private Server (HTTP/HTTPS/DNS + Admin & VPN Portal)
-After=network-online.target strongswan-starter.service xl2tpd.service
+After=network-online.target NetworkManager-wait-online.service systemd-networkd-wait-online.service strongswan-starter.service xl2tpd.service
 Wants=network-online.target
 
 [Service]

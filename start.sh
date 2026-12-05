@@ -12,6 +12,26 @@ if [ ! -x ".venv/bin/python" ]; then
   exit 1
 fi
 
+detect_lan_ip() {
+  local ip=""
+  ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  if [[ -n "$ip" && "$ip" != 127.* && "$ip" != 169.254.* && "$ip" != 192.168.122.* ]]; then
+    echo "$ip"
+    return 0
+  fi
+  local candidate=""
+  for candidate in $(hostname -I 2>/dev/null || true); do
+    if [[ "$candidate" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && \
+       [[ "$candidate" != 127.* ]] && \
+       [[ "$candidate" != 169.254.* ]] && \
+       [[ "$candidate" != 192.168.122.* ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Detect LAN IP automatically unless passed as first positional argument (non-flag)
 LAN_IP="${SFP_DNS_IP:-}"
 if [ $# -ge 1 ] && [[ "$1" != -* ]]; then
@@ -19,10 +39,22 @@ if [ $# -ge 1 ] && [[ "$1" != -* ]]; then
   shift
 fi
 if [ -z "$LAN_IP" ]; then
-  LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  for _attempt in $(seq 1 30); do
+    LAN_IP="$(detect_lan_ip || true)"
+    if [ -n "$LAN_IP" ]; then
+      break
+    fi
+    sleep 1
+  done
+fi
+if [ -z "$LAN_IP" ] && [ -f "data/vpn/config.json" ]; then
+  LAN_IP="$(.venv/bin/python -c 'import json; d=json.load(open("data/vpn/config.json")); print(d.get("lan_ip",""))' 2>/dev/null || true)"
+  if [[ "$LAN_IP" == 127.* ]]; then
+    LAN_IP=""
+  fi
 fi
 if [ -z "$LAN_IP" ]; then
-  LAN_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -n1 || echo '127.0.0.1')"
+  LAN_IP="127.0.0.1"
 fi
 
 # Auto-initialize Root CA if missing
