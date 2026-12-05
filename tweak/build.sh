@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Cross-compile SFPPrivate.dylib (armv7, iOS 6.0+) and package a legacy-Cydia-compatible
-# gzip-compressed .deb for iOS 6.1.6 & iOS 8.4.1 jailbroken devices.
+# Cross-compile SFPPrivate.dylib (armv7, iOS 5.1.1+) and package a legacy-Cydia-compatible
+# gzip-compressed .deb for iOS 5.1.1, 6.1.6 & iOS 8.4.1 jailbroken devices.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,9 +32,9 @@ DYLIB_PATH="$OUT_DIR/SFPPrivate.dylib"
 PLIST_PATH="$OUT_DIR/SFPPrivate.plist"
 DEB_PATH="$OUT_DIR/sfp-private.deb"
 
-echo "[1/3] Compiling SFPPrivate.m -> armv7 iOS 6.0+ dylib..."
+echo "[1/3] Compiling SFPPrivate.m -> armv7 iOS 5.1+ dylib..."
 "$TOOLCHAIN/bin/clang" \
-  -target armv7-apple-ios6.0 \
+  -target armv7-apple-ios5.1 \
   -isysroot "$SDK" \
   -B "$TOOLCHAIN/bin" \
   -dynamiclib \
@@ -57,7 +57,7 @@ echo "[2/3] Pseudo-signing with ldid..."
 "$LDID" -S "$DYLIB_PATH"
 cp "$SCRIPT_DIR/SFPPrivate.plist" "$PLIST_PATH"
 
-echo "[3/3] Packaging Cydia Substrate .deb (gzip format for iOS 6.1.6 & 8.4.1 compatibility)..."
+echo "[3/3] Packaging Cydia Substrate .deb (gzip format for iOS 5.1.1, 6.1.6 & 8.4.1 compatibility)..."
 STAGE="$BUILD_TMP/pkg"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/Library/MobileSubstrate/DynamicLibraries"
 cp "$DYLIB_PATH" "$STAGE/Library/MobileSubstrate/DynamicLibraries/SFPPrivate.dylib"
@@ -68,7 +68,7 @@ chmod 0644 "$STAGE/Library/MobileSubstrate/DynamicLibraries/SFPPrivate.plist"
 cat > "$STAGE/DEBIAN/control" <<'EOF'
 Package: com.sfp.private
 Name: Sims FreePlay Private Server
-Version: 1.6.0
+Version: 1.6.1
 Architecture: iphoneos-arm
 Description: Private Login (replaces Game Center), Playtime Store (zero real money), Party Boat neighbors, DataPush Full-DLC unlock, and in-game HUD for The Sims FreePlay v5.26.1 Private Server.
 Maintainer: SFP Private Server

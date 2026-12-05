@@ -1,5 +1,5 @@
 /*
- * SFPPrivate.m — Clean-room iOS 6.0+ / armv7 tweak for The Sims FreePlay v5.26.1 Private Server.
+ * SFPPrivate.m — Clean-room iOS 5.1.1+ / armv7 tweak for The Sims FreePlay v5.26.1 Private Server.
  *
  * Features:
  *   1. Private Server Login (swizzles GKLocalPlayer & GKPlayer):
@@ -12,7 +12,7 @@
  *      - Purchases deduct PT on server and verify via Cloudcell SubSync 89 (STORE_RECEIPT)
  *   3. Draggable In-Game "SFP" HUD Pill & Account/Playtime Control Panel
  *
- * Build: MRC (-fno-objc-arc) for universal iOS 6.1.6 + iOS 8.4.1 armv7 compatibility,
+ * Build: MRC (-fno-objc-arc) for universal iOS 5.1.1 + iOS 6.1.6 + iOS 8.4.1 armv7 compatibility,
  *        pure <objc/runtime.h> swizzling (works via Cydia Substrate .deb OR LC_LOAD_DYLIB IPA injection).
  */
 
@@ -39,7 +39,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.6.0"
+#define SFP_TWEAK_VERSION "1.6.1"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -4200,14 +4200,18 @@ static void SFPPrivateInitialize(void) {
         SFPSwizzleInstance(gkLocal, @selector(isUnderage), @selector(sfp_isUnderage));
         SFPSwizzleInstance(gkLocal, @selector(playerID), @selector(sfp_playerID));
         SFPSwizzleInstance(gkLocal, @selector(alias), @selector(sfp_alias));
-        SFPSwizzleInstance(gkLocal, @selector(displayName), @selector(sfp_displayName));
+        if ([gkLocal instancesRespondToSelector:@selector(displayName)]) {
+            SFPSwizzleInstance(gkLocal, @selector(displayName), @selector(sfp_displayName));
+        }
         SFPSwizzleInstance(gkLocal, @selector(friends), @selector(sfp_friends));
         SFPSwizzleInstance(gkLocal, @selector(authenticateWithCompletionHandler:), @selector(sfp_authenticateWithCompletionHandler:));
-        SFPSwizzleInstance(gkLocal, @selector(authenticateHandler), @selector(sfp_authenticateHandler));
-        SFPSwizzleInstance(gkLocal, @selector(setAuthenticateHandler:), @selector(sfp_setAuthenticateHandler:));
+        if ([gkLocal instancesRespondToSelector:@selector(setAuthenticateHandler:)]) {
+            SFPSwizzleInstance(gkLocal, @selector(authenticateHandler), @selector(sfp_authenticateHandler));
+            SFPSwizzleInstance(gkLocal, @selector(setAuthenticateHandler:), @selector(sfp_setAuthenticateHandler:));
+        }
         SFPSwizzleInstance(gkLocal, @selector(loadFriendsWithCompletionHandler:), @selector(sfp_loadFriendsWithCompletionHandler:));
         SEL loadFriendPlayersSel = NSSelectorFromString(@"loadFriendPlayersWithCompletionHandler:");
-        if (loadFriendPlayersSel) {
+        if (loadFriendPlayersSel && [gkLocal instancesRespondToSelector:loadFriendPlayersSel]) {
             SFPSwizzleInstance(gkLocal, loadFriendPlayersSel, @selector(sfp_loadFriendPlayersWithCompletionHandler:));
         }
     }

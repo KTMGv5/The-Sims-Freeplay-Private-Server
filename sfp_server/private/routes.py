@@ -577,7 +577,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
 <body>
   <div class="card">
     <h1>Sims FreePlay Private Server</h1>
-    <p class="sub">v5.26.1 · Android + iOS 6.1.6 &amp; iOS 8.4.1 Setup</p>
+    <p class="sub">v5.26.1 · Android + iOS 5.1.1, 6.1.6 &amp; iOS 8.4.1 Setup</p>
 
     <div class="top-bar">
       <button type="button" class="btn slate" id="ui-mode-toggle" onclick="sfpToggleUiMode()" style="display:inline-block;width:auto;padding:5px 12px;font-size:12px;margin:0">Classic UI</button>
@@ -626,7 +626,7 @@ def create_private_router(cfg: ServerSettings, storage: ServerStorage) -> APIRou
 
       <div class="step">
         <h2>3. Install Private Edition (Modded IPA OR Cydia Tweak)</h2>
-        <p><b>Option A (All-in-One Modded IPA):</b> Install with AppSync Unified (Filza / Sideload) — includes static engine patches &amp; Private Hub built-in, zero Cydia Substrate tweak needed:</p>
+        <p><b>Option A (All-in-One Modded IPA · iOS 5.1.1 / 6.1.6 / 8.4.1):</b> Install with AppSync Unified (Filza / iFile / Sideload) — includes static engine patches &amp; Private Hub built-in, zero Cydia Substrate tweak needed:</p>
         {ipa_btn}
         <p style="margin-top:10px"><b>Option B (Cydia Tweak .deb for stock IPA):</b> Tap below in Safari, choose <b>Open in Filza</b> (or <b>iFile</b>), tap <b>Install</b>, then relaunch The Sims FreePlay.</p>
         {deb_btn}
