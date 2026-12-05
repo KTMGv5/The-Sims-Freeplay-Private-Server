@@ -39,7 +39,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.7.0"
+#define SFP_TWEAK_VERSION "1.7.1"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -3857,6 +3857,40 @@ static NSString *sSFPServerWeatherSummary = nil;
 typedef void (*SFPGameTickFn)(void *appEngine);
 static SFPGameTickFn sOrigGameTick = NULL;
 
+// 64-byte 16-byte-aligned scratch sink for unmapped v119 animation channels (slotIdx < 0 or out-of-bounds).
+// Stock v5.26.1 0x00e64fe8 (`ldrsh r1, [r2], 2`) passes -1 into 0x00e61dd0 without checking `r1 < 0`,
+// reading `[slotsBegin - 4]` and writing interpolated quaternions `(0, 0, 0, 1.0f = 0x3f800000)` into
+// adjacent heap allocations. Redirecting out-of-bounds slots here prevents heap corruption completely.
+static uint8_t sSFPDummyAnimSlot[64] __attribute__((aligned(16)));
+typedef void *(*SFPAnimGetSlotFn)(void *animState, int32_t slotIdx);
+static SFPAnimGetSlotFn sOrigAnimGetSlot = NULL;
+
+static void *sfp_AnimGetSlotBuffer(void *animState, int32_t slotIdx) {
+    if (!animState || slotIdx < 0) {
+        return (void *)sSFPDummyAnimSlot;
+    }
+    uint8_t *channelMap = *(uint8_t **)((uint8_t *)animState + 0x0c);
+    uint8_t *evalBuf    = *(uint8_t **)((uint8_t *)animState + 0x20);
+    if (!channelMap || !evalBuf) {
+        return (void *)sSFPDummyAnimSlot;
+    }
+    uint32_t *slotsBegin = *(uint32_t **)(channelMap + 0xcc);
+    uint32_t *slotsEnd   = *(uint32_t **)(channelMap + 0xd0);
+    uint32_t  bufSize    = *(uint32_t *)(channelMap + 0xdc);
+    if (!slotsBegin || slotsEnd <= slotsBegin) {
+        return (slotIdx == 0) ? (void *)evalBuf : (void *)sSFPDummyAnimSlot;
+    }
+    uint32_t count = (uint32_t)(slotsEnd - slotsBegin);
+    if ((uint32_t)slotIdx >= count) {
+        return (void *)sSFPDummyAnimSlot;
+    }
+    uint32_t byteOff = slotsBegin[slotIdx];
+    if (byteOff >= bufSize && !(slotIdx == 0 && byteOff == 0)) {
+        return (void *)sSFPDummyAnimSlot;
+    }
+    return (void *)(evalBuf + byteOff);
+}
+
 static BOOL SFPCStringEqual(const char *a, const char *b) {
     if (!a || !b) return NO;
     while (*a && (*a == *b)) {
@@ -4137,6 +4171,15 @@ static void SFPInstallEngineRegistryHooks(NSString *bundleID) {
 
     SFPMSHookFunctionFn hookFn = (SFPMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
     if (!hookFn) {
+        void *subHandle = dlopen("/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate", RTLD_LAZY);
+        if (!subHandle) {
+            subHandle = dlopen("/usr/lib/libsubstrate.dylib", RTLD_LAZY);
+        }
+        if (subHandle) {
+            hookFn = (SFPMSHookFunctionFn)dlsym(subHandle, "MSHookFunction");
+        }
+    }
+    if (!hookFn) {
         return;
     }
 
@@ -4154,6 +4197,17 @@ static void SFPInstallEngineRegistryHooks(NSString *bundleID) {
     hookFn((void *)addrInt,    (void *)sfp_DebugAddInt,    (void **)&sOrigDebugAddInt);
     hookFn((void *)addrAction, (void *)sfp_DebugAddAction, (void **)&sOrigDebugAddAction);
     sSFPEngineHooksInstalled = YES;
+
+    uintptr_t addrAnimSlot = slide + 0x00e61dd0UL;
+    const uint32_t *animInsns = (const uint32_t *)addrAnimSlot;
+    if (animInsns[0] == 0xe590200cU && animInsns[1] == 0xe5900020U &&
+        animInsns[2] == 0xe59220ccU && animInsns[3] == 0xe7921101U &&
+        animInsns[4] == 0xe0800001U && animInsns[5] == 0xe12fff1eU) {
+        hookFn((void *)addrAnimSlot, (void *)sfp_AnimGetSlotBuffer, (void **)&sOrigAnimGetSlot);
+        NSLog(@"[SFPPrivate] Animation channel slot bounds guard installed at 0x00e61dd0.");
+    } else {
+        NSLog(@"[SFPPrivate] Animation slot getter signature mismatch at 0x00e61dd0.");
+    }
 
     uintptr_t addrTick = slide + 0x000237f0UL;
     const uint32_t *tickInsns = (const uint32_t *)addrTick;

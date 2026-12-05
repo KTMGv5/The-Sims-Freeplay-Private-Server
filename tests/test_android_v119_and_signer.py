@@ -716,7 +716,7 @@ def test_patch_disable_ads_and_blocked_ad_hosts(tmp_path: Path) -> None:
     client_smali = (
         repo_root / "android-tweak" / "smali" / "com" / "sfp" / "privateclient" / "SFPPrivateClient.smali"
     ).read_text(encoding="utf-8")
-    assert ".method private static isBlockedAdHost(Ljava/lang/String;)Z" in client_smali
+    assert ".method public static isBlockedAdHost(Ljava/lang/String;)Z" in client_smali
     for host in ("doubleclick.net", "googlesyndication.com", "ironsrc.com", "applovin.com", "anzu.io"):
         assert f'const-string v0, "{host}"' in client_smali
     rewrite_start = client_smali.index(".method public static rewriteUrl(Ljava/lang/String;)Ljava/lang/String;")

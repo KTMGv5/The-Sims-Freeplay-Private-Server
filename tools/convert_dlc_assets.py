@@ -156,10 +156,22 @@ def patch_converted_model_or_anim(
     base = os.path.basename(rel_path)
     low = base.lower()
     if low.endswith(".sb") and "/animations/" in rel_path.lower() and not low.endswith(".channelmap.sb"):
-        prefix = base.split("__")[0]
-        valid = ipa_cmaps.get(prefix)
-        if valid is None and prefix.startswith("character_sim_adult_"):
-            valid = ipa_cmaps.get("character_sim_adult")
+        stem = base[:-3]
+        valid = ipa_cmaps.get(stem) or ipa_cmaps.get(stem.lower())
+        if valid is None:
+            parts = stem.split("__")
+            prefix = parts[0]
+            valid = ipa_cmaps.get(prefix)
+            if valid is None and prefix.startswith("character_sim_adult_"):
+                valid = ipa_cmaps.get("character_sim_adult")
+            if valid is None and len(parts) >= 2 and parts[0].startswith("prop_"):
+                # Prop + character paired animation: allow prop target OR host character channels
+                host = parts[1]
+                host_valid = ipa_cmaps.get(host)
+                if host_valid is None and host.startswith("character_sim_adult_"):
+                    host_valid = ipa_cmaps.get("character_sim_adult")
+                if host_valid is not None:
+                    valid = host_valid
         if valid is not None:
             patched = strip_unmapped_animation_channels(payload, valid)
             if patched != payload:

@@ -592,8 +592,22 @@ def test_inject_load_dylib_and_patch_macho32() -> None:
     assert len(dylib_cmds) == 1
     dl_off, _ = dylib_cmds[0]
     cur_ver, compat_ver = struct.unpack_from("<2I", patched, dl_off + 16)
-    assert cur_ver == 0x00010700
+    assert cur_ver == 0x00010701
     assert compat_ver == 0x00000000
+
+
+def test_android_smali_no_private_static_helpers_for_inner_classes() -> None:
+    smali_path = (
+        Path(__file__).resolve().parent.parent
+        / "android-tweak"
+        / "smali"
+        / "com"
+        / "sfp"
+        / "privateclient"
+        / "SFPPrivateClient.smali"
+    )
+    text = smali_path.read_text(encoding="utf-8")
+    assert ".method private static " not in text
 
 
 def test_admin_status_and_ui_dashboard_updates(tmp_path: Path) -> None:

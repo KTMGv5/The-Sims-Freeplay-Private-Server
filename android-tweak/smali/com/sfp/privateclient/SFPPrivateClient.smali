@@ -308,7 +308,7 @@
     return-object v0
 .end method
 
-.method private static isTargetEADomain(Ljava/lang/String;)Z
+.method public static isTargetEADomain(Ljava/lang/String;)Z
     .locals 2
 
     if-nez p0, :cond_lower
@@ -384,7 +384,7 @@
     return v0
 .end method
 
-.method private static matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
+.method public static matchesDomain(Ljava/lang/String;Ljava/lang/String;)Z
     .locals 2
 
     invoke-virtual {p0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
@@ -410,7 +410,7 @@
     return v0
 .end method
 
-.method private static isBlockedAdHost(Ljava/lang/String;)Z
+.method public static isBlockedAdHost(Ljava/lang/String;)Z
     .locals 2
 
     if-nez p0, :cond_lower
@@ -521,7 +521,7 @@
     return v0
 .end method
 
-.method private static maybeUpdateStatusForPath(Ljava/lang/String;)V
+.method public static maybeUpdateStatusForPath(Ljava/lang/String;)V
     .locals 2
 
     if-nez p0, :cond_chk
@@ -940,7 +940,7 @@
     return v0
 .end method
 
-.method private static postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
+.method public static postAsyncCb(ILcom/firemonkeys/cloudcellapi/GooglePlayWorker;Lcom/firemonkeys/cloudcellapi/AndroidAccountManager;Lcom/firemonkeys/cloudcellapi/FacebookWorker;Ljava/lang/String;Ljava/lang/String;ZJJ)V
     .locals 13
 
     new-instance v0, Lcom/sfp/privateclient/SFPPrivateClient$7;
@@ -1658,7 +1658,7 @@
     return-void
 .end method
 
-.method private static makeErrorJson(Ljava/lang/String;)Lorg/json/JSONObject;
+.method public static makeErrorJson(Ljava/lang/String;)Lorg/json/JSONObject;
     .locals 3
 
     new-instance v0, Lorg/json/JSONObject;
@@ -1880,7 +1880,7 @@
     return-object v0
 .end method
 
-.method private static makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
+.method public static makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
     .locals 4
 
     new-instance v0, Landroid/widget/TextView;
@@ -1903,7 +1903,7 @@
     return-object v0
 .end method
 
-.method private static makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
+.method public static makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
     .locals 5
 
     new-instance v0, Landroid/widget/EditText;
@@ -1955,7 +1955,7 @@
     return-object v0
 .end method
 
-.method private static makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+.method public static makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
     .locals 3
 
     new-instance v0, Landroid/widget/Button;
@@ -1990,7 +1990,7 @@
     return-object v0
 .end method
 
-.method private static makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+.method public static makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
     .locals 3
 
     new-instance v0, Landroid/widget/LinearLayout$LayoutParams;

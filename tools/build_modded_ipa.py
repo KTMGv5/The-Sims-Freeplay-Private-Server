@@ -167,7 +167,7 @@ def inject_load_dylib_and_patch_macho32(
         lc_cmdsize,
         24,          # name offset
         2,           # timestamp
-        0x00010700,  # current_version 1.7.0
+        0x00010701,  # current_version 1.7.1
         0x00000000,  # compat_version 0.0.0 (accepts any dylib build)
     ) + name_bytes.ljust(padded_name_len, b"\x00")
     buf[insert_off : insert_off + lc_cmdsize] = lc_bytes

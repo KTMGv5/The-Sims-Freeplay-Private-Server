@@ -8,7 +8,7 @@
 .field private final mPrevHandler:Ljava/lang/Thread$UncaughtExceptionHandler;
 .field private final mFilesDir:Ljava/io/File;
 
-.method private constructor <init>(Ljava/lang/Thread$UncaughtExceptionHandler;Ljava/io/File;)V
+.method constructor <init>(Ljava/lang/Thread$UncaughtExceptionHandler;Ljava/io/File;)V
     .locals 0
 
     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
