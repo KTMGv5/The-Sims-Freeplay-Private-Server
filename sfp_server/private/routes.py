@@ -97,6 +97,30 @@ PLAYTIME_REWARD_PACKS: dict[str, dict[str, Any]] = {
         "reward_spec": "simoleons:1000000,lifepoints:500,socialpoints:500",
         "message": "Redeemed Mega Currency Pack with Playtime Points!",
     },
+    "simoleons_1m": {
+        "title": "+1,000,000 Simoleons",
+        "cost": 120,
+        "reward_spec": "simoleons:1000000",
+        "message": "Redeemed +1,000,000 Simoleons with Playtime Points!",
+    },
+    "lp_500": {
+        "title": "+500 Life Points (LP)",
+        "cost": 150,
+        "reward_spec": "lifepoints:500",
+        "message": "Redeemed +500 Life Points with Playtime Points!",
+    },
+    "sp_500": {
+        "title": "+500 Social Points (SP)",
+        "cost": 150,
+        "reward_spec": "socialpoints:500",
+        "message": "Redeemed +500 Social Points with Playtime Points!",
+    },
+    "builder_vault": {
+        "title": "Builder Vault (5M Simoleons + 1,000 LP + 1,000 SP + 500 VIP + 25 Cakes)",
+        "cost": 250,
+        "reward_spec": "simoleons:5000000,lifepoints:1000,socialpoints:1000,vippoints:500,rainbowcakes:25",
+        "message": "Redeemed Builder Vault with Playtime Points!",
+    },
 }
 
 

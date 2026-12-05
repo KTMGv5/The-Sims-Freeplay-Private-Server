@@ -17,6 +17,14 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from sfp_server import __version__
+from sfp_server.cdn.game_tweaks import (
+    BASE_TWEAK_FILES,
+    DEFAULT_TWEAKS_CONFIG,
+    GAME_TWEAK_PRESETS,
+    _read_manifest_meta,
+    apply_game_tweaks_to_datapush,
+    normalize_tweaks_config,
+)
 from sfp_server.config import GAME_DOMAINS, ServerSettings
 from sfp_server.storage import ServerStorage
 from sfp_server.ui_compat import apply_ui_classes
@@ -133,6 +141,20 @@ class StorePriceOverrideRequest(BaseModel):
     points_cost: int
     title: str = ""
     description: str = ""
+
+
+class GameTweaksUpdateRequest(BaseModel):
+    preset: str | None = None
+    baby_time_sec: int | None = None
+    egg_time_sec: int | None = None
+    xp_multiplier: float | None = None
+    daily_reward_pct: float | None = None
+    cupcake_lp_cost: int | None = None
+    move_speed_multiplier: float | None = None
+    camera_unlock: bool | None = None
+    refund_percent: int | None = None
+    vip_points_scale: float | None = None
+    unlock_specials_store: bool | None = None
 
 
 def compile_reward_spec(body: GiftCreateRequest) -> str:
@@ -629,5 +651,81 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
         target = _resolve_crash_path(crash_id)
         target.unlink(missing_ok=True)
         return {"deleted": True, "id": crash_id}
+
+    @router.get("/admin/game-tweaks")
+    async def get_game_tweaks() -> dict[str, Any]:
+        kv = storage.get_all_kv()
+        raw_cfg: dict[str, Any] = dict(DEFAULT_TWEAKS_CONFIG)
+        saved_json = kv.get("game_tweaks_config")
+        if saved_json:
+            try:
+                parsed = json.loads(saved_json)
+                if isinstance(parsed, dict):
+                    raw_cfg = normalize_tweaks_config(parsed)
+            except ValueError:
+                pass
+        base_dir = cfg.data_dir / "base_sbins"
+        base_ready = all((base_dir / fn).is_file() for fn in BASE_TWEAK_FILES)
+        manifest_path = cfg.assets_dir / "fm-0036" / "manifest_400"
+        manifest_push_id = None
+        if manifest_path.is_file():
+            try:
+                manifest_push_id, _ = _read_manifest_meta(manifest_path)
+            except Exception:
+                manifest_push_id = None
+        report: dict[str, Any] | None = None
+        report_path = cfg.assets_dir / "fm-0036" / "game_tweaks_report.json"
+        if report_path.is_file():
+            try:
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+            except ValueError:
+                report = None
+        return {
+            "config": raw_cfg,
+            "presets": GAME_TWEAK_PRESETS,
+            "base_sbins_ready": base_ready,
+            "manifest_data_push_id": manifest_push_id,
+            "report": report,
+        }
+
+    @router.post("/admin/game-tweaks")
+    async def update_game_tweaks(body: GameTweaksUpdateRequest) -> dict[str, Any]:
+        updates = body.model_dump(exclude_none=True)
+        kv = storage.get_all_kv()
+        current_cfg = dict(DEFAULT_TWEAKS_CONFIG)
+        saved_json = kv.get("game_tweaks_config")
+        if saved_json:
+            try:
+                parsed = json.loads(saved_json)
+                if isinstance(parsed, dict):
+                    current_cfg = normalize_tweaks_config(parsed)
+            except ValueError:
+                pass
+        preset_only = set(updates.keys()) == {"preset"} and str(updates.get("preset") or "").strip().lower() in GAME_TWEAK_PRESETS
+        merged = dict(updates) if preset_only else {**current_cfg, **updates}
+        norm_cfg = normalize_tweaks_config(merged)
+
+        base_dir = cfg.data_dir / "base_sbins"
+        missing = [fn for fn in BASE_TWEAK_FILES if not (base_dir / fn).is_file()]
+        if missing:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Missing base_sbins files ({', '.join(missing)}); export baseline .sb files first.",
+            )
+
+        base_sbins = {fn: (base_dir / fn).read_bytes() for fn in BASE_TWEAK_FILES}
+        fm_dir = cfg.assets_dir / "fm-0036"
+        try:
+            summary = await asyncio.to_thread(
+                apply_game_tweaks_to_datapush,
+                fm_dir,
+                base_sbins,
+                norm_cfg,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Failed to apply game tweaks: {exc}") from exc
+
+        storage.set_kv("game_tweaks_config", json.dumps(norm_cfg))
+        return {"ok": True, **summary}
 
     return router

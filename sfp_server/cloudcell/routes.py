@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from sfp_server.cloudcell.blob import BinaryBlobError
+from sfp_server.cloudcell.save_compat import get_or_build_ios_compat_save
 from sfp_server.cloudcell.sync import CloudcellSyncHandler
 from sfp_server.config import strip_host_port
 
@@ -247,12 +248,45 @@ def create_cloudcell_router(sync_handler: CloudcellSyncHandler) -> APIRouter:
         if member_id <= 0 or member_id >= 0x7FFFFFFF:
             return Response(status_code=400, content=b"invalid member_id")
         safe_slot = _SAFE_SLOT_RE.sub("_", slot_key.strip())[:64] or "ios"
+        saves_root = (sync_handler.settings.data_dir / "saves").resolve()
+
+        if safe_slot == "ios_compat":
+            v119_save = await asyncio.to_thread(sync_handler.storage.get_cloud_save, member_id, "v119")
+            if v119_save is None:
+                request.state.capture_note = f"CloudSave MISS member={member_id} slot=ios_compat"
+                return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Not Found")
+            try:
+                compat_path, md5_hex, md5_b64, meta_db_b64 = await asyncio.to_thread(
+                    get_or_build_ios_compat_save, saves_root, member_id, v119_save
+                )
+            except Exception as exc:
+                logger.warning("Failed building ios_compat save for member=%d: %s", member_id, exc)
+                return Response(status_code=500, content=b"" if request.method == "HEAD" else b"Conversion Error")
+            if request.method == "HEAD":
+                file_len = compat_path.stat().st_size
+                body_out = b""
+            else:
+                body_out = await asyncio.to_thread(compat_path.read_bytes)
+                file_len = len(body_out)
+            request.state.capture_note = (
+                f"CloudSave {request.method} member={member_id} slot=ios_compat bytes={file_len} md5={md5_hex[:8]}"
+            )
+            return Response(
+                status_code=200,
+                content=body_out,
+                headers={
+                    "Content-Length": str(file_len),
+                    "ETag": f'"{md5_hex}"',
+                    "Content-MD5": md5_b64,
+                    "x-amz-meta-db": meta_db_b64,
+                },
+            )
+
         save = await asyncio.to_thread(sync_handler.storage.get_cloud_save, member_id, safe_slot)
         if save is None:
             request.state.capture_note = f"CloudSave MISS member={member_id} slot={safe_slot}"
             return Response(status_code=404, content=b"" if request.method == "HEAD" else b"Not Found")
 
-        saves_root = (sync_handler.settings.data_dir / "saves").resolve()
         try:
             save_path = Path(save["file_path"]).resolve()
         except (ValueError, OSError):

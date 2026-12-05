@@ -529,6 +529,18 @@ class CloudcellSyncHandler:
             slot_key = _cloud_save_slot_for_version(game_version)
             saves = self.storage.list_cloud_saves(member_id=target_member_id, slot_key=slot_key)
             active_slot = str(saves[0]["slot_key"]) if saves else slot_key
+            # Cross-version Party Boat neighbor visits (never used for own save to protect main town!)
+            if not saves and target_member_id != member_id:
+                if game_version <= 2000:
+                    v119_saves = self.storage.list_cloud_saves(member_id=target_member_id, slot_key="v119")
+                    if v119_saves:
+                        active_slot = "ios_compat"
+                        saves = v119_saves
+                else:
+                    ios_saves = self.storage.list_cloud_saves(member_id=target_member_id, slot_key="ios")
+                    if ios_saves:
+                        active_slot = "ios"
+                        saves = ios_saves
             if request_base_url:
                 base = request_base_url.rstrip("/")
             elif self.settings.routing_mode == "single_host":

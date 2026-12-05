@@ -38,7 +38,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.3.2"
+#define SFP_TWEAK_VERSION "1.4.0"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -52,12 +52,70 @@ static NSString *const kSFPPrefPlaySeconds  = @"sfp_priv_playtime_seconds";
 static NSString *const kSFPPrefPtsPerMin    = @"sfp_priv_pts_per_min";
 static NSString *const kSFPPrefPillNormX    = @"sfp_pill_norm_x";
 static NSString *const kSFPPrefPillNormY    = @"sfp_pill_norm_y";
+static NSString *const kSFPPref60FPS        = @"sfp_pref_60fps";
 
 static char kSFPRequestedProductIDsKey;
 static char kSFPCancelledRequestKey;
 static NSBundle *sSFPMainBundle = nil;
 static CFAbsoluteTime sSFPLaunchTime = 0.0;
 static BOOL sSFPIsLegacyIOS6 = NO;
+static CADisplayLink *sSFPTrackedDisplayLink = nil;
+static BOOL sSFP60FPSEnabled = NO;
+
+static BOOL SFPDefault60FPSForHardware(void) {
+    int ncpu = 1;
+    size_t ncpuSz = sizeof(ncpu);
+    sysctlbyname("hw.ncpu", &ncpu, &ncpuSz, NULL, 0);
+    uint64_t physmem = 0;
+    size_t memSz = sizeof(physmem);
+    sysctlbyname("hw.physmem", &physmem, &memSz, NULL, 0);
+    return (ncpu >= 2 && physmem >= 805306368ULL);
+}
+
+static BOOL SFPIs60FPSEnabled(void) {
+    id val = [[NSUserDefaults standardUserDefaults] objectForKey:kSFPPref60FPS];
+    if (val != nil && [val respondsToSelector:@selector(boolValue)]) {
+        return [val boolValue];
+    }
+    return SFPDefault60FPSForHardware();
+}
+
+static void SFPSet60FPSEnabled(BOOL enabled) {
+    sSFP60FPSEnabled = enabled;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:[NSNumber numberWithBool:enabled] forKey:kSFPPref60FPS];
+    [ud synchronize];
+    if (sSFPTrackedDisplayLink != nil) {
+        NSInteger targetInterval = enabled ? 1 : 2;
+        if ([NSThread isMainThread]) {
+            [sSFPTrackedDisplayLink setFrameInterval:targetInterval];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (sSFPTrackedDisplayLink != nil) {
+                    [sSFPTrackedDisplayLink setFrameInterval:targetInterval];
+                }
+            });
+        }
+    }
+}
+
+@implementation CADisplayLink (SFP60FPS)
+- (void)sfp_setFrameInterval:(NSInteger)interval {
+    if (interval == 1 || interval == 2) {
+        sSFPTrackedDisplayLink = self;
+    }
+    if (sSFP60FPSEnabled && interval == 2) {
+        interval = 1;
+    }
+    [self sfp_setFrameInterval:interval];
+}
+- (void)sfp_invalidate {
+    if (self == sSFPTrackedDisplayLink) {
+        sSFPTrackedDisplayLink = nil;
+    }
+    [self sfp_invalidate];
+}
+@end
 
 static void SFPSwizzleInstance(Class cls, SEL origSel, SEL swizSel) {
     if (!cls) return;
@@ -1256,6 +1314,8 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     UILabel *_rateValueLabel;
     UILabel *_serverValueLabel;
     UILabel *_rewardStatusLabel;
+    UIButton *_fpsButton;
+    UILabel *_verFootLabel;
     BOOL _redeeming;
 }
 @end
@@ -1270,6 +1330,8 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [_rateValueLabel release];
     [_serverValueLabel release];
     [_rewardStatusLabel release];
+    [_fpsButton release];
+    [_verFootLabel release];
     [super dealloc];
 }
 - (BOOL)shouldAutorotate { return YES; }
@@ -1477,10 +1539,16 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                             bg:[UIColor colorWithRed:0.17f green:0.24f blue:0.34f alpha:1.0f]
                         action:@selector(onHidePill)]];
 
-    [card addSubview:[self btn:@"Fix Stuck Update (Reset DLC State)"
-                         frame:CGRectMake(16, 412, w - 32, 36)
+    [card addSubview:[self btn:@"Fix Stuck Update"
+                         frame:CGRectMake(16, 412, halfW, 36)
                             bg:[UIColor colorWithRed:0.65f green:0.35f blue:0.06f alpha:1.0f]
                         action:@selector(onFixStuckUpdate)]];
+
+    _fpsButton = [[self btn:@"60 FPS: OFF"
+                      frame:CGRectMake(24 + halfW, 412, halfW, 36)
+                         bg:[UIColor colorWithRed:0.22f green:0.28f blue:0.38f alpha:1.0f]
+                     action:@selector(onToggle60FPS)] retain];
+    [card addSubview:_fpsButton];
 
     [card addSubview:[self btn:@"Log Out"
                          frame:CGRectMake(16, 456, halfW, 36)
@@ -1491,17 +1559,13 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                             bg:[UIColor colorWithRed:0.25f green:0.32f blue:0.41f alpha:1.0f]
                         action:@selector(onClose)]];
 
-    UILabel *verFoot = [[UILabel alloc] initWithFrame:CGRectMake(16, 502, w - 32, 20)];
-    verFoot.backgroundColor = [UIColor clearColor];
-    verFoot.textColor = [UIColor colorWithRed:0.46f green:0.54f blue:0.65f alpha:1.0f];
-    verFoot.font = [UIFont systemFontOfSize:10.5f];
-    verFoot.textAlignment = NSTextAlignmentCenter;
-    verFoot.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · DLC: %@",
-                    SFP_TWEAK_VERSION,
-                    [[UIDevice currentDevice] systemVersion] ?: @"",
-                    (SFPHasDownloadedDataPushDLC() ? @"Ready" : @"Pending")];
-    [card addSubview:verFoot];
-    [verFoot release];
+    _verFootLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 502, w - 32, 20)];
+    _verFootLabel.backgroundColor = [UIColor clearColor];
+    _verFootLabel.textColor = [UIColor colorWithRed:0.46f green:0.54f blue:0.65f alpha:1.0f];
+    _verFootLabel.font = [UIFont systemFontOfSize:10.5f];
+    _verFootLabel.textAlignment = NSTextAlignmentCenter;
+    [card addSubview:_verFootLabel];
+    [self updateFPSButton];
 
     _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 570.0f);
 }
@@ -1577,6 +1641,28 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                       ? @"Force-close and relaunch The Sims FreePlay to load straight into town."
                       : @"Force-close and relaunch The Sims FreePlay so it can download DataPush manifest_400 cleanly.")];
     SFPShowAlert(@"Update Lock Reset", msg);
+}
+- (void)updateFPSButton {
+    BOOL fpsOn = SFPIs60FPSEnabled();
+    if (_fpsButton) {
+        [_fpsButton setTitle:(fpsOn ? @"60 FPS: ON" : @"60 FPS: OFF") forState:UIControlStateNormal];
+        _fpsButton.backgroundColor = fpsOn
+            ? [UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
+            : [UIColor colorWithRed:0.22f green:0.28f blue:0.38f alpha:1.0f];
+    }
+    if (_verFootLabel) {
+        _verFootLabel.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · DLC: %@ · %@",
+                              SFP_TWEAK_VERSION,
+                              [[UIDevice currentDevice] systemVersion] ?: @"",
+                              (SFPHasDownloadedDataPushDLC() ? @"Ready" : @"Pending"),
+                              (fpsOn ? @"60FPS" : @"30FPS")];
+    }
+}
+- (void)onToggle60FPS {
+    BOOL next = !SFPIs60FPSEnabled();
+    SFPSet60FPSEnabled(next);
+    [self updateFPSButton];
+    _rewardStatusLabel.text = next ? @"60 FPS unlocked!" : @"30 FPS battery mode active.";
 }
 - (void)onClose {
     [self dismissViewControllerAnimated:YES completion:nil];
@@ -3544,8 +3630,14 @@ static void SFPPrivateInitialize(void) {
         }
     }
 
-    // 1. Price formatter, EnableDLC unlock, & iOS 7+ App Store receipt URL swizzles
+    // 1. Price formatter, EnableDLC unlock, CADisplayLink 60 FPS & iOS 7+ App Store receipt URL swizzles
     sSFPMainBundle = [[NSBundle mainBundle] retain];
+    sSFP60FPSEnabled = SFPIs60FPSEnabled();
+    NSLog(@"[SFPPrivate] Adaptive 60 FPS initial state: %d", (int)sSFP60FPSEnabled);
+    if ([CADisplayLink instancesRespondToSelector:@selector(setFrameInterval:)]) {
+        SFPSwizzleInstance([CADisplayLink class], @selector(setFrameInterval:), @selector(sfp_setFrameInterval:));
+        SFPSwizzleInstance([CADisplayLink class], @selector(invalidate), @selector(sfp_invalidate));
+    }
     SFPSwizzleInstance([NSNumberFormatter class], @selector(stringFromNumber:), @selector(sfp_stringFromNumber:));
     SFPSwizzleInstance([NSBundle class], @selector(objectForInfoDictionaryKey:), @selector(sfp_objectForInfoDictionaryKey:));
     SEL receiptURLSel = NSSelectorFromString(@"appStoreReceiptURL");

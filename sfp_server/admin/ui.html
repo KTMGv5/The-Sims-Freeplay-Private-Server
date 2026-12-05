@@ -443,6 +443,7 @@
     <button type="button" class="tab-btn" data-tab="saves">Cloud Saves</button>
     <button type="button" class="tab-btn" data-tab="crashes">Crash Logs <span class="tab-count" id="badge-crashes">0</span></button>
     <button type="button" class="tab-btn" data-tab="server">Server &amp; Assets</button>
+    <button type="button" class="tab-btn" data-tab="tweaks">Game Tweaks</button>
     <button type="button" class="tab-btn" data-tab="traffic">Live Traffic</button>
   </nav>
 
@@ -761,6 +762,79 @@
           </thead>
           <tbody id="packs-tbody"><tr><td colspan="5" class="empty">Loading...</td></tr></tbody>
         </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- GAME TWEAKS TAB -->
+  <section class="tab-panel" id="tab-tweaks">
+    <div class="card">
+      <div class="card-header">
+        <h2>Server-Driven Game Tweaks (v5.26.1 DataPush)</h2>
+        <div class="card-header-actions">
+          <span class="mono muted" id="tweaks-status-lbl">Loading...</span>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Patches <code>tweaks.sb</code>, <code>construction_pricing.sb</code>, <code>vip.sb</code>, and Specials Online Store bundles into
+        <code>datapush_dlc_events.txt</code> and bumps <code>manifest_400</code>. Re-launch the game to pull updated rules.
+      </p>
+      <div class="btn-row" style="margin-top:12px">
+        <button type="button" class="ghost" onclick="loadPresetTweaks('classic')">Preset: Classic</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('fast_fun')">Preset: Fast &amp; Fun</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('sandbox')">Preset: Sandbox</button>
+      </div>
+      <input type="hidden" id="tw-preset" value="fast_fun" />
+      <div class="split-2" style="margin-top:14px">
+        <div class="col">
+          <label for="tw-baby">Baby Pregnancy Duration (seconds)</label>
+          <input type="number" id="tw-baby" min="10" max="604800" step="10" value="900" />
+        </div>
+        <div class="col">
+          <label for="tw-egg">Egg Incubation Duration (seconds)</label>
+          <input type="number" id="tw-egg" min="10" max="604800" step="10" value="900" />
+        </div>
+        <div class="col">
+          <label for="tw-xp">XP Multiplier (0.25x &ndash; 20x)</label>
+          <input type="number" id="tw-xp" min="0.25" max="20" step="0.25" value="2.0" />
+        </div>
+        <div class="col">
+          <label for="tw-daily">Daily Town Value Reward Fraction (e.g. 0.02 = 2%)</label>
+          <input type="number" id="tw-daily" min="0.001" max="0.5" step="0.005" value="0.02" />
+        </div>
+        <div class="col">
+          <label for="tw-cupcake">Cupcake Inspire LP Cost (0 &ndash; 50)</label>
+          <input type="number" id="tw-cupcake" min="0" max="50" step="1" value="1" />
+        </div>
+        <div class="col">
+          <label for="tw-speed">Sim Move Speed Multiplier (0.5x &ndash; 4.0x)</label>
+          <input type="number" id="tw-speed" min="0.5" max="4" step="0.1" value="1.3" />
+        </div>
+        <div class="col">
+          <label for="tw-refund">Remodel / Sell Refund % (0 &ndash; 100)</label>
+          <input type="number" id="tw-refund" min="0" max="100" step="5" value="100" />
+        </div>
+        <div class="col">
+          <label for="tw-vip">VIP Threshold Scale (0.05x &ndash; 2.0x; lower = faster VIP)</label>
+          <input type="number" id="tw-vip" min="0.05" max="2" step="0.05" value="0.15" />
+        </div>
+      </div>
+      <div class="split-2" style="margin-top:12px">
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-camera" style="width:auto;vertical-align:middle" checked="checked" />
+            Unlock Extra Camera Zoom &amp; Pitch Range
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-specials" style="width:auto;vertical-align:middle" checked="checked" />
+            Unlock Specials Tab Online Store Bundles
+          </label>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:14px">
+        <button type="button" class="primary" id="tw-apply-btn" onclick="applyGameTweaks()">Apply &amp; Rebuild manifest_400</button>
       </div>
     </div>
   </section>
@@ -1472,6 +1546,7 @@ function refreshAll() {
   loadAccountsAndStore();
   loadSaves();
   loadCrashes();
+  loadGameTweaks();
   loadTraffic();
 }
 
@@ -1667,6 +1742,74 @@ function saveServerConfig() {
   }, function(err) {
     if (err) return toast(err.message, true);
     toast("Saved server config");
+    loadStatus();
+  });
+}
+
+function populateGameTweaksForm(cfg) {
+  if (!cfg) return;
+  document.getElementById("tw-preset").value = cfg.preset || "custom";
+  document.getElementById("tw-baby").value = cfg.baby_time_sec;
+  document.getElementById("tw-egg").value = cfg.egg_time_sec;
+  document.getElementById("tw-xp").value = cfg.xp_multiplier;
+  document.getElementById("tw-daily").value = cfg.daily_reward_pct;
+  document.getElementById("tw-cupcake").value = cfg.cupcake_lp_cost;
+  document.getElementById("tw-speed").value = cfg.move_speed_multiplier;
+  document.getElementById("tw-refund").value = cfg.refund_percent;
+  document.getElementById("tw-vip").value = cfg.vip_points_scale;
+  document.getElementById("tw-camera").checked = !!cfg.camera_unlock;
+  document.getElementById("tw-specials").checked = !!cfg.unlock_specials_store;
+}
+
+function loadGameTweaks() {
+  api("/admin/game-tweaks", {}, function(err, data) {
+    if (err || !data) return;
+    state.gameTweaks = data;
+    populateGameTweaksForm(data.config);
+    var lbl = document.getElementById("tweaks-status-lbl");
+    if (lbl) {
+      var pushTxt = data.manifest_data_push_id ? ("data_push_id=" + data.manifest_data_push_id) : "manifest missing";
+      var baseTxt = data.base_sbins_ready ? "base_sbins ready" : "base_sbins missing";
+      lbl.textContent = (data.config ? data.config.preset : "fast_fun") + " | " + pushTxt + " | " + baseTxt;
+    }
+  });
+}
+
+function loadPresetTweaks(name) {
+  var presets = (state.gameTweaks && state.gameTweaks.presets) || null;
+  if (presets && presets[name]) {
+    populateGameTweaksForm(presets[name]);
+    toast("Loaded preset: " + name + " (click Apply to rebuild)");
+    return;
+  }
+  toast("Preset metadata still loading", true);
+}
+
+function applyGameTweaks() {
+  var btn = document.getElementById("tw-apply-btn");
+  if (btn) btn.disabled = true;
+  var payload = {
+    preset: document.getElementById("tw-preset").value || "custom",
+    baby_time_sec: parseInt(document.getElementById("tw-baby").value, 10),
+    egg_time_sec: parseInt(document.getElementById("tw-egg").value, 10),
+    xp_multiplier: parseFloat(document.getElementById("tw-xp").value),
+    daily_reward_pct: parseFloat(document.getElementById("tw-daily").value),
+    cupcake_lp_cost: parseInt(document.getElementById("tw-cupcake").value, 10),
+    move_speed_multiplier: parseFloat(document.getElementById("tw-speed").value),
+    refund_percent: parseInt(document.getElementById("tw-refund").value, 10),
+    vip_points_scale: parseFloat(document.getElementById("tw-vip").value),
+    camera_unlock: !!document.getElementById("tw-camera").checked,
+    unlock_specials_store: !!document.getElementById("tw-specials").checked
+  };
+  api("/admin/game-tweaks", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }, function(err, res) {
+    if (btn) btn.disabled = false;
+    if (err) return toast(err.message, true);
+    var pid = res && res.new_data_push_id ? (" (push #" + res.new_data_push_id + ")") : "";
+    toast("Applied game tweaks & rebuilt manifest_400" + pid);
+    loadGameTweaks();
     loadStatus();
   });
 }
