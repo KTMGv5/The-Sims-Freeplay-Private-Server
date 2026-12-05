@@ -147,6 +147,10 @@ class GameTweaksUpdateRequest(BaseModel):
     preset: str | None = None
     baby_time_sec: int | None = None
     egg_time_sec: int | None = None
+    action_time_scale: float | None = None
+    build_time_scale: float | None = None
+    motive_decay_scale: float | None = None
+    career_income_mult: float | None = None
     xp_multiplier: float | None = None
     daily_reward_pct: float | None = None
     cupcake_lp_cost: int | None = None
@@ -154,6 +158,11 @@ class GameTweaksUpdateRequest(BaseModel):
     camera_unlock: bool | None = None
     refund_percent: int | None = None
     vip_points_scale: float | None = None
+    free_age_control: bool | None = None
+    debloat_ads_telemetry: bool | None = None
+    zero_lp_quick_complete: bool | None = None
+    vip_double_drops: bool | None = None
+    custom_branding: bool | None = None
     unlock_specials_store: bool | None = None
 
 

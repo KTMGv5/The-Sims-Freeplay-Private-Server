@@ -38,7 +38,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.4.0"
+#define SFP_TWEAK_VERSION "1.5.0"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -53,6 +53,17 @@ static NSString *const kSFPPrefPtsPerMin    = @"sfp_priv_pts_per_min";
 static NSString *const kSFPPrefPillNormX    = @"sfp_pill_norm_x";
 static NSString *const kSFPPrefPillNormY    = @"sfp_pill_norm_y";
 static NSString *const kSFPPref60FPS        = @"sfp_pref_60fps";
+static NSString *const kSFPPrefVRAMSaver    = @"sfp_pref_vram_saver";
+static NSString *const kSFPPrefPerfGraph    = @"sfp_pref_perf_graph";
+
+// Engine registry & weather forward declarations (implemented near engine hooks)
+static BOOL SFPEngineHooksActive(void);
+static BOOL SFPIsPerfGraphEnabled(void);
+static void SFPSetPerfGraphEnabled(BOOL enabled);
+static int  SFPVramSaverMode(void);
+static BOOL SFPComputeEffectiveDiscardMips(void);
+static void SFPSetVramSaverMode(int mode);
+static BOOL SFPTriggerWeatherIndex(int idx);
 
 static char kSFPRequestedProductIDsKey;
 static char kSFPCancelledRequestKey;
@@ -1315,6 +1326,8 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     UILabel *_serverValueLabel;
     UILabel *_rewardStatusLabel;
     UIButton *_fpsButton;
+    UIButton *_graphButton;
+    UIButton *_vramButton;
     UILabel *_verFootLabel;
     BOOL _redeeming;
 }
@@ -1331,6 +1344,8 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [_serverValueLabel release];
     [_rewardStatusLabel release];
     [_fpsButton release];
+    [_graphButton release];
+    [_vramButton release];
     [_verFootLabel release];
     [super dealloc];
 }
@@ -1386,6 +1401,39 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     _serverValueLabel.text = [NSString stringWithFormat:@"Server: %@", [m serverURL]];
 }
 
+- (void)updateFPSButton {
+    BOOL fpsOn = SFPIs60FPSEnabled();
+    if (_fpsButton) {
+        [_fpsButton setTitle:(fpsOn ? @"60 FPS: ON" : @"60 FPS: OFF") forState:UIControlStateNormal];
+        _fpsButton.backgroundColor = fpsOn
+            ? [UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
+            : [UIColor colorWithRed:0.22f green:0.28f blue:0.38f alpha:1.0f];
+    }
+    BOOL graphOn = SFPIsPerfGraphEnabled();
+    if (_graphButton) {
+        [_graphButton setTitle:(graphOn ? @"Perf Graph: ON" : @"Perf Graph: OFF") forState:UIControlStateNormal];
+        _graphButton.backgroundColor = graphOn
+            ? [UIColor colorWithRed:0.05f green:0.45f blue:0.65f alpha:1.0f]
+            : [UIColor colorWithRed:0.19f green:0.24f blue:0.34f alpha:1.0f];
+    }
+    int vramMode = SFPVramSaverMode();
+    if (_vramButton) {
+        NSString *vTitle = (vramMode == 1) ? @"VRAM Saver: ON" : ((vramMode == 0) ? @"VRAM Saver: OFF" : @"VRAM: AUTO");
+        [_vramButton setTitle:vTitle forState:UIControlStateNormal];
+        _vramButton.backgroundColor = SFPComputeEffectiveDiscardMips()
+            ? [UIColor colorWithRed:0.46f green:0.21f blue:0.69f alpha:1.0f]
+            : [UIColor colorWithRed:0.19f green:0.24f blue:0.34f alpha:1.0f];
+    }
+    if (_verFootLabel) {
+        _verFootLabel.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · DLC: %@ · %@ · %@",
+                              SFP_TWEAK_VERSION,
+                              [[UIDevice currentDevice] systemVersion] ?: @"",
+                              (SFPHasDownloadedDataPushDLC() ? @"Ready" : @"Pending"),
+                              (fpsOn ? @"60FPS" : @"30FPS"),
+                              (SFPEngineHooksActive() ? @"Bridge" : @"SDKs Off")];
+    }
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor colorWithRed:0.03f green:0.06f blue:0.12f alpha:0.95f];
@@ -1399,7 +1447,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     CGFloat x = MAX(12.0f, (self.view.bounds.size.width - w) * 0.5f);
     CGFloat halfW = (w - 40.0f) * 0.5f;
 
-    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 14.0f, w, 538.0f)];
+    _cardView = [[UIView alloc] initWithFrame:CGRectMake(x, 14.0f, w, 644.0f)];
     _cardView.backgroundColor = [UIColor colorWithRed:0.05f green:0.08f blue:0.15f alpha:1.0f];
     _cardView.layer.cornerRadius = 14.0f;
     _cardView.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.55f].CGColor;
@@ -1415,7 +1463,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     hdr.backgroundColor = [UIColor clearColor];
     hdr.textColor = [UIColor colorWithRed:0.49f green:0.83f blue:0.99f alpha:1.0f];
     hdr.font = [UIFont boldSystemFontOfSize:13.0f];
-    hdr.text = @"SIMS FREEPLAY PRIVATE HUB";
+    hdr.text = @"SIMS FREEPLAY · PRIVATE EDITION";
     [card addSubview:hdr];
     [hdr release];
 
@@ -1512,54 +1560,89 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                             bg:[UIColor colorWithRed:0.05f green:0.45f blue:0.65f alpha:1.0f]
                         action:@selector(onRedeemMega)]];
 
-    _rewardStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 286, w - 32, 30)];
+    CGFloat triW = (w - 48.0f) / 3.0f;
+    [card addSubview:[self btn:@"+1M § (120)"
+                         frame:CGRectMake(16, 288, triW, 32)
+                            bg:[UIColor colorWithRed:0.07f green:0.42f blue:0.22f alpha:1.0f]
+                        action:@selector(onRedeemSimoleons1M)]];
+    [card addSubview:[self btn:@"+500 LP (150)"
+                         frame:CGRectMake(24 + triW, 288, triW, 32)
+                            bg:[UIColor colorWithRed:0.60f green:0.36f blue:0.04f alpha:1.0f]
+                        action:@selector(onRedeemLP500)]];
+    [card addSubview:[self btn:@"Vault (250)"
+                         frame:CGRectMake(32 + triW * 2.0f, 288, triW, 32)
+                            bg:[UIColor colorWithRed:0.14f green:0.34f blue:0.62f alpha:1.0f]
+                        action:@selector(onRedeemVault)]];
+
+    _rewardStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 324, w - 32, 28)];
     _rewardStatusLabel.backgroundColor = [UIColor clearColor];
     _rewardStatusLabel.textColor = [UIColor colorWithRed:0.68f green:0.86f blue:0.98f alpha:1.0f];
-    _rewardStatusLabel.font = [UIFont systemFontOfSize:11.5f];
+    _rewardStatusLabel.font = [UIFont systemFontOfSize:11.0f];
     _rewardStatusLabel.numberOfLines = 2;
     _rewardStatusLabel.textAlignment = NSTextAlignmentCenter;
     _rewardStatusLabel.text = @"Drag pill anywhere to save spot · tap packs above!";
     [card addSubview:_rewardStatusLabel];
 
     [card addSubview:[self btn:@"Log In / Switch Account"
-                         frame:CGRectMake(16, 322, halfW, 38)
+                         frame:CGRectMake(16, 356, halfW, 36)
                             bg:[UIColor colorWithRed:0.01f green:0.52f blue:0.78f alpha:1.0f]
                         action:@selector(onSwitchAccount)]];
     [card addSubview:[self btn:@"Sync Now"
-                         frame:CGRectMake(24 + halfW, 322, halfW, 38)
+                         frame:CGRectMake(24 + halfW, 356, halfW, 36)
                             bg:[UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
                         action:@selector(onSyncNow)]];
 
+    // Live Weather strip (Auto/Day/Night/Snow/Storm)
+    CGFloat wBtn = (w - 32.0f - 24.0f) / 5.0f;
+    UIColor *wCol = [UIColor colorWithRed:0.13f green:0.22f blue:0.35f alpha:1.0f];
+    [card addSubview:[self btn:@"Auto"  frame:CGRectMake(16 + (wBtn + 6) * 0, 400, wBtn, 32) bg:wCol action:@selector(onWeatherAuto)]];
+    [card addSubview:[self btn:@"Day"   frame:CGRectMake(16 + (wBtn + 6) * 1, 400, wBtn, 32) bg:wCol action:@selector(onWeatherDay)]];
+    [card addSubview:[self btn:@"Night" frame:CGRectMake(16 + (wBtn + 6) * 2, 400, wBtn, 32) bg:wCol action:@selector(onWeatherNight)]];
+    [card addSubview:[self btn:@"Snow"  frame:CGRectMake(16 + (wBtn + 6) * 3, 400, wBtn, 32) bg:wCol action:@selector(onWeatherSnow)]];
+    [card addSubview:[self btn:@"Storm" frame:CGRectMake(16 + (wBtn + 6) * 4, 400, wBtn, 32) bg:wCol action:@selector(onWeatherStorm)]];
+
     [card addSubview:[self btn:@"Reset Pill Pos"
-                         frame:CGRectMake(16, 368, halfW, 36)
+                         frame:CGRectMake(16, 440, halfW, 36)
                             bg:[UIColor colorWithRed:0.17f green:0.24f blue:0.34f alpha:1.0f]
                         action:@selector(onResetPillPos)]];
     [card addSubview:[self btn:@"Hide Pill"
-                         frame:CGRectMake(24 + halfW, 368, halfW, 36)
+                         frame:CGRectMake(24 + halfW, 440, halfW, 36)
                             bg:[UIColor colorWithRed:0.17f green:0.24f blue:0.34f alpha:1.0f]
                         action:@selector(onHidePill)]];
 
     [card addSubview:[self btn:@"Fix Stuck Update"
-                         frame:CGRectMake(16, 412, halfW, 36)
+                         frame:CGRectMake(16, 482, halfW, 36)
                             bg:[UIColor colorWithRed:0.65f green:0.35f blue:0.06f alpha:1.0f]
                         action:@selector(onFixStuckUpdate)]];
 
     _fpsButton = [[self btn:@"60 FPS: OFF"
-                      frame:CGRectMake(24 + halfW, 412, halfW, 36)
+                      frame:CGRectMake(24 + halfW, 482, halfW, 36)
                          bg:[UIColor colorWithRed:0.22f green:0.28f blue:0.38f alpha:1.0f]
                      action:@selector(onToggle60FPS)] retain];
     [card addSubview:_fpsButton];
 
+    _graphButton = [[self btn:@"Perf Graph: OFF"
+                        frame:CGRectMake(16, 524, halfW, 36)
+                           bg:[UIColor colorWithRed:0.19f green:0.24f blue:0.34f alpha:1.0f]
+                       action:@selector(onTogglePerfGraph)] retain];
+    [card addSubview:_graphButton];
+
+    _vramButton = [[self btn:@"VRAM: AUTO"
+                       frame:CGRectMake(24 + halfW, 524, halfW, 36)
+                          bg:[UIColor colorWithRed:0.19f green:0.24f blue:0.34f alpha:1.0f]
+                      action:@selector(onCycleVRAMSaver)] retain];
+    [card addSubview:_vramButton];
+
     [card addSubview:[self btn:@"Log Out"
-                         frame:CGRectMake(16, 456, halfW, 36)
+                         frame:CGRectMake(16, 568, halfW, 36)
                             bg:[UIColor colorWithRed:0.58f green:0.11f blue:0.11f alpha:1.0f]
                         action:@selector(onLogout)]];
     [card addSubview:[self btn:@"Close"
-                         frame:CGRectMake(24 + halfW, 456, halfW, 36)
+                         frame:CGRectMake(24 + halfW, 568, halfW, 36)
                             bg:[UIColor colorWithRed:0.25f green:0.32f blue:0.41f alpha:1.0f]
                         action:@selector(onClose)]];
 
-    _verFootLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 502, w - 32, 20)];
+    _verFootLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 612, w - 32, 20)];
     _verFootLabel.backgroundColor = [UIColor clearColor];
     _verFootLabel.textColor = [UIColor colorWithRed:0.46f green:0.54f blue:0.65f alpha:1.0f];
     _verFootLabel.font = [UIFont systemFontOfSize:10.5f];
@@ -1567,7 +1650,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [card addSubview:_verFootLabel];
     [self updateFPSButton];
 
-    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 570.0f);
+    _scrollView.contentSize = CGSizeMake(self.view.bounds.size.width, 676.0f);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1602,6 +1685,22 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 - (void)onRedeemLP { [self redeemPack:@"lp_100"]; }
 - (void)onRedeemSP { [self redeemPack:@"sp_100"]; }
 - (void)onRedeemMega { [self redeemPack:@"mega_pack"]; }
+- (void)onRedeemSimoleons1M { [self redeemPack:@"simoleons_1m"]; }
+- (void)onRedeemLP500 { [self redeemPack:@"lp_500"]; }
+- (void)onRedeemVault { [self redeemPack:@"builder_vault"]; }
+
+- (void)applyWeatherPreset:(int)idx label:(NSString *)lbl {
+    if (SFPTriggerWeatherIndex(idx)) {
+        _rewardStatusLabel.text = [NSString stringWithFormat:@"Weather set: %@", lbl];
+    } else {
+        _rewardStatusLabel.text = @"Weather hooks load inside town scene.";
+    }
+}
+- (void)onWeatherAuto  { [self applyWeatherPreset:2 label:@"Day/Night Auto"]; }
+- (void)onWeatherDay   { [self applyWeatherPreset:0 label:@"Day"]; }
+- (void)onWeatherNight { [self applyWeatherPreset:1 label:@"Night"]; }
+- (void)onWeatherSnow  { [self applyWeatherPreset:4 label:@"Winter Snow"]; }
+- (void)onWeatherStorm { [self applyWeatherPreset:6 label:@"Thunderstorm"]; }
 
 - (void)onSwitchAccount {
     [self dismissViewControllerAnimated:YES completion:^{
@@ -1642,27 +1741,25 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                       : @"Force-close and relaunch The Sims FreePlay so it can download DataPush manifest_400 cleanly.")];
     SFPShowAlert(@"Update Lock Reset", msg);
 }
-- (void)updateFPSButton {
-    BOOL fpsOn = SFPIs60FPSEnabled();
-    if (_fpsButton) {
-        [_fpsButton setTitle:(fpsOn ? @"60 FPS: ON" : @"60 FPS: OFF") forState:UIControlStateNormal];
-        _fpsButton.backgroundColor = fpsOn
-            ? [UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
-            : [UIColor colorWithRed:0.22f green:0.28f blue:0.38f alpha:1.0f];
-    }
-    if (_verFootLabel) {
-        _verFootLabel.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · DLC: %@ · %@",
-                              SFP_TWEAK_VERSION,
-                              [[UIDevice currentDevice] systemVersion] ?: @"",
-                              (SFPHasDownloadedDataPushDLC() ? @"Ready" : @"Pending"),
-                              (fpsOn ? @"60FPS" : @"30FPS")];
-    }
-}
 - (void)onToggle60FPS {
     BOOL next = !SFPIs60FPSEnabled();
     SFPSet60FPSEnabled(next);
     [self updateFPSButton];
     _rewardStatusLabel.text = next ? @"60 FPS unlocked!" : @"30 FPS battery mode active.";
+}
+- (void)onTogglePerfGraph {
+    BOOL next = !SFPIsPerfGraphEnabled();
+    SFPSetPerfGraphEnabled(next);
+    [self updateFPSButton];
+    _rewardStatusLabel.text = next ? @"Engine perf graphs enabled." : @"Engine perf graphs hidden.";
+}
+- (void)onCycleVRAMSaver {
+    int cur = SFPVramSaverMode();
+    int next = (cur == -1) ? 1 : ((cur == 1) ? 0 : -1);
+    SFPSetVramSaverMode(next);
+    [self updateFPSButton];
+    _rewardStatusLabel.text = (next == 1) ? @"VRAM Saver forced ON (half-res mips on load)." :
+                              ((next == 0) ? @"VRAM Saver OFF (full-res textures)." : @"VRAM Saver AUTO (hardware-adaptive).");
 }
 - (void)onClose {
     [self dismissViewControllerAnimated:YES completion:nil];
@@ -3603,6 +3700,297 @@ static void SFPInstallHomeStoreEngineOptimizations(NSString *bundleID) {
 }
 
 // ============================================================================
+// Dead Ad/Analytics/Crashlytics SDK Neutering & Engine Registry Bridge
+// ============================================================================
+static id sfp_cls_noop(id self, SEL _cmd, ...) {
+    (void)self;
+    (void)_cmd;
+    return nil;
+}
+
+static void sfp_void_noop(id self, SEL _cmd, ...) {
+    (void)self;
+    (void)_cmd;
+}
+
+static void SFPNeuterClassMethod(Class cls, SEL sel, IMP impFn) {
+    if (!cls || !sel) return;
+    Method m = class_getClassMethod(cls, sel);
+    if (m) {
+        method_setImplementation(m, impFn);
+    }
+}
+
+static void SFPNeuterInstanceMethod(Class cls, SEL sel, IMP impFn) {
+    if (!cls || !sel) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        method_setImplementation(m, impFn);
+    }
+}
+
+static int SFPDisableDeadSDKs(void) {
+    int count = 0;
+    Class adColony = objc_getClass("AdColony");
+    if (adColony) {
+        SFPNeuterClassMethod(adColony, NSSelectorFromString(@"configureWithAppID:zoneIDs:delegate:logging:"), (IMP)sfp_void_noop);
+        count++;
+    }
+    Class crashlytics = objc_getClass("Crashlytics");
+    if (crashlytics) {
+        SFPNeuterClassMethod(crashlytics, NSSelectorFromString(@"startWithAPIKey:"), (IMP)sfp_cls_noop);
+        SFPNeuterClassMethod(crashlytics, NSSelectorFromString(@"startWithAPIKey:delegate:"), (IMP)sfp_cls_noop);
+        SFPNeuterClassMethod(crashlytics, NSSelectorFromString(@"startWithAPIKey:delegate:afterDelay:"), (IMP)sfp_cls_noop);
+        SFPNeuterClassMethod(crashlytics, NSSelectorFromString(@"startWithAPIKey:delegate:afterDelay:environment:"), (IMP)sfp_cls_noop);
+        count++;
+    }
+    Class supersonic = objc_getClass("Supersonic");
+    if (supersonic) {
+        SFPNeuterInstanceMethod(supersonic, NSSelectorFromString(@"initRVWithAppKey:withUserId:"), (IMP)sfp_void_noop);
+        SFPNeuterInstanceMethod(supersonic, NSSelectorFromString(@"initOWWithAppKey:withUserId:"), (IMP)sfp_void_noop);
+        SFPNeuterInstanceMethod(supersonic, NSSelectorFromString(@"initISWithAppKey:withUserId:"), (IMP)sfp_void_noop);
+        count++;
+    }
+    Class fbAppEvents = objc_getClass("FBAppEvents");
+    if (fbAppEvents) {
+        SFPNeuterClassMethod(fbAppEvents, NSSelectorFromString(@"activateApp"), (IMP)sfp_void_noop);
+        SFPNeuterClassMethod(fbAppEvents, NSSelectorFromString(@"logEvent:"), (IMP)sfp_void_noop);
+        SFPNeuterClassMethod(fbAppEvents, NSSelectorFromString(@"logEvent:parameters:"), (IMP)sfp_void_noop);
+        count++;
+    }
+    NSLog(@"[SFPPrivate] Neutered %d dead ad/analytics/crash SDK classes.", count);
+    return count;
+}
+
+typedef void (*SFPBoostInvokerFn)(const void **functorPtr);
+typedef struct {
+    BOOL ready;
+    SFPBoostInvokerFn invoker;
+    uint32_t functorWords[4];
+} SFPWeatherSlot;
+
+static BOOL sSFPEngineHooksInstalled = NO;
+static uintptr_t sSFPEngineSlide = 0;
+static uint8_t *sSFPEngineGraphsPtr = NULL;
+static int *sSFPEngineDiscardMipsPtr = NULL;
+static float *sSFPEngineLODBiasPtr = NULL;
+static SFPWeatherSlot sSFPWeatherActions[7];
+static int sSFPEngineNCPU = 1;
+static uint64_t sSFPEnginePhysMem = 0;
+
+static BOOL SFPCStringEqual(const char *a, const char *b) {
+    if (!a || !b) return NO;
+    while (*a && (*a == *b)) {
+        a++;
+        b++;
+    }
+    return (*a == *b);
+}
+
+static BOOL SFPEngineHooksActive(void) {
+    return sSFPEngineHooksInstalled;
+}
+
+static BOOL SFPIsPerfGraphEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kSFPPrefPerfGraph];
+}
+
+static void SFPSetPerfGraphEnabled(BOOL enabled) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:enabled forKey:kSFPPrefPerfGraph];
+    [ud synchronize];
+    if (sSFPEngineGraphsPtr != NULL) {
+        *sSFPEngineGraphsPtr = enabled ? 1 : 0;
+    }
+}
+
+static int SFPVramSaverMode(void) {
+    id obj = [[NSUserDefaults standardUserDefaults] objectForKey:kSFPPrefVRAMSaver];
+    if (obj != nil && [obj respondsToSelector:@selector(intValue)]) {
+        int v = [obj intValue];
+        if (v == 0 || v == 1 || v == -1) return v;
+    }
+    return -1; // Auto
+}
+
+static BOOL SFPComputeEffectiveDiscardMips(void) {
+    int mode = SFPVramSaverMode();
+    if (mode == 1) return YES;
+    if (mode == 0) return NO;
+    return (sSFPEngineNCPU <= 1 || (sSFPEnginePhysMem > 0 && sSFPEnginePhysMem < 402653184ULL));
+}
+
+static void SFPSetVramSaverMode(int mode) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setInteger:mode forKey:kSFPPrefVRAMSaver];
+    [ud synchronize];
+    if (sSFPEngineDiscardMipsPtr != NULL) {
+        *sSFPEngineDiscardMipsPtr = SFPComputeEffectiveDiscardMips() ? 1 : 0;
+    }
+}
+
+static BOOL SFPTriggerWeatherIndex(int idx) {
+    if (idx < 0 || idx >= 7 || !sSFPWeatherActions[idx].ready || !sSFPWeatherActions[idx].invoker) {
+        return NO;
+    }
+    SFPWeatherSlot slot = sSFPWeatherActions[idx];
+    if ([NSThread isMainThread]) {
+        const void *pPtr = slot.functorWords;
+        slot.invoker(&pPtr);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SFPWeatherSlot mainSlot = sSFPWeatherActions[idx];
+            if (mainSlot.ready && mainSlot.invoker) {
+                const void *pPtr = mainSlot.functorWords;
+                mainSlot.invoker(&pPtr);
+            }
+        });
+    }
+    return YES;
+}
+
+static void sfp_DebugZeroOut(void *outPtr) {
+    if (outPtr) {
+        ((uint32_t *)outPtr)[0] = 0;
+        ((uint32_t *)outPtr)[1] = 0;
+    }
+}
+
+static void *(*sOrigDebugAddBool)(void *outPtr, const void *nameStr, uint8_t *varPtr) = NULL;
+static void *sfp_DebugAddBool(void *outPtr, const void *nameStr, uint8_t *varPtr) {
+    sfp_DebugZeroOut(outPtr);
+    const char *cname = nameStr ? *(const char * const *)nameStr : NULL;
+    if (cname && varPtr) {
+        if (SFPCStringEqual(cname, "Core/Renderer/Merge Draw Calls")) {
+            *varPtr = 1;
+            NSLog(@"[SFPPrivate] Renderer Merge Draw Calls forced ON");
+        } else if (SFPCStringEqual(cname, "Core/Graphs/Enabled")) {
+            sSFPEngineGraphsPtr = varPtr;
+            *varPtr = SFPIsPerfGraphEnabled() ? 1 : 0;
+        }
+    }
+    return outPtr;
+}
+
+static void *(*sOrigDebugAddInt)(void *outPtr, const void *nameStr, int *varPtr, int mn, int mx) = NULL;
+static void *sfp_DebugAddInt(void *outPtr, const void *nameStr, int *varPtr, int mn, int mx) {
+    (void)mn;
+    (void)mx;
+    sfp_DebugZeroOut(outPtr);
+    const char *cname = nameStr ? *(const char * const *)nameStr : NULL;
+    if (cname && varPtr) {
+        if (SFPCStringEqual(cname, "Core/Renderer/Discard Highest N Mip-Maps")) {
+            sSFPEngineDiscardMipsPtr = varPtr;
+            *varPtr = SFPComputeEffectiveDiscardMips() ? 1 : 0;
+            NSLog(@"[SFPPrivate] Renderer DiscardMips=%d", *varPtr);
+        }
+    }
+    return outPtr;
+}
+
+static void *(*sOrigDebugAddFloat)(void *outPtr, const void *nameStr, float *varPtr, float mn, float mx) = NULL;
+static void *sfp_DebugAddFloat(void *outPtr, const void *nameStr, float *varPtr, float mn, float mx) {
+    (void)mn;
+    (void)mx;
+    sfp_DebugZeroOut(outPtr);
+    const char *cname = nameStr ? *(const char * const *)nameStr : NULL;
+    if (cname && varPtr) {
+        if (SFPCStringEqual(cname, "Core/Renderer/LOD Bias Offset")) {
+            sSFPEngineLODBiasPtr = varPtr;
+            if (sSFPEngineNCPU >= 2 && (sSFPEnginePhysMem == 0 || sSFPEnginePhysMem >= 805306368ULL)) {
+                *varPtr = -0.5f;
+            } else if (sSFPEngineNCPU <= 1 || (sSFPEnginePhysMem > 0 && sSFPEnginePhysMem < 402653184ULL)) {
+                *varPtr = 0.5f;
+            } else {
+                *varPtr = 0.0f;
+            }
+            NSLog(@"[SFPPrivate] Renderer LODBias=%.2f", *varPtr);
+        }
+    }
+    return outPtr;
+}
+
+static void *(*sOrigDebugAddAction)(void *outPtr, const void *nameStr, const void * const *bfn) = NULL;
+static void *sfp_DebugAddAction(void *outPtr, const void *nameStr, const void * const *bfn) {
+    sfp_DebugZeroOut(outPtr);
+    const char *cname = nameStr ? *(const char * const *)nameStr : NULL;
+    if (!cname || !bfn || !bfn[0] || !bfn[1]) {
+        return outPtr;
+    }
+    int idx = -1;
+    if      (SFPCStringEqual(cname, "Game/Cheats/Weather/Day"))      idx = 0;
+    else if (SFPCStringEqual(cname, "Game/Cheats/Weather/Night"))    idx = 1;
+    else if (SFPCStringEqual(cname, "Game/Cheats/Weather/DayNight")) idx = 2;
+    else if (SFPCStringEqual(cname, "Game/Cheats/Weather/Sunny"))    idx = 3;
+    else if (SFPCStringEqual(cname, "Game/Cheats/Weather/Snow"))     idx = 4;
+    else if (SFPCStringEqual(cname, "Game/Cheats/Weather/SnowXmas")) idx = 5;
+    else if (SFPCStringEqual(cname, "Game/Cheats/Weather/Stormy"))   idx = 6;
+
+    if (idx >= 0 && (((uintptr_t)bfn[0] & 1UL) == 0)) {
+        const void * const *vtable = (const void * const *)bfn[0];
+        SFPBoostInvokerFn inv = (SFPBoostInvokerFn)vtable[1];
+        uintptr_t invAddr = (uintptr_t)inv;
+        if (invAddr > sSFPEngineSlide && invAddr < sSFPEngineSlide + 0x01208000UL) {
+            const uint32_t *words = (const uint32_t *)bfn[1];
+            sSFPWeatherActions[idx].invoker = inv;
+            sSFPWeatherActions[idx].functorWords[0] = words[0];
+            sSFPWeatherActions[idx].functorWords[1] = words[1];
+            sSFPWeatherActions[idx].functorWords[2] = words[2];
+            sSFPWeatherActions[idx].functorWords[3] = words[3];
+            sSFPWeatherActions[idx].ready = YES;
+        }
+    }
+    return outPtr;
+}
+
+static BOOL SFPVerifyDebugStubSig(uintptr_t addr) {
+    const uint32_t *insns = (const uint32_t *)addr;
+    return (insns[0] == 0xf2c00010U && insns[1] == 0xedc00b00U && insns[2] == 0xe12fff1eU);
+}
+
+static void SFPInstallEngineRegistryHooks(NSString *bundleID) {
+    if (!bundleID || ![bundleID hasPrefix:@"com.ea.sims3"]) {
+        return;
+    }
+    const struct mach_header *mh = _dyld_get_image_header(0);
+    if (!mh || mh->magic != MH_MAGIC || mh->cputype != CPU_TYPE_ARM) {
+        return;
+    }
+    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+    uintptr_t addrBool   = slide + 0x00ced0c4UL;
+    uintptr_t addrFloat  = slide + 0x00ced124UL;
+    uintptr_t addrInt    = slide + 0x00ced130UL;
+    uintptr_t addrAction = slide + 0x00ced148UL;
+
+    if (!SFPVerifyDebugStubSig(addrBool) || !SFPVerifyDebugStubSig(addrFloat) ||
+        !SFPVerifyDebugStubSig(addrInt)  || !SFPVerifyDebugStubSig(addrAction)) {
+        NSLog(@"[SFPPrivate] Engine registry stub signature mismatch; skipping bridge.");
+        return;
+    }
+
+    SFPMSHookFunctionFn hookFn = (SFPMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+    if (!hookFn) {
+        return;
+    }
+
+    int ncpu = 1;
+    size_t ncpuSz = sizeof(ncpu);
+    sysctlbyname("hw.ncpu", &ncpu, &ncpuSz, NULL, 0);
+    if (ncpu < 1) ncpu = 1;
+    sSFPEngineNCPU = ncpu;
+    size_t memSz = sizeof(sSFPEnginePhysMem);
+    sysctlbyname("hw.physmem", &sSFPEnginePhysMem, &memSz, NULL, 0);
+    sSFPEngineSlide = slide;
+
+    hookFn((void *)addrBool,   (void *)sfp_DebugAddBool,   (void **)&sOrigDebugAddBool);
+    hookFn((void *)addrFloat,  (void *)sfp_DebugAddFloat,  (void **)&sOrigDebugAddFloat);
+    hookFn((void *)addrInt,    (void *)sfp_DebugAddInt,    (void **)&sOrigDebugAddInt);
+    hookFn((void *)addrAction, (void *)sfp_DebugAddAction, (void **)&sOrigDebugAddAction);
+    sSFPEngineHooksInstalled = YES;
+    NSLog(@"[SFPPrivate] Engine Debug/Renderer/Weather registry bridge installed cleanly.");
+}
+
+// ============================================================================
 // Tweak Entry Point
 // ============================================================================
 __attribute__((constructor))
@@ -3708,8 +4096,10 @@ static void SFPPrivateInitialize(void) {
         }
     }
 
-    // 5. Verified Home Store ThumbnailCache & ThumbnailProvider engine tuning (iOS 6 & 8)
+    // 5. Verified Home Store ThumbnailCache, dead SDK neutering & engine registry bridge
+    SFPDisableDeadSDKs();
     SFPInstallHomeStoreEngineOptimizations(bid);
+    SFPInstallEngineRegistryHooks(bid);
 
     // Touch singleton so lifecycle notifications register immediately
     [SFPPrivateManager shared];

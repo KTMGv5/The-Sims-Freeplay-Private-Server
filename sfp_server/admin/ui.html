@@ -443,7 +443,7 @@
     <button type="button" class="tab-btn" data-tab="saves">Cloud Saves</button>
     <button type="button" class="tab-btn" data-tab="crashes">Crash Logs <span class="tab-count" id="badge-crashes">0</span></button>
     <button type="button" class="tab-btn" data-tab="server">Server &amp; Assets</button>
-    <button type="button" class="tab-btn" data-tab="tweaks">Game Tweaks</button>
+    <button type="button" class="tab-btn" data-tab="tweaks">Private Edition</button>
     <button type="button" class="tab-btn" data-tab="traffic">Live Traffic</button>
   </nav>
 
@@ -766,26 +766,44 @@
     </div>
   </section>
 
-  <!-- GAME TWEAKS TAB -->
+  <!-- PRIVATE EDITION STUDIO TAB -->
   <section class="tab-panel" id="tab-tweaks">
     <div class="card">
       <div class="card-header">
-        <h2>Server-Driven Game Tweaks (v5.26.1 DataPush)</h2>
+        <h2>Private Edition Studio (v5.26.1 Engine &amp; DataPush)</h2>
         <div class="card-header-actions">
           <span class="mono muted" id="tweaks-status-lbl">Loading...</span>
         </div>
       </div>
       <p class="muted" style="font-size:12px;margin-top:6px">
-        Patches <code>tweaks.sb</code>, <code>construction_pricing.sb</code>, <code>vip.sb</code>, and Specials Online Store bundles into
-        <code>datapush_dlc_events.txt</code> and bumps <code>manifest_400</code>. Re-launch the game to pull updated rules.
+        Re-optimizes 12 core <code>.sb</code> databases (<code>tweaks</code>, <code>actions</code>, <code>buildable_lots</code>, <code>motives</code>, <code>aging</code>,
+        <code>careers</code>, <code>killswitch</code>, <code>vip</code>, <code>construction_pricing</code>, Specials Store) + ENG_US loading tips inside
+        <code>datapush_dlc_events.txt</code> and bumps <code>manifest_400</code>. Relaunch the game to apply.
       </p>
       <div class="btn-row" style="margin-top:12px">
-        <button type="button" class="ghost" onclick="loadPresetTweaks('classic')">Preset: Classic</button>
-        <button type="button" class="ghost" onclick="loadPresetTweaks('fast_fun')">Preset: Fast &amp; Fun</button>
-        <button type="button" class="ghost" onclick="loadPresetTweaks('sandbox')">Preset: Sandbox</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('classic')">Classic Stock</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('fast_fun')">Private Edition</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('sandbox')">Creative Sandbox</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('hardcore')">Hardcore Retro</button>
       </div>
       <input type="hidden" id="tw-preset" value="fast_fun" />
       <div class="split-2" style="margin-top:14px">
+        <div class="col">
+          <label for="tw-action-scale">Sim Action Duration Scale (0.05x &ndash; 2.0x)</label>
+          <input type="number" id="tw-action-scale" min="0.05" max="2.0" step="0.05" value="0.35" />
+        </div>
+        <div class="col">
+          <label for="tw-build-scale">Building &amp; Lot Timer Scale (0.02x &ndash; 2.0x)</label>
+          <input type="number" id="tw-build-scale" min="0.02" max="2.0" step="0.05" value="0.15" />
+        </div>
+        <div class="col">
+          <label for="tw-motive-scale">Motive Decay Rate Scale (0 = Frozen, 1 = Stock)</label>
+          <input type="number" id="tw-motive-scale" min="0" max="2.0" step="0.05" value="0.35" />
+        </div>
+        <div class="col">
+          <label for="tw-career-mult">Career Pay &amp; XP Multiplier (0.5x &ndash; 5.0x)</label>
+          <input type="number" id="tw-career-mult" min="0.5" max="5.0" step="0.25" value="2.0" />
+        </div>
         <div class="col">
           <label for="tw-baby">Baby Pregnancy Duration (seconds)</label>
           <input type="number" id="tw-baby" min="10" max="604800" step="10" value="900" />
@@ -795,31 +813,55 @@
           <input type="number" id="tw-egg" min="10" max="604800" step="10" value="900" />
         </div>
         <div class="col">
-          <label for="tw-xp">XP Multiplier (0.25x &ndash; 20x)</label>
-          <input type="number" id="tw-xp" min="0.25" max="20" step="0.25" value="2.0" />
+          <label for="tw-xp">Action XP Multiplier (0.5x &ndash; 10x)</label>
+          <input type="number" id="tw-xp" min="0.5" max="10" step="0.25" value="2.0" />
         </div>
         <div class="col">
-          <label for="tw-daily">Daily Town Value Reward Fraction (e.g. 0.02 = 2%)</label>
-          <input type="number" id="tw-daily" min="0.001" max="0.5" step="0.005" value="0.02" />
+          <label for="tw-daily">Daily Town Value Reward Fraction (0.02 = 2%)</label>
+          <input type="number" id="tw-daily" min="0.001" max="0.25" step="0.005" value="0.02" />
         </div>
         <div class="col">
-          <label for="tw-cupcake">Cupcake Inspire LP Cost (0 &ndash; 50)</label>
-          <input type="number" id="tw-cupcake" min="0" max="50" step="1" value="1" />
+          <label for="tw-cupcake">Cupcake Inspire LP Cost (0 &ndash; 20)</label>
+          <input type="number" id="tw-cupcake" min="0" max="20" step="1" value="1" />
         </div>
         <div class="col">
-          <label for="tw-speed">Sim Move Speed Multiplier (0.5x &ndash; 4.0x)</label>
-          <input type="number" id="tw-speed" min="0.5" max="4" step="0.1" value="1.3" />
+          <label for="tw-speed">Sim Walk/Run Speed Multiplier (0.5x &ndash; 3.0x)</label>
+          <input type="number" id="tw-speed" min="0.5" max="3" step="0.1" value="1.3" />
         </div>
         <div class="col">
-          <label for="tw-refund">Remodel / Sell Refund % (0 &ndash; 100)</label>
-          <input type="number" id="tw-refund" min="0" max="100" step="5" value="100" />
+          <label for="tw-refund">Remodel / Sell Refund % (10 &ndash; 100)</label>
+          <input type="number" id="tw-refund" min="10" max="100" step="5" value="100" />
         </div>
         <div class="col">
-          <label for="tw-vip">VIP Threshold Scale (0.05x &ndash; 2.0x; lower = faster VIP)</label>
-          <input type="number" id="tw-vip" min="0.05" max="2" step="0.05" value="0.15" />
+          <label for="tw-vip">VIP Threshold Scale (0.01x &ndash; 2.0x; lower = faster VIP)</label>
+          <input type="number" id="tw-vip" min="0.01" max="2" step="0.05" value="0.15" />
         </div>
       </div>
       <div class="split-2" style="margin-top:12px">
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-debloat" style="width:auto;vertical-align:middle" checked="checked" />
+            Strip Ads, Crashlytics &amp; Telemetry Killswitches
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-free-age" style="width:auto;vertical-align:middle" checked="checked" />
+            Free Age Control (0 LP Reset/Advance)
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-vip-drops" style="width:auto;vertical-align:middle" checked="checked" />
+            Always Double Profession Resource Drops
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-zero-qc" style="width:auto;vertical-align:middle" />
+            0 LP Instant Quick-Complete Actions
+          </label>
+        </div>
         <div class="col">
           <label style="display:inline-block;cursor:pointer">
             <input type="checkbox" id="tw-camera" style="width:auto;vertical-align:middle" checked="checked" />
@@ -830,6 +872,12 @@
           <label style="display:inline-block;cursor:pointer">
             <input type="checkbox" id="tw-specials" style="width:auto;vertical-align:middle" checked="checked" />
             Unlock Specials Tab Online Store Bundles
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-branding" style="width:auto;vertical-align:middle" checked="checked" />
+            Private Edition Custom Loading Tips
           </label>
         </div>
       </div>
@@ -1749,6 +1797,10 @@ function saveServerConfig() {
 function populateGameTweaksForm(cfg) {
   if (!cfg) return;
   document.getElementById("tw-preset").value = cfg.preset || "custom";
+  document.getElementById("tw-action-scale").value = cfg.action_time_scale;
+  document.getElementById("tw-build-scale").value = cfg.build_time_scale;
+  document.getElementById("tw-motive-scale").value = cfg.motive_decay_scale;
+  document.getElementById("tw-career-mult").value = cfg.career_income_mult;
   document.getElementById("tw-baby").value = cfg.baby_time_sec;
   document.getElementById("tw-egg").value = cfg.egg_time_sec;
   document.getElementById("tw-xp").value = cfg.xp_multiplier;
@@ -1757,8 +1809,13 @@ function populateGameTweaksForm(cfg) {
   document.getElementById("tw-speed").value = cfg.move_speed_multiplier;
   document.getElementById("tw-refund").value = cfg.refund_percent;
   document.getElementById("tw-vip").value = cfg.vip_points_scale;
+  document.getElementById("tw-debloat").checked = !!cfg.debloat_ads_telemetry;
+  document.getElementById("tw-free-age").checked = !!cfg.free_age_control;
+  document.getElementById("tw-vip-drops").checked = !!cfg.vip_double_drops;
+  document.getElementById("tw-zero-qc").checked = !!cfg.zero_lp_quick_complete;
   document.getElementById("tw-camera").checked = !!cfg.camera_unlock;
   document.getElementById("tw-specials").checked = !!cfg.unlock_specials_store;
+  document.getElementById("tw-branding").checked = !!cfg.custom_branding;
 }
 
 function loadGameTweaks() {
@@ -1790,6 +1847,10 @@ function applyGameTweaks() {
   if (btn) btn.disabled = true;
   var payload = {
     preset: document.getElementById("tw-preset").value || "custom",
+    action_time_scale: parseFloat(document.getElementById("tw-action-scale").value),
+    build_time_scale: parseFloat(document.getElementById("tw-build-scale").value),
+    motive_decay_scale: parseFloat(document.getElementById("tw-motive-scale").value),
+    career_income_mult: parseFloat(document.getElementById("tw-career-mult").value),
     baby_time_sec: parseInt(document.getElementById("tw-baby").value, 10),
     egg_time_sec: parseInt(document.getElementById("tw-egg").value, 10),
     xp_multiplier: parseFloat(document.getElementById("tw-xp").value),
@@ -1798,8 +1859,13 @@ function applyGameTweaks() {
     move_speed_multiplier: parseFloat(document.getElementById("tw-speed").value),
     refund_percent: parseInt(document.getElementById("tw-refund").value, 10),
     vip_points_scale: parseFloat(document.getElementById("tw-vip").value),
+    debloat_ads_telemetry: !!document.getElementById("tw-debloat").checked,
+    free_age_control: !!document.getElementById("tw-free-age").checked,
+    vip_double_drops: !!document.getElementById("tw-vip-drops").checked,
+    zero_lp_quick_complete: !!document.getElementById("tw-zero-qc").checked,
     camera_unlock: !!document.getElementById("tw-camera").checked,
-    unlock_specials_store: !!document.getElementById("tw-specials").checked
+    unlock_specials_store: !!document.getElementById("tw-specials").checked,
+    custom_branding: !!document.getElementById("tw-branding").checked
   };
   api("/admin/game-tweaks", {
     method: "POST",

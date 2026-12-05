@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -16,8 +17,16 @@ from sfp_server.app import create_app
 from sfp_server.cdn.game_tweaks import (
     BASE_TWEAK_FILES,
     GAME_TWEAK_PRESETS,
+    _unpack_pack_map,
     normalize_tweaks_config,
+    patch_actions_sb,
+    patch_aging_sb,
+    patch_branding_strings_sb,
+    patch_buildable_lots_sb,
+    patch_careers_sb,
     patch_construction_pricing_sb,
+    patch_killswitch_sb,
+    patch_motives_sb,
     patch_specials_store_sb,
     patch_tweaks_sb,
     patch_vip_sb,
@@ -322,18 +331,31 @@ def test_normalize_tweaks_and_reward_packs_and_admin_api(tmp_path: Path) -> None
             "preset": "custom",
             "baby_time_sec": 1,
             "egg_time_sec": 9999999,
+            "action_time_scale": 0.001,
+            "build_time_scale": 0.001,
+            "motive_decay_scale": -5.0,
+            "career_income_mult": 99.0,
             "xp_multiplier": 50.0,
             "refund_percent": 500,
             "vip_points_scale": 0.0001,
             "camera_unlock": False,
+            "free_age_control": False,
         }
     )
     assert clamped["baby_time_sec"] == 30
     assert clamped["egg_time_sec"] == 86400
+    assert clamped["action_time_scale"] == 0.05
+    assert clamped["build_time_scale"] == 0.02
+    assert clamped["motive_decay_scale"] == 0.0
+    assert clamped["career_income_mult"] == 5.0
     assert clamped["xp_multiplier"] == 10.0
     assert clamped["refund_percent"] == 100
     assert clamped["vip_points_scale"] == 0.01
     assert clamped["camera_unlock"] is False
+    assert clamped["free_age_control"] is False
+
+    for p_name in ("classic", "fast_fun", "sandbox", "hardcore"):
+        assert p_name in GAME_TWEAK_PRESETS
 
     # Expanded Playtime Store reward packs
     for key in (
@@ -348,19 +370,27 @@ def test_normalize_tweaks_and_reward_packs_and_admin_api(tmp_path: Path) -> None
     ):
         assert key in PLAYTIME_REWARD_PACKS
 
-    # Admin /admin/game-tweaks GET & POST error when base_sbins missing
+    # Admin /admin/game-tweaks GET & POST error when base_sbins missing + ES5 check on /admin
     cfg = _make_settings(tmp_path, routing_mode="multi_domain")
     with TestClient(create_app(cfg)) as client:
         r_get = client.get("/admin/game-tweaks")
         assert r_get.status_code == 200
         j = r_get.json()
         assert j["base_sbins_ready"] is False
-        assert "fast_fun" in j["presets"]
+        for p_name in ("classic", "fast_fun", "sandbox", "hardcore"):
+            assert p_name in j["presets"]
         assert j["config"]["preset"] == "fast_fun"
 
         r_post = client.post("/admin/game-tweaks", json={"preset": "sandbox"})
         assert r_post.status_code == 400
         assert "base_sbins" in r_post.json()["detail"]
+
+        ui_html = client.get("/admin").text
+        assert "Private Edition" in ui_html
+        scripts = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", ui_html, flags=re.DOTALL))
+        assert not re.search(r"\b(let|const)\s+", scripts)
+        assert "=>" not in scripts
+        assert "`" not in scripts
 
 
 @pytest.mark.skipif(
@@ -374,6 +404,8 @@ def test_real_v5261_sbin_patchers_preserve_v3_integrity() -> None:
     validate_v3_sbin_integrity("/published/data/tweaks.sb", patched_tw)
     assert ch_tw["BABY_BUILDING_TIME"] == 60
     assert ch_tw["XP_DEFAULT_FACTOR"] == 4.0
+    assert ch_tw["CLICK_TELEMETRY_TRACKING_PROBABILITY"] == 0.0
+    assert ch_tw["VIP_PROFESSION_DOUBLE_RESOURCE_DROPS_ALWAYS"] == 1
 
     patched_pr, ch_pr = patch_construction_pricing_sb(
         (_BASE_SBINS_DIR / "construction_pricing.sb").read_bytes(), refund_pct=100
@@ -387,6 +419,41 @@ def test_real_v5261_sbin_patchers_preserve_v3_integrity() -> None:
     patched_vip, ch_vip = patch_vip_sb((_BASE_SBINS_DIR / "vip.sb").read_bytes(), points_scale=0.15)
     validate_v3_sbin_integrity("/published/data/vip.sb", patched_vip)
     assert len(ch_vip["vip_levels"]) == 15
+
+    patched_ks, ch_ks = patch_killswitch_sb((_BASE_SBINS_DIR / "killswitch.sb").read_bytes(), debloat_ads=True, zero_lp_qc=True)
+    validate_v3_sbin_integrity("/published/data/killswitch.sb", patched_ks)
+    assert ch_ks["disabled_features"] >= 15
+    assert ch_ks["zero_lp_quick_complete"] == 1
+
+    patched_act, ch_act = patch_actions_sb((_BASE_SBINS_DIR / "actions.sb").read_bytes(), time_scale=0.35)
+    validate_v3_sbin_integrity("/published/data/actions.sb", patched_act)
+    assert ch_act["phases_scaled"] > 500
+
+    patched_bl, ch_bl = patch_buildable_lots_sb((_BASE_SBINS_DIR / "buildable_lots.sb").read_bytes(), time_scale=0.15, free_sim_move=True)
+    validate_v3_sbin_integrity("/published/data/buildable_lots.sb", patched_bl)
+    assert ch_bl["timers_scaled"] > 100
+    assert ch_bl["move_costs_zeroed"] == 2
+
+    patched_mt, ch_mt = patch_motives_sb((_BASE_SBINS_DIR / "motives.sb").read_bytes(), decay_scale=0.0)
+    validate_v3_sbin_integrity("/published/data/motives.sb", patched_mt)
+    assert ch_mt["rates_scaled"] > 50
+
+    patched_ag, ch_ag = patch_aging_sb((_BASE_SBINS_DIR / "aging.sb").read_bytes(), free_age_control=True)
+    validate_v3_sbin_integrity("/published/data/aging.sb", patched_ag)
+    assert ch_ag["rows_zeroed"] > 10
+
+    patched_car, ch_car = patch_careers_sb((_BASE_SBINS_DIR / "careers.sb").read_bytes(), income_mult=2.0)
+    validate_v3_sbin_integrity("/published/data/careers.sb", patched_car)
+    assert ch_car["levels_scaled"] > 50
+
+    events_list = _REPO_ROOT / "assets" / "fm-0036" / "datapush_dlc_events.txt"
+    if events_list.is_file():
+        emap = _unpack_pack_map(events_list, events_list.parent)
+        eng = emap.get("/published/strings/ENG_US/sims3_deluxe_ios.sb")
+        if eng:
+            patched_str, cnt_str = patch_branding_strings_sb(eng, custom_branding=True)
+            validate_v3_sbin_integrity("/published/strings/ENG_US/sims3_deluxe_ios.sb", patched_str)
+            assert cnt_str == 15
 
     for fn in ("dynamic_sales.sb", "sales_modifications.sb", "timed_events_mtx.sb"):
         patched_sp, count = patch_specials_store_sb((_BASE_SBINS_DIR / fn).read_bytes(), filename=fn)

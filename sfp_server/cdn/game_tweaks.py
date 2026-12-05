@@ -29,6 +29,8 @@ from sfp_server.cdn.sbin import (
     _rebuild_sbin_with_patched_data,
     build_datapush_manifest_sb,
     disable_sbin_killswitches,
+    parse_sbin_chunks,
+    serialize_sbin,
     shift_sbin_event_dates,
 )
 
@@ -39,13 +41,59 @@ BASE_TWEAK_FILES: tuple[str, ...] = (
     "dynamic_sales.sb",
     "sales_modifications.sb",
     "timed_events_mtx.sb",
+    "killswitch.sb",
+    "actions.sb",
+    "buildable_lots.sb",
+    "motives.sb",
+    "aging.sb",
+    "careers.sb",
 )
+
+CUSTOM_LOADING_TICKERS: dict[str, str] = {
+    "STRING_LOADING_TICKER_01": "Welcome to The Sims FreePlay: Private Edition — no timers, no ads, full DLC.",
+    "STRING_LOADING_TICKER_02": "Tap the floating SFP pill anytime for 60 FPS, live weather, and Playtime rewards.",
+    "STRING_LOADING_TICKER_03": "Use the Party Boat to visit towns on both iOS v5.26.1 and Android v119 clients!",
+    "STRING_LOADING_TICKER_04": "Playtime Store purchases use points earned while playing — zero real money needed.",
+    "STRING_LOADING_TICKER_05": "Higher-star furniture still boosts speed even more alongside Private Edition scaling.",
+    "STRING_LOADING_TICKER_06": "Remodeling refunds and VIP points can be tuned live in the /admin Private Edition studio.",
+    "STRING_LOADING_TICKER_07": "AdColony, Draper, and telemetry SDKs are stripped in Private Edition for smoother FPS.",
+    "STRING_LOADING_TICKER_08": "Keep Sims Inspired with cupcakes or satisfied needs for boosted XP & Simoleon payouts.",
+    "STRING_LOADING_TICKER_09": "Cross-version saves keep your own town strictly separate while sharing Party Boat visits.",
+    "STRING_LOADING_TICKER_10": "Switch presets (Classic, Private Edition, Sandbox, Hardcore) anytime from /admin.",
+    "STRING_LOADING_TICKER_11": "Check the Online Store Specials tab for unlocked event & seasonal item bundles.",
+    "STRING_LOADING_TICKER_12": "Camera zoom & pitch limits are unlocked so you can inspect every corner of your builds.",
+    "STRING_LOADING_TICKER_13": "Promoted careers pay out faster to fund multi-story mansions, basements, and pools.",
+    "STRING_LOADING_TICKER_14": "60 FPS adaptive unlock automatically engages on dual-core 1 GB+ devices like iPad 4.",
+    "STRING_LOADING_TICKER_15": "Stuck on a DataPush prompt? Tap Fix Stuck Update in the SFP Hub pill to reset cache.",
+}
+
+STOCK_LOADING_TICKERS: dict[str, str] = {
+    "STRING_LOADING_TICKER_01": "Complete tasks to earn Lifestyle Points",
+    "STRING_LOADING_TICKER_02": "Keep Sims' needs satisfied to make them 'Inspired'",
+    "STRING_LOADING_TICKER_03": "'Inspired' Sims earn more XP and Simoleons for completing actions",
+    "STRING_LOADING_TICKER_04": "Sims earn more XP and Simoleons for actions completed at their own house",
+    "STRING_LOADING_TICKER_05": "Use higher star-rated objects to complete actions faster",
+    "STRING_LOADING_TICKER_06": "Dogs can dig up Simoleons and Lifestyle Points",
+    "STRING_LOADING_TICKER_07": "Cats are great at finding Simoleons and Lifestyle Points",
+    "STRING_LOADING_TICKER_08": "Use Lifestyle Points to instantly finish actions",
+    "STRING_LOADING_TICKER_09": "Use Lifestyle Points to instantly finish construction of Houses, Workplaces and Businesses",
+    "STRING_LOADING_TICKER_10": "Use Cupcakes to instantly make Sims 'Inspired'",
+    "STRING_LOADING_TICKER_11": "Earn big XP bonuses for reaching relationship milestones",
+    "STRING_LOADING_TICKER_12": "Careers are a great way to earn Simoleons and XP",
+    "STRING_LOADING_TICKER_13": "Sims who get promoted at work earn more Simoleons and XP",
+    "STRING_LOADING_TICKER_14": "Use your Inventory to move furniture between houses.",
+    "STRING_LOADING_TICKER_15": "Skill up in hobbies and careers to increase your chances of winning at the Competition Center",
+}
 
 GAME_TWEAK_PRESETS: dict[str, dict[str, Any]] = {
     "classic": {
         "preset": "classic",
         "baby_time_sec": 86400,
         "egg_time_sec": 86400,
+        "action_time_scale": 1.0,
+        "build_time_scale": 1.0,
+        "motive_decay_scale": 1.0,
+        "career_income_mult": 1.0,
         "xp_multiplier": 1.0,
         "daily_reward_pct": 0.005,
         "cupcake_lp_cost": 5,
@@ -53,12 +101,21 @@ GAME_TWEAK_PRESETS: dict[str, dict[str, Any]] = {
         "camera_unlock": False,
         "refund_percent": 50,
         "vip_points_scale": 1.0,
+        "free_age_control": False,
+        "debloat_ads_telemetry": True,
+        "zero_lp_quick_complete": False,
+        "vip_double_drops": False,
+        "custom_branding": False,
         "unlock_specials_store": True,
     },
     "fast_fun": {
         "preset": "fast_fun",
         "baby_time_sec": 900,
         "egg_time_sec": 900,
+        "action_time_scale": 0.35,
+        "build_time_scale": 0.15,
+        "motive_decay_scale": 0.35,
+        "career_income_mult": 2.0,
         "xp_multiplier": 2.0,
         "daily_reward_pct": 0.02,
         "cupcake_lp_cost": 1,
@@ -66,12 +123,21 @@ GAME_TWEAK_PRESETS: dict[str, dict[str, Any]] = {
         "camera_unlock": True,
         "refund_percent": 100,
         "vip_points_scale": 0.15,
+        "free_age_control": True,
+        "debloat_ads_telemetry": True,
+        "zero_lp_quick_complete": False,
+        "vip_double_drops": True,
+        "custom_branding": True,
         "unlock_specials_store": True,
     },
     "sandbox": {
         "preset": "sandbox",
         "baby_time_sec": 60,
         "egg_time_sec": 60,
+        "action_time_scale": 0.05,
+        "build_time_scale": 0.02,
+        "motive_decay_scale": 0.0,
+        "career_income_mult": 4.0,
         "xp_multiplier": 4.0,
         "daily_reward_pct": 0.05,
         "cupcake_lp_cost": 0,
@@ -79,6 +145,33 @@ GAME_TWEAK_PRESETS: dict[str, dict[str, Any]] = {
         "camera_unlock": True,
         "refund_percent": 100,
         "vip_points_scale": 0.05,
+        "free_age_control": True,
+        "debloat_ads_telemetry": True,
+        "zero_lp_quick_complete": True,
+        "vip_double_drops": True,
+        "custom_branding": True,
+        "unlock_specials_store": True,
+    },
+    "hardcore": {
+        "preset": "hardcore",
+        "baby_time_sec": 86400,
+        "egg_time_sec": 86400,
+        "action_time_scale": 1.0,
+        "build_time_scale": 1.0,
+        "motive_decay_scale": 1.0,
+        "career_income_mult": 1.0,
+        "xp_multiplier": 1.0,
+        "daily_reward_pct": 0.005,
+        "cupcake_lp_cost": 5,
+        "move_speed_multiplier": 1.0,
+        "camera_unlock": True,
+        "refund_percent": 50,
+        "vip_points_scale": 0.5,
+        "free_age_control": False,
+        "debloat_ads_telemetry": True,
+        "zero_lp_quick_complete": False,
+        "vip_double_drops": False,
+        "custom_branding": True,
         "unlock_specials_store": True,
     },
 }
@@ -100,6 +193,10 @@ def normalize_tweaks_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         for k, lo, hi, cast in (
             ("baby_time_sec", 30, 86400, int),
             ("egg_time_sec", 30, 86400, int),
+            ("action_time_scale", 0.05, 2.0, float),
+            ("build_time_scale", 0.02, 2.0, float),
+            ("motive_decay_scale", 0.0, 2.0, float),
+            ("career_income_mult", 0.5, 5.0, float),
             ("xp_multiplier", 0.5, 10.0, float),
             ("daily_reward_pct", 0.001, 0.25, float),
             ("cupcake_lp_cost", 0, 20, int),
@@ -110,10 +207,17 @@ def normalize_tweaks_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             if k in raw and raw[k] is not None:
                 val = cast(raw[k])
                 base[k] = max(lo, min(hi, val))
-        if "camera_unlock" in raw and raw["camera_unlock"] is not None:
-            base["camera_unlock"] = bool(raw["camera_unlock"])
-        if "unlock_specials_store" in raw and raw["unlock_specials_store"] is not None:
-            base["unlock_specials_store"] = bool(raw["unlock_specials_store"])
+        for bk in (
+            "camera_unlock",
+            "free_age_control",
+            "debloat_ads_telemetry",
+            "zero_lp_quick_complete",
+            "vip_double_drops",
+            "custom_branding",
+            "unlock_specials_store",
+        ):
+            if bk in raw and raw[bk] is not None:
+                base[bk] = bool(raw[bk])
     return base
 
 
@@ -155,6 +259,9 @@ def patch_tweaks_sb(raw_v3: bytes, cfg: dict[str, Any]) -> tuple[bytes, dict[str
         if ft == 5:
             struct.pack_into("<i", data, abs_off, int(round(val)))
             changed[key] = int(round(val))
+        elif ft == 9:
+            data[abs_off] = 1 if int(val) else 0
+            changed[key] = int(bool(val))
         elif ft == 10:
             struct.pack_into("<f", data, abs_off, float(val))
             changed[key] = round(float(val), 4)
@@ -165,6 +272,16 @@ def patch_tweaks_sb(raw_v3: bytes, cfg: dict[str, Any]) -> tuple[bytes, dict[str
     _set_num("PLATINUM_MOOD_ACTION_XP_MODIFIER", 1.5 * float(c["xp_multiplier"]))
     _set_num("DAILY_REWARD_PERCENTAGE", float(c["daily_reward_pct"]))
     _set_num("CUPCAKE_LIFEPOINTS_COST", int(c["cupcake_lp_cost"]))
+    _set_num("VIP_PROFESSION_DOUBLE_RESOURCE_DROPS_ALWAYS", 1 if c["vip_double_drops"] else 0)
+    if float(c["action_time_scale"]) < 1.0:
+        _set_num(
+            "INSPIRATION_SECONDS_PER_INSPIRATION_TICKET",
+            max(300, int(round(86400 * float(c["action_time_scale"])))),
+        )
+    if c["debloat_ads_telemetry"]:
+        _set_num("CLICK_TELEMETRY_TRACKING_PROBABILITY", 0.0)
+        _set_num("GAME_TIME_TELEMETRY_TRACKING_PROBABILITY", 0.0)
+        _set_num("TELEMETRY_CATEGORY_THRESHOLD_COUNT", 0)
 
     spd = float(c["move_speed_multiplier"])
     if abs(spd - 1.0) > 1e-4:
@@ -306,6 +423,307 @@ def patch_specials_store_sb(
     return cur, patched_dates + ks_n
 
 
+def _struct_field_map(doc: SbinDoc, struct_name: str) -> tuple[int, dict[str, tuple[int, int]]]:
+    for idx, (name, flds) in enumerate(doc.structs):
+        if name == struct_name:
+            return idx, {fn: (ft, fo) for fn, ft, fo, _fe in flds}
+    raise ValueError(f"Missing struct {struct_name!r}")
+
+
+def _rebuild_chunks_with_strings(raw_v3: bytes, strs: list[str]) -> bytes:
+    """Re-serialize `SBIN v3` replacing `CHDR` and `CDAT` while leaving other chunks intact."""
+    ver, chunks = parse_sbin_chunks(raw_v3)
+    chdr = bytearray()
+    cdat = bytearray()
+    for s in strs:
+        b = s.encode("utf-8")
+        chdr.extend(struct.pack("<II", len(cdat), len(b)))
+        cdat.extend(b)
+        cdat.append(0)
+    out_chunks: list[tuple[bytes, bytes]] = []
+    for c in chunks:
+        if c.tag == b"CHDR":
+            out_chunks.append((b"CHDR", bytes(chdr)))
+        elif c.tag == b"CDAT":
+            out_chunks.append((b"CDAT", bytes(cdat)))
+        else:
+            out_chunks.append((c.tag, c.payload))
+    return serialize_sbin(ver, out_chunks)
+
+
+def patch_killswitch_sb(
+    raw_v3: bytes,
+    *,
+    debloat_ads: bool = True,
+    zero_lp_qc: bool = False,
+) -> tuple[bytes, dict[str, int]]:
+    """Disable ad/telemetry/tracking killswitches and optionally toggle zero-LP quick complete."""
+    doc = SbinDoc(raw_v3)
+    arr_oid, _ = doc.find_root_array_oid("killswitches")
+    off, ot, nxt = doc.obj_bounds(arr_oid)
+    if ot != 2:
+        raise ValueError("killswitches is not an array")
+    et, cnt = struct.unpack_from("<II", doc.data, off)
+    if (et & 0xFFFF) not in (0x000F, 0x0011):
+        raise ValueError(f"Unexpected killswitches element type 0x{et:x}")
+
+    feat_si, fmap = _struct_field_map(doc, "Feature")
+    fid_fo = fmap["featureid"][1]
+    en_fo = fmap["enabled"][1]
+    data = bytearray(doc.data)
+
+    debloat_exact = {
+        "FEATURE_CRASHLYTICS_LOGGING",
+        "FEATURE_LIFE_ORB_PROGRESS_CAPS",
+        "FEATURE_ENABLE_AGE_GATE",
+        "FEATURE_ENABLE_SHARE_BUTTON",
+    }
+    debloat_prefixes = ("FEATURE_ENABLE_DRAPER", "FEATURE_ENABLE_EASQUARED")
+
+    disabled_count = 0
+    zero_qc_val = 1 if zero_lp_qc else 0
+    for oid in struct.unpack_from(f"<{cnt}I", data, off + 8):
+        o2, t2, _ = doc.obj_bounds(oid)
+        if t2 != 0 or struct.unpack_from("<H", data, o2)[0] != feat_si:
+            continue
+        fid_idx = struct.unpack_from("<H", data, o2 + 2 + fid_fo)[0]
+        fid = doc.strs[fid_idx] if fid_idx < len(doc.strs) else ""
+        if debloat_ads and (fid in debloat_exact or fid.startswith(debloat_prefixes)):
+            data[o2 + 2 + en_fo] = 0
+            disabled_count += 1
+        elif fid == "FEATURE_ZERO_LP_QC_ON_COMPLETE_ACTIONS":
+            data[o2 + 2 + en_fo] = zero_qc_val
+
+    out_bytes = _rebuild_sbin_with_patched_data(raw_v3, bytes(data))
+    validate_v3_sbin_integrity("/published/data/killswitch.sb", out_bytes)
+    return out_bytes, {"disabled_features": disabled_count, "zero_lp_quick_complete": zero_qc_val}
+
+
+def patch_actions_sb(raw_v3: bytes, *, time_scale: float = 0.35) -> tuple[bytes, dict[str, Any]]:
+    """Scale `Phase.loop_time` across all timed actions while preserving 1s/sentinel values."""
+    scale = max(0.05, min(2.0, float(time_scale)))
+    doc = SbinDoc(raw_v3)
+    ph_si, pmap = _struct_field_map(doc, "Phase")
+    lt_fo = pmap["loop_time"][1]
+    data = bytearray(doc.data)
+    scaled = 0
+
+    if abs(scale - 1.0) > 1e-4:
+        for oid in range(len(doc.ohdr)):
+            off, ot, nxt = doc.obj_bounds(oid)
+            if ot == 0 and off + 2 + lt_fo + 4 <= nxt:
+                if struct.unpack_from("<H", data, off)[0] == ph_si:
+                    cur = struct.unpack_from("<i", data, off + 2 + lt_fo)[0]
+                    if 1 < cur < 0x00FFFFFF:
+                        nxt_val = max(5, int(round(cur * scale)))
+                        struct.pack_into("<i", data, off + 2 + lt_fo, nxt_val)
+                        scaled += 1
+            elif ot == 2 and off + 8 <= nxt:
+                et, cnt = struct.unpack_from("<II", data, off)
+                if (et >> 16) == ph_si and (et & 0xFFFF) == 0x10 and cnt > 0:
+                    stride = (nxt - (off + 8)) // cnt
+                    for i in range(cnt):
+                        pos = off + 8 + i * stride + lt_fo
+                        cur = struct.unpack_from("<i", data, pos)[0]
+                        if 1 < cur < 0x00FFFFFF:
+                            nxt_val = max(5, int(round(cur * scale)))
+                            struct.pack_into("<i", data, pos, nxt_val)
+                            scaled += 1
+
+    out_bytes = _rebuild_sbin_with_patched_data(raw_v3, bytes(data)) if scaled > 0 else raw_v3
+    validate_v3_sbin_integrity("/published/data/actions.sb", out_bytes)
+    return out_bytes, {"scale": scale, "phases_scaled": scaled}
+
+
+def patch_buildable_lots_sb(
+    raw_v3: bytes,
+    *,
+    time_scale: float = 0.15,
+    free_sim_move: bool = True,
+) -> tuple[bytes, dict[str, Any]]:
+    """Scale construction timers (`BuildableLot`, `Business`, `HouseData`, `SimData`) and sim move costs."""
+    scale = max(0.02, min(2.0, float(time_scale)))
+    doc = SbinDoc(raw_v3)
+    target_times: dict[int, int] = {}
+    for sname in ("BuildableLot", "Business", "HouseData", "SimData"):
+        for idx, (n, flds) in enumerate(doc.structs):
+            if n == sname:
+                for fn, ft, fo, _fe in flds:
+                    if fn == "time" and ft == 5:
+                        target_times[idx] = fo
+
+    data = bytearray(doc.data)
+    scaled = 0
+    if abs(scale - 1.0) > 1e-4:
+        for oid in range(len(doc.ohdr)):
+            off, ot, nxt = doc.obj_bounds(oid)
+            if ot == 0 and off + 2 <= nxt:
+                si = struct.unpack_from("<H", data, off)[0]
+                if si in target_times and off + 2 + target_times[si] + 4 <= nxt:
+                    pos = off + 2 + target_times[si]
+                    cur = struct.unpack_from("<i", data, pos)[0]
+                    if cur > 0:
+                        struct.pack_into("<i", data, pos, max(10, int(round(cur * scale))))
+                        scaled += 1
+            elif ot == 2 and off + 8 <= nxt:
+                et, cnt = struct.unpack_from("<II", data, off)
+                si = et >> 16
+                if si in target_times and (et & 0xFFFF) == 0x10 and cnt > 0:
+                    stride = (nxt - (off + 8)) // cnt
+                    tfo = target_times[si]
+                    for i in range(cnt):
+                        pos = off + 8 + i * stride + tfo
+                        cur = struct.unpack_from("<i", data, pos)[0]
+                        if cur > 0:
+                            struct.pack_into("<i", data, pos, max(10, int(round(cur * scale))))
+                            scaled += 1
+
+    root_fields = _iter_ot1_key_positions(doc, 0)
+    move_zeroed = 0
+    if free_sim_move:
+        for rk in ("sim_move_cost", "sim_group_move_cost"):
+            if rk in root_fields and root_fields[rk][0] == 5:
+                struct.pack_into("<i", data, root_fields[rk][1], 0)
+                move_zeroed += 1
+
+    out_bytes = _rebuild_sbin_with_patched_data(raw_v3, bytes(data)) if (scaled > 0 or move_zeroed > 0) else raw_v3
+    validate_v3_sbin_integrity("/published/data/buildable_lots.sb", out_bytes)
+    return out_bytes, {"scale": scale, "timers_scaled": scaled, "move_costs_zeroed": move_zeroed}
+
+
+def patch_motives_sb(raw_v3: bytes, *, decay_scale: float = 0.35) -> tuple[bytes, dict[str, Any]]:
+    """Scale `DecayRate.rate` in `motives.sb` (0.0 disables motive decay)."""
+    scale = max(0.0, min(2.0, float(decay_scale)))
+    doc = SbinDoc(raw_v3)
+    dr_si, dmap = _struct_field_map(doc, "DecayRate")
+    rate_fo = dmap["rate"][1]
+    data = bytearray(doc.data)
+    scaled = 0
+
+    if abs(scale - 1.0) > 1e-4:
+        for oid in range(len(doc.ohdr)):
+            off, ot, nxt = doc.obj_bounds(oid)
+            if ot == 0 and off + 2 + rate_fo + 4 <= nxt:
+                if struct.unpack_from("<H", data, off)[0] == dr_si:
+                    cur = struct.unpack_from("<f", data, off + 2 + rate_fo)[0]
+                    struct.pack_into("<f", data, off + 2 + rate_fo, cur * scale)
+                    scaled += 1
+            elif ot == 2 and off + 8 <= nxt:
+                et, cnt = struct.unpack_from("<II", data, off)
+                if (et >> 16) == dr_si and (et & 0xFFFF) == 0x10 and cnt > 0:
+                    stride = (nxt - (off + 8)) // cnt
+                    for i in range(cnt):
+                        pos = off + 8 + i * stride + rate_fo
+                        cur = struct.unpack_from("<f", data, pos)[0]
+                        struct.pack_into("<f", data, pos, cur * scale)
+                        scaled += 1
+
+    out_bytes = _rebuild_sbin_with_patched_data(raw_v3, bytes(data)) if scaled > 0 else raw_v3
+    validate_v3_sbin_integrity("/published/data/motives.sb", out_bytes)
+    return out_bytes, {"scale": scale, "rates_scaled": scaled}
+
+
+def patch_aging_sb(raw_v3: bytes, *, free_age_control: bool = True) -> tuple[bytes, dict[str, Any]]:
+    """Zero LP costs for resetting/advancing age in `aging.sb` when `free_age_control=True`."""
+    doc = SbinDoc(raw_v3)
+    ac_si, amap = _struct_field_map(doc, "AgeChangeCosts")
+    reset_fo = amap["reset_lp"][1]
+    skip_fo = amap["skip_lp"][1]
+    data = bytearray(doc.data)
+    rows_zeroed = 0
+
+    if free_age_control:
+        for oid in range(len(doc.ohdr)):
+            off, ot, nxt = doc.obj_bounds(oid)
+            if ot == 2 and off + 8 <= nxt:
+                et, cnt = struct.unpack_from("<II", data, off)
+                if (et >> 16) == ac_si and (et & 0xFFFF) == 0x10 and cnt > 0:
+                    stride = (nxt - (off + 8)) // cnt
+                    for i in range(cnt):
+                        base = off + 8 + i * stride
+                        struct.pack_into("<i", data, base + reset_fo, 0)
+                        struct.pack_into("<i", data, base + skip_fo, 0)
+                        rows_zeroed += 1
+
+    out_bytes = _rebuild_sbin_with_patched_data(raw_v3, bytes(data)) if rows_zeroed > 0 else raw_v3
+    validate_v3_sbin_integrity("/published/data/aging.sb", out_bytes)
+    return out_bytes, {"free_age_control": bool(free_age_control), "rows_zeroed": rows_zeroed}
+
+
+def patch_careers_sb(raw_v3: bytes, *, income_mult: float = 2.0) -> tuple[bytes, dict[str, Any]]:
+    """Scale `CareerLevel.income` (`int16`) and `CareerLevel.xp` (`int32`) in `careers.sb`."""
+    mult = max(0.5, min(5.0, float(income_mult)))
+    doc = SbinDoc(raw_v3)
+    cl_si, cmap = _struct_field_map(doc, "CareerLevel")
+    inc_fo = cmap["income"][1]
+    xp_fo = cmap["xp"][1]
+    data = bytearray(doc.data)
+    scaled = 0
+
+    if abs(mult - 1.0) > 1e-4:
+        for oid in range(len(doc.ohdr)):
+            off, ot, nxt = doc.obj_bounds(oid)
+            if ot == 2 and off + 8 <= nxt:
+                et, cnt = struct.unpack_from("<II", data, off)
+                if (et >> 16) == cl_si and (et & 0xFFFF) == 0x10 and cnt > 0:
+                    stride = (nxt - (off + 8)) // cnt
+                    for i in range(cnt):
+                        base = off + 8 + i * stride
+                        cur_inc = struct.unpack_from("<h", data, base + inc_fo)[0]
+                        cur_xp = struct.unpack_from("<i", data, base + xp_fo)[0]
+                        if cur_inc > 0:
+                            new_inc = max(1, min(32000, int(round(cur_inc * mult))))
+                            struct.pack_into("<h", data, base + inc_fo, new_inc)
+                        if cur_xp > 0:
+                            new_xp = max(1, min(500000, int(round(cur_xp * mult))))
+                            struct.pack_into("<i", data, base + xp_fo, new_xp)
+                        scaled += 1
+
+    out_bytes = _rebuild_sbin_with_patched_data(raw_v3, bytes(data)) if scaled > 0 else raw_v3
+    validate_v3_sbin_integrity("/published/data/careers.sb", out_bytes)
+    return out_bytes, {"income_mult": mult, "levels_scaled": scaled}
+
+
+def patch_branding_strings_sb(raw_v3: bytes, *, custom_branding: bool = True) -> tuple[bytes, int]:
+    """Update `STRING_LOADING_TICKER_01..15` in `sims3_deluxe_ios.sb` without shifting `DATA`/`OHDR`."""
+    doc = SbinDoc(raw_v3)
+    if len(doc.ohdr) <= 2:
+        raise ValueError("Expected StringPair array at oid=2 in strings SBIN")
+    off, ot, nxt = doc.obj_bounds(2)
+    if ot != 2:
+        raise ValueError("Expected ot==2 array at oid=2 in strings SBIN")
+    et, cnt = struct.unpack_from("<II", doc.data, off)
+    si = et >> 16
+    stride = (nxt - (off + 8)) // cnt
+    sp_map = {fn: fo for fn, _ft, fo, _fe in doc.structs[si][1]}
+    sid_fo = sp_map["stringid"]
+    str_fo = sp_map["string"]
+
+    ticker_map = CUSTOM_LOADING_TICKERS if custom_branding else STOCK_LOADING_TICKERS
+    ref_counts: dict[int, int] = {}
+    pairs: list[tuple[int, int]] = []
+    for i in range(cnt):
+        base = off + 8 + i * stride
+        k_idx = struct.unpack_from("<H", doc.data, base + sid_fo)[0]
+        v_idx = struct.unpack_from("<H", doc.data, base + str_fo)[0]
+        ref_counts[v_idx] = ref_counts.get(v_idx, 0) + 1
+        pairs.append((k_idx, v_idx))
+
+    new_strs = list(doc.strs)
+    updated = 0
+    for k_idx, v_idx in pairs:
+        if k_idx < len(new_strs) and v_idx < len(new_strs):
+            sid = new_strs[k_idx]
+            if sid in ticker_map and ref_counts.get(v_idx, 0) == 1:
+                if new_strs[v_idx] != ticker_map[sid]:
+                    new_strs[v_idx] = ticker_map[sid]
+                updated += 1
+
+    out_bytes = _rebuild_chunks_with_strings(raw_v3, new_strs)
+    validate_v3_sbin_integrity("/published/strings/ENG_US/sims3_deluxe_ios.sb", out_bytes)
+    return out_bytes, updated
+
+
 def _unpack_pack_map(list_path: Path, output_dir: Path) -> dict[str, bytes]:
     manifest = parse_asset_list_bytes(list_path.read_bytes(), name=list_path.name)
     pack_path = output_dir / manifest.pack_filename
@@ -366,6 +784,60 @@ def apply_game_tweaks_to_datapush(
     vip_bytes, ch_vip = patch_vip_sb(base_sbins["vip.sb"], points_scale=float(norm_cfg["vip_points_scale"]))
     events_map["/published/data/vip.sb"] = vip_bytes
     summary["files_patched"]["vip.sb"] = ch_vip
+
+    if "killswitch.sb" in base_sbins:
+        ks_bytes, ch_ks = patch_killswitch_sb(
+            base_sbins["killswitch.sb"],
+            debloat_ads=bool(norm_cfg["debloat_ads_telemetry"]),
+            zero_lp_qc=bool(norm_cfg["zero_lp_quick_complete"]),
+        )
+        events_map["/published/data/killswitch.sb"] = ks_bytes
+        summary["files_patched"]["killswitch.sb"] = ch_ks
+
+    if "actions.sb" in base_sbins:
+        act_bytes, ch_act = patch_actions_sb(
+            base_sbins["actions.sb"], time_scale=float(norm_cfg["action_time_scale"])
+        )
+        events_map["/published/data/actions.sb"] = act_bytes
+        summary["files_patched"]["actions.sb"] = ch_act
+
+    if "buildable_lots.sb" in base_sbins:
+        bl_bytes, ch_bl = patch_buildable_lots_sb(
+            base_sbins["buildable_lots.sb"],
+            time_scale=float(norm_cfg["build_time_scale"]),
+            free_sim_move=float(norm_cfg["build_time_scale"]) < 0.99,
+        )
+        events_map["/published/data/buildable_lots.sb"] = bl_bytes
+        summary["files_patched"]["buildable_lots.sb"] = ch_bl
+
+    if "motives.sb" in base_sbins:
+        mt_bytes, ch_mt = patch_motives_sb(
+            base_sbins["motives.sb"], decay_scale=float(norm_cfg["motive_decay_scale"])
+        )
+        events_map["/published/data/motives.sb"] = mt_bytes
+        summary["files_patched"]["motives.sb"] = ch_mt
+
+    if "aging.sb" in base_sbins:
+        ag_bytes, ch_ag = patch_aging_sb(
+            base_sbins["aging.sb"], free_age_control=bool(norm_cfg["free_age_control"])
+        )
+        events_map["/published/data/aging.sb"] = ag_bytes
+        summary["files_patched"]["aging.sb"] = ch_ag
+
+    if "careers.sb" in base_sbins:
+        car_bytes, ch_car = patch_careers_sb(
+            base_sbins["careers.sb"], income_mult=float(norm_cfg["career_income_mult"])
+        )
+        events_map["/published/data/careers.sb"] = car_bytes
+        summary["files_patched"]["careers.sb"] = ch_car
+
+    eng_key = "/published/strings/ENG_US/sims3_deluxe_ios.sb"
+    if eng_key in events_map:
+        str_bytes, ch_str = patch_branding_strings_sb(
+            events_map[eng_key], custom_branding=bool(norm_cfg["custom_branding"])
+        )
+        events_map[eng_key] = str_bytes
+        summary["files_patched"]["sims3_deluxe_ios.sb"] = {"loading_tickers_updated": ch_str}
 
     if norm_cfg["unlock_specials_store"]:
         for fn in ("dynamic_sales.sb", "sales_modifications.sb", "timed_events_mtx.sb"):
