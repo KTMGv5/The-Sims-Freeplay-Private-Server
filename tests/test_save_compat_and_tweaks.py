@@ -592,8 +592,19 @@ def test_inject_load_dylib_and_patch_macho32() -> None:
     assert len(dylib_cmds) == 1
     dl_off, _ = dylib_cmds[0]
     cur_ver, compat_ver = struct.unpack_from("<2I", patched, dl_off + 16)
-    assert cur_ver == 0x00010701
+    assert cur_ver == 0x00010702
     assert compat_ver == 0x00000000
+
+
+def test_ios_tweak_native_perf_graph_and_gl_swap_hook() -> None:
+    tweak_src = (
+        Path(__file__).resolve().parent.parent / "tweak" / "SFPPrivate.m"
+    ).read_text(encoding="utf-8")
+    assert '#define SFP_TWEAK_VERSION "1.7.2"' in tweak_src
+    assert "@interface SFPPerfGraphView : UIView" in tweak_src
+    assert 'sel_registerName("presentRenderbuffer:")' in tweak_src
+    assert "SFPResidentMemoryMB" in tweak_src
+    assert "syncPerfGraphState" in tweak_src
 
 
 def test_android_smali_no_private_static_helpers_for_inner_classes() -> None:

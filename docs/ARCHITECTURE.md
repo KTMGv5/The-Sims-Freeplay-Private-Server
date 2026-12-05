@@ -41,8 +41,11 @@ Android `v119` (`savegame_version` `119*`) and iOS `v5.26.1` normally fail to vi
 ## 4. iOS Native Tweak & Modded IPA (`tweak/SFPPrivate.m`, `tools/build_modded_ipa.py`)
 
 - **Universal Classic iOS Support (`armv7`, iOS `5.1.1+`):**
-  - Compiled without ARC (`-fno-objc-arc`) and linked with `-target armv7-apple-ios5.1`, `-compatibility_version 1.0.0`, and `-current_version 1.7.1`.
+  - Compiled without ARC (`-fno-objc-arc`) and linked with `-target armv7-apple-ios5.1`, `-compatibility_version 1.0.0`, and `-current_version 1.7.2`.
   - Uses `NSURLConnection` + `@synchronized` + `dlsym()` runtime resolution (no `CFNetwork` eager link, no `libarclite`, no 64-bit integer div/mod helpers that break iOS 5/6 `libSystem`).
+- **Native Live Performance Graph (`SFPPerfGraphView`):**
+  - Retail `SIMS3_UNIVERSAL` strips debug bitmap font assets and leaves per-graph channels (`Core/Graphs/<Name>`) disabled even when `Core/Graphs/Enabled` is set.
+  - `SFPPrivate.dylib` hooks `-[EAGLContext presentRenderbuffer:]` (with `sfp_GameRunLoopTick` and `CADisplayLink` fallbacks) into a lock-free 64-sample ring buffer and renders a pass-through CoreGraphics sparkline HUD (`SFPPerfGraphView`) showing live FPS, average/peak frame time (`ms` with `16.7 ms` / `33.3 ms` reference guides), and resident RAM (`TASK_BASIC_INFO` `resident_size >> 20`), with zero timer overhead when `Perf Graph: OFF`.
 - **Animation Channel Slot Bounds Guard (`0x00e61dd0`):**
   - Stock `v5.26.1` `0x00e64fe8` (`ldrsh r1, [r2], 2`) passes `-1` (`0xFFFFFFFF`) into `0x00e61dd0` when playing backported `v119` animations with unmapped character/prop channels, reading `[slotsBegin - 4]` and overwriting adjacent heap allocations with interpolated quaternions (`0x3f800000`).
   - `sfp_AnimGetSlotBuffer` hooks `0x00e61dd0` and redirects any negative or out-of-bounds slot index to a 64-byte, 16-byte-aligned scratch buffer (`sSFPDummyAnimSlot`), preventing heap corruption completely.
@@ -50,7 +53,7 @@ Android `v119` (`savegame_version` `119*`) and iOS `v5.26.1` normally fail to vi
   - `SIMS3_UNIVERSAL` registers time-of-day (`Day`, `Night`, `DayNight`) and weather (`Sunny`, `Snow`, `SnowXmas`, `Stormy`) functors into `sSFPWeatherActions[0..6]`.
   - To avoid thread-affinity crashes in Firemonkeys' C++ scene graph, `SFPPrivate.dylib` never triggers weather functors from UI/Main Thread callbacks. Instead, `_weatherTimer` (30s) + foreground + `/private/heartbeat` update atomic desire/revision flags, and `sfp_GameRunLoopTick` (hooked at `0x000237f0` on the engine's Thread 4 run loop) executes the C++ weather slot safely—including restoring `DayNight` + `Sunny` once when server weather is turned off.
 - **Standalone Modded IPA (`tools/build_modded_ipa.py`):**
-  - Injects `LC_LOAD_DYLIB` (`compat_version=0.0.0`, `current_version=1.7.1`) for `@executable_path/Frameworks/SFPPrivate.dylib`, patches static `ThumbnailCache` constants `(1, 0, 2, 12)`, strips App Store DRM metadata, updates `Info.plist`, and pseudo-signs both Mach-O binaries with `ldid` while preserving entitlements.
+  - Injects `LC_LOAD_DYLIB` (`compat_version=0.0.0`, `current_version=1.7.2`) for `@executable_path/Frameworks/SFPPrivate.dylib`, patches static `ThumbnailCache` constants `(1, 0, 2, 12)`, strips App Store DRM metadata, updates `Info.plist`, and pseudo-signs both Mach-O binaries with `ldid` while preserving entitlements.
 
 ---
 

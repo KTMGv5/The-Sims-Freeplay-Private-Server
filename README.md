@@ -64,7 +64,7 @@ Replace `<YOUR_LAN_IP>` with the local IP address of the computer running this s
 | **Server-Wide World Weather** | Admin sets Sunny, Winter Snow, Christmas Snowfall, Thunderstorm, or Auto + Time-of-Day (`Day`, `Night`, `Day/Night`). Auto-syncs every 30s, on foreground, and on heartbeat across all connected clients (auto-restores local Day/Night when turned off). | `/admin/weather`, `/private/world`, `/admin` -> *Private Edition* tab |
 | **Cross-Version Party Boat** | Allows iOS `v5.26.1` and Android `v119` players to visit each other's neighbor towns without "No Town" errors (`Party Boat Cross-Play OK`). | `sfp_server/cloudcell/save_compat.py` |
 | **Playtime Points & Free Store** | Earn passive Playtime Points (`+10 PT/min` default) while playing, redeem Simoleons/LP/SP/Mega Pack/Builder Vault bundles in the SFP Hub, and claim StoreKit / Google Play packs for free. | `sfp_server/private/` |
-| **In-Game SFP Hub (`v1.7.1` iOS / `v119` Android)** | Floating draggable status pill with account login, Playtime redemptions, read-only World Weather display, `Reset Pill Pos`, plus iOS `60 FPS`, `Perf Graph`, `VRAM Saver`, and `Fix Stuck Update`. | `tweak/SFPPrivate.m`, `android-tweak/smali/` |
+| **In-Game SFP Hub (`v1.7.2` iOS / `v119` Android)** | Floating draggable status pill with account login, Playtime redemptions, read-only World Weather display, `Reset Pill Pos`, plus iOS `60 FPS`, live `Perf Graph` overlay (FPS/ms/RAM waveform), `VRAM Saver`, and `Fix Stuck Update`. | `tweak/SFPPrivate.m`, `android-tweak/smali/` |
 | **Auto Crash Reporting** | Automatically uploads iOS signal/`.ips` logs and Android Java exceptions to `/private/crash-report` for instant inspection in `/admin`. | `tweak/SFPPrivate.m`, `android-tweak/.../SFPCrashReporter.smali` |
 
 ---
@@ -103,7 +103,7 @@ sims-freeplay-5261-server/
 # Run the full test suite
 .venv/bin/pytest -q
 
-# Rebuild iOS Cydia Substrate .dylib & .deb (SFPPrivate v1.7.1, iOS 5.1+)
+# Rebuild iOS Cydia Substrate .dylib & .deb (SFPPrivate v1.7.2, iOS 5.1+)
 bash tweak/build.sh
 
 # Build standalone jailbroken Modded IPA from stock v5.26.1 .ipa

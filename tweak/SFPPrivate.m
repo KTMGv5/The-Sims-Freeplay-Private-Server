@@ -26,6 +26,7 @@
 #import <execinfo.h>
 #import <fcntl.h>
 #import <libkern/OSAtomic.h>
+#import <mach/mach.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <math.h>
@@ -39,7 +40,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.7.1"
+#define SFP_TWEAK_VERSION "1.7.2"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -61,6 +62,7 @@ static NSString *const kSFPPrefPerfGraph    = @"sfp_pref_perf_graph";
 static BOOL SFPEngineHooksActive(void);
 static BOOL SFPIsPerfGraphEnabled(void);
 static void SFPSetPerfGraphEnabled(BOOL enabled);
+static void SFPNotifyPerfGraphSettingsChanged(void);
 static int  SFPVramSaverMode(void);
 static BOOL SFPComputeEffectiveDiscardMips(void);
 static void SFPSetVramSaverMode(int mode);
@@ -73,6 +75,7 @@ static NSBundle *sSFPMainBundle = nil;
 static CFAbsoluteTime sSFPLaunchTime = 0.0;
 static BOOL sSFPIsLegacyIOS6 = NO;
 static CADisplayLink *sSFPTrackedDisplayLink = nil;
+static CADisplayLink *sSFPPerfFallbackLink = nil;
 static BOOL sSFP60FPSEnabled = NO;
 
 static BOOL SFPDefault60FPSForHardware(void) {
@@ -110,10 +113,15 @@ static void SFPSet60FPSEnabled(BOOL enabled) {
             });
         }
     }
+    SFPNotifyPerfGraphSettingsChanged();
 }
 
 @implementation CADisplayLink (SFP60FPS)
 - (void)sfp_setFrameInterval:(NSInteger)interval {
+    if (self == sSFPPerfFallbackLink) {
+        [self sfp_setFrameInterval:interval];
+        return;
+    }
     if (interval == 1 || interval == 2) {
         sSFPTrackedDisplayLink = self;
     }
@@ -125,6 +133,9 @@ static void SFPSet60FPSEnabled(BOOL enabled) {
 - (void)sfp_invalidate {
     if (self == sSFPTrackedDisplayLink) {
         sSFPTrackedDisplayLink = nil;
+    }
+    if (self == sSFPPerfFallbackLink) {
+        sSFPPerfFallbackLink = nil;
     }
     [self sfp_invalidate];
 }
@@ -445,6 +456,311 @@ static BOOL SFPIsPlaytimeLocale(NSLocale *loc) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     return (hit == self) ? nil : hit;
+}
+@end
+
+// ============================================================================
+// Native Live Frame-Time & FPS Performance Graph Overlay (iOS 5.1.1+ compatible)
+// ============================================================================
+#define SFP_PERF_HISTORY_LEN 64
+
+static BOOL sSFPRunLoopHooked = NO;
+static volatile BOOL sSFPPerfGraphActive = NO;
+static volatile BOOL sSFPPerfHasGLSwap = NO;
+static volatile int32_t sSFPPerfSource = 0; // 1 = OpenGL Swap, 2 = 3D RunLoop, 3 = VSync
+static volatile float sSFPPerfSamplesMs[SFP_PERF_HISTORY_LEN];
+static volatile int32_t sSFPPerfWriteIdx = 0;
+static double sSFPPerfLastSampleTime = 0.0;
+
+static void SFPResetPerfSamples(void) {
+    sSFPPerfLastSampleTime = 0.0;
+    for (int i = 0; i < SFP_PERF_HISTORY_LEN; i++) {
+        sSFPPerfSamplesMs[i] = 0.0f;
+    }
+    sSFPPerfWriteIdx = 0;
+    OSMemoryBarrier();
+}
+
+static void SFPRecordPerfSampleFromSource(int32_t source) {
+    double now = CFAbsoluteTimeGetCurrent();
+    if (sSFPPerfSource != source) {
+        sSFPPerfSource = source;
+        sSFPPerfLastSampleTime = now;
+        return;
+    }
+    double prev = sSFPPerfLastSampleTime;
+    if (prev <= 0.0) {
+        sSFPPerfLastSampleTime = now;
+        return;
+    }
+    double dtMs = (now - prev) * 1000.0;
+    if (dtMs < 2.0) {
+        return;
+    }
+    sSFPPerfLastSampleTime = now;
+    if (dtMs <= 500.0) {
+        int32_t w = sSFPPerfWriteIdx;
+        uint32_t slot = ((uint32_t)w) & (uint32_t)(SFP_PERF_HISTORY_LEN - 1);
+        sSFPPerfSamplesMs[slot] = (float)dtMs;
+        OSMemoryBarrier();
+        sSFPPerfWriteIdx = w + 1;
+    }
+}
+
+typedef BOOL (*SFPPresentRenderbufferFn)(id self, SEL _cmd, NSUInteger target);
+static SFPPresentRenderbufferFn sOrigPresentRenderbuffer = NULL;
+
+static BOOL sfp_presentRenderbuffer(id self, SEL _cmd, NSUInteger target) {
+    BOOL ok = sOrigPresentRenderbuffer ? sOrigPresentRenderbuffer(self, _cmd, target) : NO;
+    if (sSFPPerfGraphActive) {
+        sSFPPerfHasGLSwap = YES;
+        SFPRecordPerfSampleFromSource(1);
+    }
+    return ok;
+}
+
+static uint32_t SFPResidentMemoryMB(void) {
+    struct task_basic_info info;
+    mach_msg_type_number_t count = TASK_BASIC_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&info, &count);
+    if (kr != KERN_SUCCESS) {
+        return 0U;
+    }
+    return ((uint32_t)info.resident_size) >> 20;
+}
+
+@interface SFPPerfGraphView : UIView {
+@private
+    UILabel *_primaryLabel;
+    UILabel *_secondaryLabel;
+    float _plotMs[SFP_PERF_HISTORY_LEN];
+    int _validSamples;
+    BOOL _target60Hz;
+}
+- (void)refreshMetrics;
+@end
+
+@implementation SFPPerfGraphView
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.opaque = NO;
+        self.userInteractionEnabled = NO;
+        self.clipsToBounds = YES;
+        if ([self respondsToSelector:@selector(setContentScaleFactor:)]) {
+            self.contentScaleFactor = [[UIScreen mainScreen] scale];
+        }
+        self.layer.cornerRadius = 9.0f;
+        self.layer.borderWidth = 1.0f;
+        self.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.62f].CGColor;
+
+        _primaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(7.0f, 4.0f, frame.size.width - 14.0f, 14.0f)];
+        _primaryLabel.backgroundColor = [UIColor clearColor];
+        _primaryLabel.textColor = [UIColor colorWithRed:0.29f green:0.89f blue:0.50f alpha:1.0f];
+        _primaryLabel.font = [UIFont boldSystemFontOfSize:10.8f];
+        _primaryLabel.adjustsFontSizeToFitWidth = YES;
+        _primaryLabel.userInteractionEnabled = NO;
+        _primaryLabel.text = @"-- FPS · -- ms · -- MB";
+        [self addSubview:_primaryLabel];
+
+        _secondaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(7.0f, 18.0f, frame.size.width - 14.0f, 12.0f)];
+        _secondaryLabel.backgroundColor = [UIColor clearColor];
+        _secondaryLabel.textColor = [UIColor colorWithRed:0.64f green:0.78f blue:0.92f alpha:0.95f];
+        _secondaryLabel.font = [UIFont systemFontOfSize:9.0f];
+        _secondaryLabel.adjustsFontSizeToFitWidth = YES;
+        _secondaryLabel.userInteractionEnabled = NO;
+        _secondaryLabel.text = @"Sampling OpenGL frames...";
+        [self addSubview:_secondaryLabel];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_primaryLabel release];
+    [_secondaryLabel release];
+    [super dealloc];
+}
+
+- (void)refreshMetrics {
+    int32_t wIdx = sSFPPerfWriteIdx;
+    OSMemoryBarrier();
+
+    float sumMs = 0.0f;
+    float peakMs = 0.0f;
+    int count = 0;
+    for (int i = 0; i < SFP_PERF_HISTORY_LEN; i++) {
+        uint32_t slot = ((uint32_t)(wIdx - SFP_PERF_HISTORY_LEN + i)) & (uint32_t)(SFP_PERF_HISTORY_LEN - 1);
+        float v = sSFPPerfSamplesMs[slot];
+        _plotMs[i] = v;
+        if (v > 0.1f) {
+            sumMs += v;
+            if (v > peakMs) peakMs = v;
+            count++;
+        }
+    }
+    _validSamples = count;
+    BOOL fps60 = SFPIs60FPSEnabled();
+    _target60Hz = fps60;
+    uint32_t ramMB = SFPResidentMemoryMB();
+    BOOL mipSaver = SFPComputeEffectiveDiscardMips();
+    int32_t src = sSFPPerfSource;
+    NSString *srcTag = (src == 1) ? @"GL" : ((src == 2) ? @"3D" : @"VSync");
+
+    if (count > 0) {
+        float avgMs = sumMs / (float)count;
+        float fps = (avgMs > 0.1f) ? (1000.0f / avgMs) : 0.0f;
+        if (fps > 120.0f) fps = 120.0f;
+
+        if (ramMB > 0U) {
+            _primaryLabel.text = [NSString stringWithFormat:@"%.0f FPS · %.1f ms · %u MB",
+                                  (double)fps, (double)avgMs, (unsigned int)ramMB];
+        } else {
+            _primaryLabel.text = [NSString stringWithFormat:@"%.0f FPS · %.1f ms",
+                                  (double)fps, (double)avgMs];
+        }
+
+        float goodFloor = fps60 ? 50.0f : 26.5f;
+        float warnFloor = fps60 ? 32.0f : 19.0f;
+        if (fps >= goodFloor) {
+            _primaryLabel.textColor = [UIColor colorWithRed:0.29f green:0.89f blue:0.50f alpha:1.0f];
+        } else if (fps >= warnFloor) {
+            _primaryLabel.textColor = [UIColor colorWithRed:0.98f green:0.76f blue:0.22f alpha:1.0f];
+        } else {
+            _primaryLabel.textColor = [UIColor colorWithRed:0.97f green:0.38f blue:0.38f alpha:1.0f];
+        }
+
+        _secondaryLabel.text = [NSString stringWithFormat:@"peak %.1f ms · %@ · %@ · %@",
+                                (double)peakMs,
+                                (fps60 ? @"60Hz" : @"30Hz"),
+                                (mipSaver ? @"Mip-1" : @"Full"),
+                                srcTag];
+    } else {
+        _primaryLabel.text = (ramMB > 0U)
+            ? [NSString stringWithFormat:@"-- FPS · -- ms · %u MB", (unsigned int)ramMB]
+            : @"-- FPS · -- ms";
+        _primaryLabel.textColor = [UIColor colorWithRed:0.49f green:0.83f blue:0.99f alpha:1.0f];
+        _secondaryLabel.text = [NSString stringWithFormat:@"%@ · %@ · warming up...",
+                                (fps60 ? @"60Hz" : @"30Hz"),
+                                (mipSaver ? @"Mip-1" : @"Full")];
+    }
+    [self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)rect {
+    (void)rect;
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+
+    CGRect b = self.bounds;
+    CGContextSetRGBFillColor(ctx, 0.04f, 0.08f, 0.15f, 0.86f);
+    CGContextFillRect(ctx, b);
+
+    CGFloat gx = 7.0f;
+    CGFloat gy = 33.0f;
+    CGFloat gw = b.size.width - 14.0f;
+    CGFloat gh = b.size.height - 38.0f;
+    if (gw <= 4.0f || gh <= 4.0f) return;
+
+    CGRect graphRect = CGRectMake(gx, gy, gw, gh);
+    CGContextSetRGBFillColor(ctx, 0.02f, 0.04f, 0.09f, 0.82f);
+    CGContextFillRect(ctx, graphRect);
+
+    const CGFloat maxScaleMs = 50.0f;
+    CGFloat y60 = gy + gh * (1.0f - (16.67f / maxScaleMs));
+    CGFloat y30 = gy + gh * (1.0f - (33.33f / maxScaleMs));
+    CGFloat dashLengths[2] = { 3.0f, 2.0f };
+    CGContextSaveGState(ctx);
+    CGContextSetLineWidth(ctx, 0.75f);
+    CGContextSetLineDash(ctx, 0.0f, dashLengths, 2);
+
+    CGContextSetRGBStrokeColor(ctx, 0.20f, 0.85f, 0.48f, _target60Hz ? 0.48f : 0.24f);
+    CGContextMoveToPoint(ctx, gx, y60);
+    CGContextAddLineToPoint(ctx, gx + gw, y60);
+    CGContextStrokePath(ctx);
+
+    CGContextSetRGBStrokeColor(ctx, 0.98f, 0.75f, 0.18f, _target60Hz ? 0.28f : 0.48f);
+    CGContextMoveToPoint(ctx, gx, y30);
+    CGContextAddLineToPoint(ctx, gx + gw, y30);
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    if (_validSamples <= 0) {
+        CGContextSetRGBStrokeColor(ctx, 0.18f, 0.33f, 0.48f, 0.75f);
+        CGContextSetLineWidth(ctx, 0.75f);
+        CGContextStrokeRect(ctx, graphRect);
+        return;
+    }
+
+    CGFloat stepX = gw / (CGFloat)(SFP_PERF_HISTORY_LEN - 1);
+    CGFloat baseY = gy + gh;
+
+    CGContextSaveGState(ctx);
+    CGContextClipToRect(ctx, graphRect);
+    BOOL started = NO;
+    CGFloat firstX = gx;
+    CGFloat lastX = gx;
+    for (int i = 0; i < SFP_PERF_HISTORY_LEN; i++) {
+        float ms = _plotMs[i];
+        if (ms <= 0.1f) continue;
+        if (ms > maxScaleMs) ms = maxScaleMs;
+        CGFloat px = gx + (CGFloat)i * stepX;
+        CGFloat py = baseY - (ms / maxScaleMs) * gh;
+        if (!started) {
+            CGContextMoveToPoint(ctx, px, baseY);
+            CGContextAddLineToPoint(ctx, px, py);
+            firstX = px;
+            started = YES;
+        } else {
+            CGContextAddLineToPoint(ctx, px, py);
+        }
+        lastX = px;
+    }
+    if (started) {
+        CGContextAddLineToPoint(ctx, lastX, baseY);
+        CGContextAddLineToPoint(ctx, firstX, baseY);
+        CGContextClosePath(ctx);
+        CGContextSetRGBFillColor(ctx, 0.14f, 0.72f, 0.96f, 0.24f);
+        CGContextFillPath(ctx);
+    }
+
+    started = NO;
+    for (int i = 0; i < SFP_PERF_HISTORY_LEN; i++) {
+        float ms = _plotMs[i];
+        if (ms <= 0.1f) continue;
+        if (ms > maxScaleMs) ms = maxScaleMs;
+        CGFloat px = gx + (CGFloat)i * stepX;
+        CGFloat py = baseY - (ms / maxScaleMs) * gh;
+        if (!started) {
+            CGContextMoveToPoint(ctx, px, py);
+            started = YES;
+        } else {
+            CGContextAddLineToPoint(ctx, px, py);
+        }
+    }
+    if (started) {
+        CGContextSetLineWidth(ctx, 1.35f);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetRGBStrokeColor(ctx, 0.28f, 0.84f, 0.99f, 0.96f);
+        CGContextStrokePath(ctx);
+    }
+
+    CGContextSetRGBFillColor(ctx, 0.98f, 0.36f, 0.36f, 0.92f);
+    for (int i = 0; i < SFP_PERF_HISTORY_LEN; i++) {
+        float ms = _plotMs[i];
+        if (ms > 36.0f) {
+            float clamped = (ms > maxScaleMs) ? maxScaleMs : ms;
+            CGFloat px = gx + (CGFloat)i * stepX;
+            CGFloat py = baseY - (clamped / maxScaleMs) * gh;
+            CGContextFillRect(ctx, CGRectMake(px - 0.9f, py - 0.9f, 1.8f, 1.8f));
+        }
+    }
+    CGContextRestoreGState(ctx);
+
+    CGContextSetRGBStrokeColor(ctx, 0.18f, 0.33f, 0.48f, 0.75f);
+    CGContextSetLineWidth(ctx, 0.75f);
+    CGContextStrokeRect(ctx, graphRect);
 }
 @end
 
@@ -919,6 +1235,9 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     NSURL *_lastReceiptFileURL;
 
     SFPHUDOverlayView *_hudOverlay;
+    SFPPerfGraphView *_perfGraphView;
+    NSTimer *_perfRefreshTimer;
+    CADisplayLink *_perfFallbackLink;
     UIButton *_hudPill;
     CAGradientLayer *_hudPillGradient;
     UIView *_hudStatusDot;
@@ -980,6 +1299,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
 - (void)presentLoginFrom:(UIViewController *)presenter completion:(SFPLoginDoneBlock)done;
 - (void)presentControlPanel;
 - (void)ensureHUDPill;
+- (void)syncPerfGraphState;
 - (void)updateHUDPill;
 - (void)setHUDStatus:(NSString *)text duration:(NSTimeInterval)duration isError:(BOOL)isError;
 - (void)hideHUDPill;
@@ -1764,7 +2084,9 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     BOOL next = !SFPIsPerfGraphEnabled();
     SFPSetPerfGraphEnabled(next);
     [self updateFPSButton];
-    _rewardStatusLabel.text = next ? @"Engine perf graphs enabled." : @"Engine perf graphs hidden.";
+    _rewardStatusLabel.text = next
+        ? @"Live FPS + frame-time graph shown in top-left."
+        : @"Performance graph overlay hidden.";
 }
 - (void)onCycleVRAMSaver {
     int cur = SFPVramSaverMode();
@@ -1775,7 +2097,9 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                               ((next == 0) ? @"VRAM Saver OFF (full-res textures)." : @"VRAM Saver AUTO (hardware-adaptive).");
 }
 - (void)onClose {
-    [self dismissViewControllerAnimated:YES completion:nil];
+    [self dismissViewControllerAnimated:YES completion:^{
+        [[SFPPrivateManager shared] ensureHUDPill];
+    }];
 }
 @end
 
@@ -2449,6 +2773,9 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
             [self uploadPendingCrashReports];
         });
     }
+    if (_hudOverlay && SFPIsPerfGraphEnabled()) {
+        [self syncPerfGraphState];
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         SFPTuneThumbnailCacheBudgetsIfReady();
         [self ensureHUDPill];
@@ -2463,6 +2790,18 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [_weatherTimer invalidate];
     [_weatherTimer release];
     _weatherTimer = nil;
+    if (_perfRefreshTimer) {
+        [_perfRefreshTimer invalidate];
+        [_perfRefreshTimer release];
+        _perfRefreshTimer = nil;
+    }
+    if (_perfFallbackLink) {
+        [_perfFallbackLink invalidate];
+        [_perfFallbackLink release];
+        _perfFallbackLink = nil;
+        sSFPPerfFallbackLink = nil;
+    }
+    sSFPPerfLastSampleTime = 0.0;
 }
 
 - (void)onOrientationChanged {
@@ -2476,7 +2815,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 }
 
 - (void)syncHUDOverlayLayout {
-    if (_pillHidden || !_hudOverlay) return;
+    if ((_pillHidden && !SFPIsPerfGraphEnabled()) || !_hudOverlay) return;
     UIWindow *win = [_hudOverlay window];
     if (!win) {
         win = [[UIApplication sharedApplication] keyWindow];
@@ -2528,10 +2867,32 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
         c.y = MAX(halfH, MIN(os.height - halfH, c.y));
         _hudPill.center = c;
     }
+
+    if (_perfGraphView && _hudOverlay) {
+        CGSize os = _hudOverlay.bounds.size;
+        CGFloat gw = 176.0f;
+        CGFloat gh = 64.0f;
+        CGFloat gx = 10.0f;
+        CGFloat gy = (os.height <= 400.0f) ? 34.0f : 44.0f;
+        if (_hudPill && !_pillHidden && !_hudPill.hidden) {
+            CGRect pillFrame = CGRectInset(_hudPill.frame, -4.0f, -4.0f);
+            CGRect graphFrame = CGRectMake(gx, gy, gw, gh);
+            if (CGRectIntersectsRect(pillFrame, graphFrame)) {
+                CGFloat belowY = CGRectGetMaxY(_hudPill.frame) + 6.0f;
+                if (belowY + gh + 6.0f <= os.height) {
+                    gy = belowY;
+                }
+            }
+        }
+        _perfGraphView.frame = CGRectMake(gx, gy, gw, gh);
+    }
 }
 
 - (void)ensureHUDPill {
-    if (_pillHidden) return;
+    if (_pillHidden) {
+        [self syncPerfGraphState];
+        return;
+    }
     UIWindow *win = [[UIApplication sharedApplication] keyWindow];
     if (!win && [[[UIApplication sharedApplication] windows] count] > 0) {
         win = [[[UIApplication sharedApplication] windows] objectAtIndex:0];
@@ -2611,6 +2972,130 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [win bringSubviewToFront:_hudOverlay];
     [_hudOverlay bringSubviewToFront:_hudPill];
     [self updateHUDPill];
+    [self syncPerfGraphState];
+}
+
+- (void)onPerfFallbackDisplayTick:(CADisplayLink *)dl {
+    (void)dl;
+    if (!sSFPPerfGraphActive || sSFPPerfHasGLSwap || sSFPRunLoopHooked) {
+        if (_perfFallbackLink) {
+            [_perfFallbackLink invalidate];
+            [_perfFallbackLink release];
+            _perfFallbackLink = nil;
+            sSFPPerfFallbackLink = nil;
+        }
+        return;
+    }
+    SFPRecordPerfSampleFromSource(3);
+}
+
+- (void)onPerfRefreshTimer {
+    if (!_perfGraphView || _perfGraphView.hidden) return;
+    UIWindow *win = [_hudOverlay window];
+    if (win && [[win subviews] lastObject] != _hudOverlay) {
+        UIViewController *topVC = SFPTopViewController();
+        BOOL modalOpen = (topVC && ([topVC isKindOfClass:[SFPControlPanelViewController class]] ||
+                                    [topVC isKindOfClass:[SFPLoginViewController class]]));
+        if (!modalOpen) {
+            [win bringSubviewToFront:_hudOverlay];
+        }
+    }
+    [_perfGraphView refreshMetrics];
+}
+
+- (void)syncPerfGraphState {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self syncPerfGraphState];
+        });
+        return;
+    }
+    BOOL enabled = SFPIsPerfGraphEnabled();
+    sSFPPerfGraphActive = enabled;
+    OSMemoryBarrier();
+
+    if (!enabled) {
+        if (_perfRefreshTimer) {
+            [_perfRefreshTimer invalidate];
+            [_perfRefreshTimer release];
+            _perfRefreshTimer = nil;
+        }
+        if (_perfFallbackLink) {
+            [_perfFallbackLink invalidate];
+            [_perfFallbackLink release];
+            _perfFallbackLink = nil;
+            sSFPPerfFallbackLink = nil;
+        }
+        if (_perfGraphView) {
+            _perfGraphView.hidden = YES;
+        }
+        if (_pillHidden && _hudOverlay) {
+            [_hudOverlay removeFromSuperview];
+        }
+        return;
+    }
+
+    UIWindow *win = [[UIApplication sharedApplication] keyWindow];
+    if (!win && [[[UIApplication sharedApplication] windows] count] > 0) {
+        win = [[[UIApplication sharedApplication] windows] objectAtIndex:0];
+    }
+    if (!win) return;
+
+    if (!_hudOverlay) {
+        _hudOverlay = [[SFPHUDOverlayView alloc] initWithFrame:win.bounds];
+        _hudOverlay.backgroundColor = [UIColor clearColor];
+        _hudOverlay.opaque = NO;
+        _hudOverlay.userInteractionEnabled = YES;
+    }
+    if ([_hudOverlay superview] != win) {
+        [win addSubview:_hudOverlay];
+    }
+    if (!_perfGraphView) {
+        _perfGraphView = [[SFPPerfGraphView alloc] initWithFrame:CGRectMake(10.0f, 44.0f, 176.0f, 64.0f)];
+    }
+    if ([_perfGraphView superview] != _hudOverlay) {
+        [_hudOverlay addSubview:_perfGraphView];
+    }
+    _perfGraphView.hidden = NO;
+    [self syncHUDOverlayLayout];
+    if (_hudPill && !_pillHidden) {
+        [_hudOverlay bringSubviewToFront:_hudPill];
+    }
+    UIViewController *topVC = SFPTopViewController();
+    BOOL modalOpen = (topVC && ([topVC isKindOfClass:[SFPControlPanelViewController class]] ||
+                                [topVC isKindOfClass:[SFPLoginViewController class]]));
+    if (!modalOpen) {
+        [win bringSubviewToFront:_hudOverlay];
+    }
+
+    if (!sSFPPerfHasGLSwap && !sSFPRunLoopHooked) {
+        if (!_perfFallbackLink) {
+            CADisplayLink *dl = [CADisplayLink displayLinkWithTarget:self selector:@selector(onPerfFallbackDisplayTick:)];
+            if (dl) {
+                _perfFallbackLink = [dl retain];
+                sSFPPerfFallbackLink = dl;
+                [dl setFrameInterval:(SFPIs60FPSEnabled() ? 1 : 2)];
+                [dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+            }
+        } else {
+            [_perfFallbackLink setFrameInterval:(SFPIs60FPSEnabled() ? 1 : 2)];
+        }
+    } else if (_perfFallbackLink) {
+        [_perfFallbackLink invalidate];
+        [_perfFallbackLink release];
+        _perfFallbackLink = nil;
+        sSFPPerfFallbackLink = nil;
+    }
+
+    if (!_perfRefreshTimer) {
+        _perfRefreshTimer = [[NSTimer timerWithTimeInterval:0.25
+                                                     target:self
+                                                   selector:@selector(onPerfRefreshTimer)
+                                                   userInfo:nil
+                                                    repeats:YES] retain];
+        [[NSRunLoop mainRunLoop] addTimer:_perfRefreshTimer forMode:NSRunLoopCommonModes];
+    }
+    [_perfGraphView refreshMetrics];
 }
 
 - (void)onPillTouchDown {
@@ -2695,6 +3180,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
             _hudPill.transform = CGAffineTransformIdentity;
         }];
         [self savePillNormalizedPosition];
+        [self syncHUDOverlayLayout];
         [self updateHUDPill];
     }
 }
@@ -2804,8 +3290,11 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 
 - (void)hideHUDPill {
     _pillHidden = YES;
+    _hudPill.hidden = YES;
     [_hudPill removeFromSuperview];
-    [_hudOverlay removeFromSuperview];
+    if (!SFPIsPerfGraphEnabled()) {
+        [_hudOverlay removeFromSuperview];
+    }
 }
 
 - (void)presentLoginFrom:(UIViewController *)presenter completion:(SFPLoginDoneBlock)done {
@@ -3835,7 +4324,6 @@ typedef struct {
 } SFPWeatherSlot;
 
 static BOOL sSFPEngineHooksInstalled = NO;
-static BOOL sSFPRunLoopHooked = NO;
 static uintptr_t sSFPEngineSlide = 0;
 static uint8_t *sSFPEngineGraphsPtr = NULL;
 static int *sSFPEngineDiscardMipsPtr = NULL;
@@ -3908,10 +4396,21 @@ static BOOL SFPIsPerfGraphEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:kSFPPrefPerfGraph];
 }
 
+static void SFPNotifyPerfGraphSettingsChanged(void) {
+    if (sSFPPerfGraphActive) {
+        [[SFPPrivateManager shared] syncPerfGraphState];
+    }
+}
+
 static void SFPSetPerfGraphEnabled(BOOL enabled) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setBool:enabled forKey:kSFPPrefPerfGraph];
     [ud synchronize];
+    if (enabled && !sSFPPerfGraphActive) {
+        SFPResetPerfSamples();
+    }
+    sSFPPerfGraphActive = enabled;
+    OSMemoryBarrier();
     int32_t val = enabled ? 1 : 0;
     if (sSFPRunLoopHooked) {
         sSFPPendingGraphVal = val;
@@ -3919,6 +4418,7 @@ static void SFPSetPerfGraphEnabled(BOOL enabled) {
     } else if (sSFPEngineGraphsPtr != NULL) {
         *sSFPEngineGraphsPtr = (uint8_t)val;
     }
+    [[SFPPrivateManager shared] syncPerfGraphState];
 }
 
 static int SFPVramSaverMode(void) {
@@ -3948,6 +4448,7 @@ static void SFPSetVramSaverMode(int mode) {
     } else if (sSFPEngineDiscardMipsPtr != NULL) {
         *sSFPEngineDiscardMipsPtr = (int)val;
     }
+    SFPNotifyPerfGraphSettingsChanged();
 }
 
 static NSString *SFPServerWeatherDisplayText(void) {
@@ -4047,6 +4548,9 @@ static void sfp_GameRunLoopTick(void *appEngine) {
     }
     if (sOrigGameTick) {
         sOrigGameTick(appEngine);
+    }
+    if (sSFPPerfGraphActive && !sSFPPerfHasGLSwap) {
+        SFPRecordPerfSampleFromSource(2);
     }
 }
 
@@ -4259,7 +4763,23 @@ static void SFPPrivateInitialize(void) {
     // 1. Price formatter, EnableDLC unlock, CADisplayLink 60 FPS & iOS 7+ App Store receipt URL swizzles
     sSFPMainBundle = [[NSBundle mainBundle] retain];
     sSFP60FPSEnabled = SFPIs60FPSEnabled();
-    NSLog(@"[SFPPrivate] Adaptive 60 FPS initial state: %d", (int)sSFP60FPSEnabled);
+    sSFPPerfGraphActive = SFPIsPerfGraphEnabled();
+    NSLog(@"[SFPPrivate] Adaptive 60 FPS initial state: %d (perfGraph=%d)",
+          (int)sSFP60FPSEnabled, (int)sSFPPerfGraphActive);
+    Class eaglCls = objc_getClass("EAGLContext");
+    SEL presentSel = sel_registerName("presentRenderbuffer:");
+    if (eaglCls && presentSel) {
+        Method pm = class_getInstanceMethod(eaglCls, presentSel);
+        if (pm) {
+            const char *enc = method_getTypeEncoding(pm);
+            IMP prevImp = method_getImplementation(pm);
+            if (class_addMethod(eaglCls, presentSel, (IMP)sfp_presentRenderbuffer, enc)) {
+                sOrigPresentRenderbuffer = (SFPPresentRenderbufferFn)prevImp;
+            } else {
+                sOrigPresentRenderbuffer = (SFPPresentRenderbufferFn)method_setImplementation(pm, (IMP)sfp_presentRenderbuffer);
+            }
+        }
+    }
     if ([CADisplayLink instancesRespondToSelector:@selector(setFrameInterval:)]) {
         SFPSwizzleInstance([CADisplayLink class], @selector(setFrameInterval:), @selector(sfp_setFrameInterval:));
         SFPSwizzleInstance([CADisplayLink class], @selector(invalidate), @selector(sfp_invalidate));
