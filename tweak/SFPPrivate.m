@@ -39,7 +39,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.6.1"
+#define SFP_TWEAK_VERSION "1.7.0"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -64,7 +64,7 @@ static void SFPSetPerfGraphEnabled(BOOL enabled);
 static int  SFPVramSaverMode(void);
 static BOOL SFPComputeEffectiveDiscardMips(void);
 static void SFPSetVramSaverMode(int mode);
-static BOOL SFPTriggerWeatherIndex(int idx);
+static NSString *SFPServerWeatherDisplayText(void);
 static void SFPApplyServerWorldWeather(BOOL enabled, NSString *weather, NSString *tod, NSInteger rev);
 
 static char kSFPRequestedProductIDsKey;
@@ -915,6 +915,7 @@ typedef void (^SFPLoginDoneBlock)(BOOL loggedIn);
     NSMutableSet *_shownAnnouncementIds;
     NSOperationQueue *_netQueue;
     NSTimer *_heartbeatTimer;
+    NSTimer *_weatherTimer;
     NSURL *_lastReceiptFileURL;
 
     SFPHUDOverlayView *_hudOverlay;
@@ -1332,6 +1333,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     UIButton *_fpsButton;
     UIButton *_graphButton;
     UIButton *_vramButton;
+    UILabel *_weatherStatusLabel;
     UILabel *_verFootLabel;
     BOOL _redeeming;
 }
@@ -1339,6 +1341,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 
 @implementation SFPControlPanelViewController
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_scrollView release];
     [_cardView release];
     [_avatarLabel release];
@@ -1350,6 +1353,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [_fpsButton release];
     [_graphButton release];
     [_vramButton release];
+    [_weatherStatusLabel release];
     [_verFootLabel release];
     [super dealloc];
 }
@@ -1428,6 +1432,9 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
             ? [UIColor colorWithRed:0.46f green:0.21f blue:0.69f alpha:1.0f]
             : [UIColor colorWithRed:0.19f green:0.24f blue:0.34f alpha:1.0f];
     }
+    if (_weatherStatusLabel) {
+        _weatherStatusLabel.text = SFPServerWeatherDisplayText();
+    }
     if (_verFootLabel) {
         _verFootLabel.text = [NSString stringWithFormat:@"SFPPrivate v%s · iOS %@ · DLC: %@ · %@ · %@",
                               SFP_TWEAK_VERSION,
@@ -1435,6 +1442,12 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                               (SFPHasDownloadedDataPushDLC() ? @"Ready" : @"Pending"),
                               (fpsOn ? @"60FPS" : @"30FPS"),
                               (SFPEngineHooksActive() ? @"Bridge" : @"SDKs Off")];
+    }
+}
+
+- (void)onWorldWeatherChanged {
+    if (_weatherStatusLabel) {
+        _weatherStatusLabel.text = SFPServerWeatherDisplayText();
     }
 }
 
@@ -1596,14 +1609,23 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                             bg:[UIColor colorWithRed:0.08f green:0.50f blue:0.24f alpha:1.0f]
                         action:@selector(onSyncNow)]];
 
-    // Live Weather strip (Auto/Day/Night/Snow/Storm)
-    CGFloat wBtn = (w - 32.0f - 24.0f) / 5.0f;
-    UIColor *wCol = [UIColor colorWithRed:0.13f green:0.22f blue:0.35f alpha:1.0f];
-    [card addSubview:[self btn:@"Auto"  frame:CGRectMake(16 + (wBtn + 6) * 0, 400, wBtn, 32) bg:wCol action:@selector(onWeatherAuto)]];
-    [card addSubview:[self btn:@"Day"   frame:CGRectMake(16 + (wBtn + 6) * 1, 400, wBtn, 32) bg:wCol action:@selector(onWeatherDay)]];
-    [card addSubview:[self btn:@"Night" frame:CGRectMake(16 + (wBtn + 6) * 2, 400, wBtn, 32) bg:wCol action:@selector(onWeatherNight)]];
-    [card addSubview:[self btn:@"Snow"  frame:CGRectMake(16 + (wBtn + 6) * 3, 400, wBtn, 32) bg:wCol action:@selector(onWeatherSnow)]];
-    [card addSubview:[self btn:@"Storm" frame:CGRectMake(16 + (wBtn + 6) * 4, 400, wBtn, 32) bg:wCol action:@selector(onWeatherStorm)]];
+    // Server-synced World Weather status strip (controlled from Admin Dashboard)
+    _weatherStatusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 400, w - 32, 32)];
+    _weatherStatusLabel.backgroundColor = [UIColor colorWithRed:0.08f green:0.15f blue:0.25f alpha:1.0f];
+    _weatherStatusLabel.layer.cornerRadius = 8.0f;
+    _weatherStatusLabel.layer.borderWidth = 1.0f;
+    _weatherStatusLabel.layer.borderColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:0.28f].CGColor;
+    _weatherStatusLabel.clipsToBounds = YES;
+    _weatherStatusLabel.textColor = [UIColor colorWithRed:0.73f green:0.90f blue:0.99f alpha:1.0f];
+    _weatherStatusLabel.font = [UIFont boldSystemFontOfSize:11.5f];
+    _weatherStatusLabel.textAlignment = NSTextAlignmentCenter;
+    _weatherStatusLabel.adjustsFontSizeToFitWidth = YES;
+    _weatherStatusLabel.text = SFPServerWeatherDisplayText();
+    [card addSubview:_weatherStatusLabel];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onWorldWeatherChanged)
+                                                 name:@"SFPWorldWeatherChanged"
+                                               object:nil];
 
     [card addSubview:[self btn:@"Reset Pill Pos"
                          frame:CGRectMake(16, 440, halfW, 36)
@@ -1692,19 +1714,6 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 - (void)onRedeemSimoleons1M { [self redeemPack:@"simoleons_1m"]; }
 - (void)onRedeemLP500 { [self redeemPack:@"lp_500"]; }
 - (void)onRedeemVault { [self redeemPack:@"builder_vault"]; }
-
-- (void)applyWeatherPreset:(int)idx label:(NSString *)lbl {
-    if (SFPTriggerWeatherIndex(idx)) {
-        _rewardStatusLabel.text = [NSString stringWithFormat:@"Weather set: %@", lbl];
-    } else {
-        _rewardStatusLabel.text = @"Weather hooks load inside town scene.";
-    }
-}
-- (void)onWeatherAuto  { [self applyWeatherPreset:2 label:@"Day/Night Auto"]; }
-- (void)onWeatherDay   { [self applyWeatherPreset:0 label:@"Day"]; }
-- (void)onWeatherNight { [self applyWeatherPreset:1 label:@"Night"]; }
-- (void)onWeatherSnow  { [self applyWeatherPreset:4 label:@"Winter Snow"]; }
-- (void)onWeatherStorm { [self applyWeatherPreset:6 label:@"Thunderstorm"]; }
 
 - (void)onSwitchAccount {
     [self dismissViewControllerAnimated:YES completion:^{
@@ -1819,6 +1828,10 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_heartbeatTimer invalidate];
     [_heartbeatTimer release];
+    _heartbeatTimer = nil;
+    [_weatherTimer invalidate];
+    [_weatherTimer release];
+    _weatherTimer = nil;
     [_serverURL release];
     [_authToken release];
     [_gcPlayerID release];
@@ -2126,6 +2139,14 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                                [weather isKindOfClass:[NSString class]] ? weather : @"",
                                [tod isKindOfClass:[NSString class]] ? tod : @"",
                                rev);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"SFPWorldWeatherChanged" object:nil];
+    });
+}
+
+- (void)pollWorldWeatherTimer {
+    if ([[UIApplication sharedApplication] applicationState] != UIApplicationStateActive) return;
+    [self fetchWorldWeather];
 }
 
 - (void)fetchWorldWeather {
@@ -2410,10 +2431,16 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
                                                           userInfo:nil
                                                            repeats:YES] retain];
     }
+    if (!_weatherTimer) {
+        _weatherTimer = [[NSTimer scheduledTimerWithTimeInterval:30.0
+                                                          target:self
+                                                        selector:@selector(pollWorldWeatherTimer)
+                                                        userInfo:nil
+                                                         repeats:YES] retain];
+    }
+    [self fetchWorldWeather];
     if ([self isLoggedIn]) {
         [self refreshProfileWithCompletion:nil];
-    } else {
-        [self fetchWorldWeather];
     }
     static BOOL sCrashUploadStarted = NO;
     if (!sCrashUploadStarted) {
@@ -2433,6 +2460,9 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
     [_heartbeatTimer invalidate];
     [_heartbeatTimer release];
     _heartbeatTimer = nil;
+    [_weatherTimer invalidate];
+    [_weatherTimer release];
+    _weatherTimer = nil;
 }
 
 - (void)onOrientationChanged {
@@ -3813,15 +3843,16 @@ static float *sSFPEngineLODBiasPtr = NULL;
 static SFPWeatherSlot sSFPWeatherActions[7];
 static int sSFPEngineNCPU = 1;
 static uint64_t sSFPEnginePhysMem = 0;
-static volatile int32_t sSFPPendingTimeIdx = -1;
-static volatile int32_t sSFPPendingWeatherIdx = -1;
 static volatile int32_t sSFPPendingGraphVal = -1;
 static volatile int32_t sSFPPendingDiscardMipsVal = -1;
 static volatile BOOL sSFPServerWeatherActive = NO;
+static volatile BOOL sSFPServerWeatherWasEnabled = NO;
+static volatile BOOL sSFPServerWeatherRestoreOnce = NO;
 static volatile int32_t sSFPServerWeatherDesiredTime = -1;
 static volatile int32_t sSFPServerWeatherDesiredWthr = -1;
 static volatile int32_t sSFPServerWeatherDesiredRev = -1;
 static volatile int32_t sSFPServerWeatherAppliedRev = -1;
+static NSString *sSFPServerWeatherSummary = nil;
 
 typedef void (*SFPGameTickFn)(void *appEngine);
 static SFPGameTickFn sOrigGameTick = NULL;
@@ -3885,25 +3916,52 @@ static void SFPSetVramSaverMode(int mode) {
     }
 }
 
+static NSString *SFPServerWeatherDisplayText(void) {
+    @synchronized (@"SFPWW") {
+        if (sSFPServerWeatherSummary) {
+            return [[sSFPServerWeatherSummary retain] autorelease];
+        }
+    }
+    return @"World Weather: Syncing with server...";
+}
+
 static void SFPApplyServerWorldWeather(BOOL enabled, NSString *weather, NSString *tod, NSInteger rev) {
     sSFPServerWeatherActive = enabled;
     if (!enabled) {
+        if (sSFPServerWeatherWasEnabled) {
+            sSFPServerWeatherRestoreOnce = YES;
+        }
+        sSFPServerWeatherWasEnabled = NO;
         sSFPServerWeatherDesiredRev = (int32_t)rev;
         sSFPServerWeatherAppliedRev = (int32_t)rev;
+        @synchronized (@"SFPWW") {
+            [sSFPServerWeatherSummary release];
+            sSFPServerWeatherSummary = [@"World Weather: Local Day/Night (Server Off)" copy];
+        }
         OSMemoryBarrier();
         return;
     }
     int32_t wIdx = -1;
-    if ([weather isEqualToString:@"sunny"])          wIdx = 3;
-    else if ([weather isEqualToString:@"snow"])      wIdx = 4;
-    else if ([weather isEqualToString:@"snow_xmas"]) wIdx = 5;
-    else if ([weather isEqualToString:@"stormy"])    wIdx = 6;
+    NSString *wLbl = @"Sunny";
+    if ([weather isEqualToString:@"sunny"])          { wIdx = 3; wLbl = @"Sunny"; }
+    else if ([weather isEqualToString:@"snow"])      { wIdx = 4; wLbl = @"Snow"; }
+    else if ([weather isEqualToString:@"snow_xmas"]) { wIdx = 5; wLbl = @"Xmas Snow"; }
+    else if ([weather isEqualToString:@"stormy"])    { wIdx = 6; wLbl = @"Storm"; }
 
     int32_t tIdx = -1;
-    if ([tod isEqualToString:@"day"])           tIdx = 0;
-    else if ([tod isEqualToString:@"night"])    tIdx = 1;
-    else if ([tod isEqualToString:@"daynight"]) tIdx = 2;
+    NSString *tLbl = @"Day/Night";
+    if ([tod isEqualToString:@"day"])           { tIdx = 0; tLbl = @"Day"; }
+    else if ([tod isEqualToString:@"night"])    { tIdx = 1; tLbl = @"Night"; }
+    else if ([tod isEqualToString:@"daynight"]) { tIdx = 2; tLbl = @"Day/Night"; }
 
+    NSString *summary = [NSString stringWithFormat:@"World Weather: %@ · %@ (Server)", tLbl, wLbl];
+    @synchronized (@"SFPWW") {
+        [sSFPServerWeatherSummary release];
+        sSFPServerWeatherSummary = [summary copy];
+    }
+
+    sSFPServerWeatherWasEnabled = YES;
+    sSFPServerWeatherRestoreOnce = NO;
     sSFPServerWeatherDesiredTime = tIdx;
     sSFPServerWeatherDesiredWthr = wIdx;
     sSFPServerWeatherDesiredRev = (int32_t)rev;
@@ -3946,32 +4004,16 @@ static void sfp_GameRunLoopTick(void *appEngine) {
                 if (wIdx >= 0) sfp_InvokeWeatherSlot(wIdx);
             }
         }
-    }
-    int32_t tIdx = sSFPPendingTimeIdx;
-    if (tIdx >= 0 && OSAtomicCompareAndSwap32Barrier(tIdx, -1, &sSFPPendingTimeIdx)) {
-        sfp_InvokeWeatherSlot(tIdx);
-    }
-    int32_t wIdx = sSFPPendingWeatherIdx;
-    if (wIdx >= 0 && OSAtomicCompareAndSwap32Barrier(wIdx, -1, &sSFPPendingWeatherIdx)) {
-        sfp_InvokeWeatherSlot(wIdx);
+    } else if (sSFPServerWeatherRestoreOnce) {
+        if (sSFPWeatherActions[2].ready && sSFPWeatherActions[3].ready) {
+            sSFPServerWeatherRestoreOnce = NO;
+            sfp_InvokeWeatherSlot(2);
+            sfp_InvokeWeatherSlot(3);
+        }
     }
     if (sOrigGameTick) {
         sOrigGameTick(appEngine);
     }
-}
-
-static BOOL SFPTriggerWeatherIndex(int idx) {
-    if (!sSFPRunLoopHooked || idx < 0 || idx >= 7 ||
-        !sSFPWeatherActions[idx].ready || !sSFPWeatherActions[idx].invoker) {
-        return NO;
-    }
-    if (idx <= 2) {
-        sSFPPendingTimeIdx = idx;
-    } else {
-        sSFPPendingWeatherIdx = idx;
-    }
-    OSMemoryBarrier();
-    return YES;
 }
 
 static void sfp_DebugZeroOut(void *outPtr) {

@@ -44,6 +44,8 @@ echo "[1/3] Compiling SFPPrivate.m -> armv7 iOS 5.1+ dylib..."
   -fno-optimize-sibling-calls \
   -Wall -Wno-deprecated-declarations \
   -install_name /Library/MobileSubstrate/DynamicLibraries/SFPPrivate.dylib \
+  -compatibility_version 1.0.0 \
+  -current_version 1.7.0 \
   -framework Foundation \
   -framework UIKit \
   -framework CoreGraphics \
@@ -68,7 +70,7 @@ chmod 0644 "$STAGE/Library/MobileSubstrate/DynamicLibraries/SFPPrivate.plist"
 cat > "$STAGE/DEBIAN/control" <<'EOF'
 Package: com.sfp.private
 Name: Sims FreePlay Private Server
-Version: 1.6.1
+Version: 1.7.0
 Architecture: iphoneos-arm
 Description: Private Login (replaces Game Center), Playtime Store (zero real money), Party Boat neighbors, DataPush Full-DLC unlock, and in-game HUD for The Sims FreePlay v5.26.1 Private Server.
 Maintainer: SFP Private Server

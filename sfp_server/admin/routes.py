@@ -259,12 +259,27 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
             }
             for entry in STOCK_5261_PACKS
         ]
+        ipa_path = cfg.tweak_dir / "sfp-private-5261.ipa"
+        deb_path = cfg.tweak_dir / "sfp-private.deb"
+        apk_path = cfg.data_dir / "android" / "sfp-v119-private.apk"
+        base_dir = cfg.data_dir / "base_sbins"
+        base_sbins_ready = all((base_dir / fn).is_file() for fn in BASE_TWEAK_FILES)
+        manifest_push_id = None
+        manifest_path = fm_dir / "manifest_400"
+        if manifest_path.is_file():
+            try:
+                manifest_push_id, _ = _read_manifest_meta(manifest_path)
+            except Exception:
+                manifest_push_id = None
+        world_weather = get_world_weather(storage)
         return {
             "status": "ok",
             "version": __version__,
             "target_app_version": cfg.app_version,
             "target_bundle_id": cfg.bundle_id,
             "manifest_version": cfg.manifest_version,
+            "manifest_data_push_id": manifest_push_id,
+            "base_sbins_ready": base_sbins_ready,
             "routing_mode": cfg.routing_mode,
             "public_base_url": cfg.public_base_url,
             "app_upgrade_mode": cfg.app_upgrade_mode,
@@ -274,9 +289,13 @@ def create_admin_router(cfg: ServerSettings, storage: ServerStorage) -> APIRoute
             "playtime_points_per_minute": cfg.playtime_points_per_minute,
             "playtime_points_per_usd": cfg.playtime_points_per_usd,
             "playtime_starter_points": cfg.playtime_starter_points,
-            "tweak_deb_ready": (cfg.tweak_dir / "sfp-private.deb").is_file(),
-            "modded_ipa_ready": (cfg.tweak_dir / "sfp-private-5261.ipa").is_file(),
-            "android_apk_ready": (cfg.data_dir / "android" / "sfp-v119-private.apk").is_file(),
+            "world_weather": world_weather,
+            "tweak_deb_ready": deb_path.is_file(),
+            "tweak_deb_kb": round(deb_path.stat().st_size / 1024, 1) if deb_path.is_file() else 0.0,
+            "modded_ipa_ready": ipa_path.is_file(),
+            "modded_ipa_mb": round(ipa_path.stat().st_size / (1024 * 1024), 1) if ipa_path.is_file() else 0.0,
+            "android_apk_ready": apk_path.is_file(),
+            "android_apk_mb": round(apk_path.stat().st_size / (1024 * 1024), 1) if apk_path.is_file() else 0.0,
             "crash_reports_count": crash_reports_count,
             "assets_dir": str(cfg.assets_dir),
             "installed_packs": packs,

@@ -7,10 +7,12 @@ __pycache__/
 .env
 .env.*
 
-# Compiled shared libraries & iOS tweak binaries
+# Compiled shared libraries & iOS/Android client packages
 *.so
 *.dylib
 *.deb
+*.ipa
+*.apk
 
 # Local runtime state, databases, cloud saves, VPN secrets, TLS keys & game assets
 data/

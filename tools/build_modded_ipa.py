@@ -4,7 +4,7 @@
 Embeds `@executable_path/Frameworks/SFPPrivate.dylib` directly into `SIMS3_UNIVERSAL`
 via `LC_LOAD_DYLIB`, applies verified static `ThumbnailCache` engine constants `(1, 0, 2, 12)`,
 strips App Store `SC_Info`/`_CodeSignature`, updates `Info.plist`, and pseudo-signs both binaries
-with `ldid` + preserved entitlements for jailbroken iOS 6.1.6 & iOS 8.4.1 devices (AppSync Unified).
+with `ldid` + preserved entitlements for jailbroken iOS 5.1.1, 6.1.6 & iOS 8.4.1 devices (AppSync Unified).
 """
 
 from __future__ import annotations
@@ -167,8 +167,8 @@ def inject_load_dylib_and_patch_macho32(
         lc_cmdsize,
         24,          # name offset
         2,           # timestamp
-        0x00010600,  # current_version 1.6.0
-        0x00010000,  # compat_version 1.0.0
+        0x00010700,  # current_version 1.7.0
+        0x00000000,  # compat_version 0.0.0 (accepts any dylib build)
     ) + name_bytes.ljust(padded_name_len, b"\x00")
     buf[insert_off : insert_off + lc_cmdsize] = lc_bytes
     info["ncmds"] += 1

@@ -48,6 +48,7 @@
 .field public static volatile sPendingFbCb:J = 0L
 .field public static volatile sPendingFbUser:J = 0L
 .field public static volatile sLastAnnouncementId:I = -1
+.field public static volatile sServerWeatherLabel:Ljava/lang/String; = ""
 
 .method static constructor <clinit>()V
     .locals 2
@@ -795,6 +796,7 @@
 
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->installTrustAllSsl()V
     invoke-static {p0}, Lcom/sfp/privateclient/SFPPrivateClient;->ensurePrefsLoaded(Landroid/content/Context;)V
+    invoke-static {p0}, Lcom/sfp/privateclient/SFPCrashReporter;->installAndUploadPending(Landroid/app/Activity;)V
     return-void
 .end method
 
@@ -817,11 +819,17 @@
 
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->refreshHudPill()V
 
-    # Refresh profile in background if logged in
+    # Refresh profile (or world weather if guest) in background
     invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->isLoggedIn()Z
     move-result v0
-    if-eqz v0, :cond_hb
+    if-eqz v0, :cond_guest_world
     const/4 v0, 0x5
+    const/4 v1, 0x0
+    invoke-static {v0, v1, v1, v1, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->startAction(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/widget/TextView;)V
+    goto :cond_hb
+
+    :cond_guest_world
+    const/16 v0, 0xa
     const/4 v1, 0x0
     invoke-static {v0, v1, v1, v1, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->startAction(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroid/widget/TextView;)V
 
@@ -1545,6 +1553,39 @@
     sput v1, Lcom/sfp/privateclient/SFPPrivateClient;->sFriendCount:I
 
     :cond_save
+    const-string v1, "world_weather"
+    invoke-virtual {p0, v1}, Lorg/json/JSONObject;->optJSONObject(Ljava/lang/String;)Lorg/json/JSONObject;
+    move-result-object v1
+    if-eqz v1, :cond_ann_chk
+    const-string v2, "enabled"
+    const/4 v3, 0x0
+    invoke-virtual {v1, v2, v3}, Lorg/json/JSONObject;->optBoolean(Ljava/lang/String;Z)Z
+    move-result v2
+    if-eqz v2, :cond_ww_off
+    const-string v2, "time_of_day"
+    const-string v3, "daynight"
+    invoke-virtual {v1, v2, v3}, Lorg/json/JSONObject;->optString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v2
+    const-string v3, "weather"
+    const-string v0, "sunny"
+    invoke-virtual {v1, v3, v0}, Lorg/json/JSONObject;->optString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+    move-result-object v1
+    new-instance v3, Ljava/lang/StringBuilder;
+    invoke-direct {v3}, Ljava/lang/StringBuilder;-><init>()V
+    invoke-virtual {v3, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    const-string v0, " \u00b7 "
+    invoke-virtual {v3, v0}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v3, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v3}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v1
+    sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerWeatherLabel:Ljava/lang/String;
+    goto :cond_ann_chk
+
+    :cond_ww_off
+    const-string v1, "local day/night"
+    sput-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerWeatherLabel:Ljava/lang/String;
+
+    :cond_ann_chk
     const-string v1, "announcement"
     invoke-virtual {p0, v1}, Lorg/json/JSONObject;->optJSONObject(Ljava/lang/String;)Lorg/json/JSONObject;
     move-result-object v1
@@ -1965,6 +2006,50 @@
     return-object v0
 .end method
 
+.method public static resetHudPosition()V
+    .locals 4
+
+    const/high16 v0, -0x40800000    # -1.0f
+    sput v0, Lcom/sfp/privateclient/SFPPrivateClient;->sHudX:F
+    sput v0, Lcom/sfp/privateclient/SFPPrivateClient;->sHudY:F
+
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->getActiveActivity()Landroid/app/Activity;
+    move-result-object v0
+    if-eqz v0, :cond_ret
+
+    invoke-static {v0}, Lcom/sfp/privateclient/SFPPrivateClient;->persistPrefs(Landroid/content/Context;)V
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sHudPill:Landroid/widget/TextView;
+    if-eqz v1, :cond_ret
+
+    invoke-virtual {v0}, Landroid/app/Activity;->getResources()Landroid/content/res/Resources;
+    move-result-object v2
+    invoke-virtual {v2}, Landroid/content/res/Resources;->getDisplayMetrics()Landroid/util/DisplayMetrics;
+    move-result-object v2
+    iget v2, v2, Landroid/util/DisplayMetrics;->widthPixels:I
+    div-int/lit8 v2, v2, 0x2
+    const/16 v3, 0x34
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v3
+    sub-int/2addr v2, v3
+    if-gez v2, :cond_x_ok
+    const/4 v2, 0x4
+    invoke-static {v0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v2
+
+    :cond_x_ok
+    int-to-float v2, v2
+    invoke-virtual {v1, v2}, Landroid/widget/TextView;->setX(F)V
+    const/16 v2, 0x8
+    invoke-static {v0, v2}, Lcom/sfp/privateclient/SFPPrivateClient;->dp(Landroid/content/Context;I)I
+    move-result v0
+    int-to-float v0, v0
+    invoke-virtual {v1, v0}, Landroid/widget/TextView;->setY(F)V
+
+    :cond_ret
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->refreshHudPill()V
+    return-void
+.end method
+
 .method public static showControlPanel(Landroid/app/Activity;)V
     .locals 14
 
@@ -2029,7 +2114,7 @@
 
     new-instance v5, Landroid/widget/TextView;
     invoke-direct {v5, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
-    const-string v6, "Sims FreePlay Private"
+    const-string v6, "Sims FreePlay Private Edition"
     invoke-virtual {v5, v6}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
     const v6, 0xfff8fafc
     invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextColor(I)V
@@ -2041,7 +2126,7 @@
 
     new-instance v5, Landroid/widget/TextView;
     invoke-direct {v5, p0}, Landroid/widget/TextView;-><init>(Landroid/content/Context;)V
-    const-string v6, "v119.0 \u00b7 Cloud Save & Playtime Rewards"
+    const-string v6, "v119.0 \u00b7 Cloud Save \u00b7 Playtime \u00b7 Server Weather"
     invoke-virtual {v5, v6}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
     const v6, 0xff94a3b8
     invoke-virtual {v5, v6}, Landroid/widget/TextView;->setTextColor(I)V
@@ -2122,7 +2207,7 @@
     invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
     invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
     sget-object v5, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
-    const-string v6, "http://192.168.1.50"
+    const-string v6, "http://cdn.skum.eamobile.com"
     invoke-static {p0, v5, v6, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeStyledInput(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)Landroid/widget/EditText;
     move-result-object v5
     sput-object v5, Lcom/sfp/privateclient/SFPPrivateClient;->sActiveServerInput:Landroid/widget/EditText;
@@ -2290,6 +2375,53 @@
     invoke-virtual {v5, v3, v11, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
     invoke-virtual {v2, v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
 
+    # Row 3: +1M Simoleons | +500 LP | Builder Vault
+    new-instance v4, Landroid/widget/LinearLayout;
+    invoke-direct {v4, p0}, Landroid/widget/LinearLayout;-><init>(Landroid/content/Context;)V
+    invoke-virtual {v4, v3}, Landroid/widget/LinearLayout;->setOrientation(I)V
+
+    const-string v5, "+1M \u00a7 (150 PT)"
+    const v6, 0xff0f766e
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "simoleons_1m"
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v3}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v5, "+500 LP (200 PT)"
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "lp_500"
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v5, "Vault (350 PT)"
+    const v6, 0xff0369a1
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v7, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const-string v8, "builder_vault"
+    invoke-direct {v7, v13, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v7}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    invoke-static {v0, v10}, Lcom/sfp/privateclient/SFPPrivateClient;->makeWeightLp(II)Landroid/widget/LinearLayout$LayoutParams;
+    move-result-object v7
+    invoke-virtual {v4, v5, v7}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    new-instance v5, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v6, -0x1
+    const/4 v7, -0x2
+    invoke-direct {v5, v6, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v5, v3, v11, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v2, v4, v5}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
     # Section: PARTY BOAT & SYNC
     const-string v4, "PARTY BOAT & SYNC"
     invoke-static {p0, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->makeSectionLabel(Landroid/content/Context;Ljava/lang/String;)Landroid/widget/TextView;
@@ -2328,6 +2460,22 @@
     invoke-direct {v6, v7, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
     invoke-virtual {v6, v10, v3, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
     invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
+    const-string v5, "Reset Pill Pos"
+    const v6, 0xff1e293b
+    invoke-static {p0, v5, v6}, Lcom/sfp/privateclient/SFPPrivateClient;->makePillButton(Landroid/content/Context;Ljava/lang/String;I)Landroid/widget/Button;
+    move-result-object v5
+    new-instance v6, Lcom/sfp/privateclient/SFPPrivateClient$6;
+    const/4 v7, 0x7
+    const/4 v8, 0x0
+    invoke-direct {v6, v7, v8, v9}, Lcom/sfp/privateclient/SFPPrivateClient$6;-><init>(ILjava/lang/String;Landroid/widget/TextView;)V
+    invoke-virtual {v5, v6}, Landroid/widget/Button;->setOnClickListener(Landroid/view/View$OnClickListener;)V
+    new-instance v6, Landroid/widget/LinearLayout$LayoutParams;
+    const/4 v7, -0x2
+    invoke-direct {v6, v7, v7}, Landroid/widget/LinearLayout$LayoutParams;-><init>(II)V
+    invoke-virtual {v6, v10, v3, v3, v3}, Landroid/widget/LinearLayout$LayoutParams;->setMargins(IIII)V
+    invoke-virtual {v4, v5, v6}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V
+
     invoke-virtual {v2, v4}, Landroid/widget/LinearLayout;->addView(Landroid/view/View;)V
 
     invoke-virtual {v12, v2}, Landroid/widget/ScrollView;->addView(Landroid/view/View;)V
@@ -2418,6 +2566,17 @@
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
     sget v1, Lcom/sfp/privateclient/SFPPrivateClient;->sFriendCount:I
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerWeatherLabel:Ljava/lang/String;
+    if-eqz v1, :cond_str_in
+    invoke-virtual {v1}, Ljava/lang/String;->length()I
+    move-result v1
+    if-lez v1, :cond_str_in
+    const-string v1, " \u00b7 Weather: "
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerWeatherLabel:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    :cond_str_in
     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v0
     return-object v0
@@ -2428,6 +2587,17 @@
     invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
     sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerUrl:Ljava/lang/String;
     invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerWeatherLabel:Ljava/lang/String;
+    if-eqz v1, :cond_str_out
+    invoke-virtual {v1}, Ljava/lang/String;->length()I
+    move-result v1
+    if-lez v1, :cond_str_out
+    const-string v1, " \u00b7 Weather: "
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    sget-object v1, Lcom/sfp/privateclient/SFPPrivateClient;->sServerWeatherLabel:Ljava/lang/String;
+    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+
+    :cond_str_out
     invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
     move-result-object v0
     return-object v0

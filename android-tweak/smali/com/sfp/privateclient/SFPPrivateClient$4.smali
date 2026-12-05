@@ -167,9 +167,42 @@
     const-string v3, "GET"
     invoke-static {v2, v3, v1}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
     move-result-object v1
+    :try_start_ww
+    const-string v2, "/private/world"
+    const/4 v4, 0x0
+    invoke-static {v2, v3, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
+    move-result-object v2
+    if-eqz v2, :cond_ww_skip
+    if-eqz v1, :cond_use_ww
+    const-string v3, "world_weather"
+    invoke-virtual {v2, v3}, Lorg/json/JSONObject;->optJSONObject(Ljava/lang/String;)Lorg/json/JSONObject;
+    move-result-object v2
+    if-eqz v2, :cond_ww_skip
+    invoke-virtual {v1, v3, v2}, Lorg/json/JSONObject;->put(Ljava/lang/String;Ljava/lang/Object;)Lorg/json/JSONObject;
+    goto :cond_ww_skip
+
+    :cond_use_ww
+    move-object v1, v2
+    :try_end_ww
+    .catch Ljava/lang/Throwable; {:try_start_ww .. :try_end_ww} :catch_done
+
+    :cond_ww_skip
     goto :goto_post
 
     :cond_chk_friends
+    const/16 v2, 0xa
+    if-ne v0, v2, :cond_chk_fb_f
+    :try_start_wonly
+    const-string v2, "/private/world"
+    const-string v3, "GET"
+    const/4 v4, 0x0
+    invoke-static {v2, v3, v4}, Lcom/sfp/privateclient/SFPPrivateClient;->httpJson(Ljava/lang/String;Ljava/lang/String;Lorg/json/JSONObject;)Lorg/json/JSONObject;
+    move-result-object v1
+    :try_end_wonly
+    .catch Ljava/lang/Throwable; {:try_start_wonly .. :try_end_wonly} :catch_done
+    goto :goto_post
+
+    :cond_chk_fb_f
     const/4 v2, 0x6
     if-eq v0, v2, :cond_fetch_friends
     const/4 v2, 0x7

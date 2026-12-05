@@ -588,4 +588,41 @@ def test_inject_load_dylib_and_patch_macho32() -> None:
     parsed = _parse_macho32(bytearray(patched))
     assert parsed["code_sig"] is None
     assert parsed["min_sec_off"] == sec_off
-    assert any(cmd == LC_LOAD_DYLIB for _, cmd, _ in parsed["cmds"])
+    dylib_cmds = [(off, sz) for off, cmd, sz in parsed["cmds"] if cmd == LC_LOAD_DYLIB]
+    assert len(dylib_cmds) == 1
+    dl_off, _ = dylib_cmds[0]
+    cur_ver, compat_ver = struct.unpack_from("<2I", patched, dl_off + 16)
+    assert cur_ver == 0x00010700
+    assert compat_ver == 0x00000000
+
+
+def test_admin_status_and_ui_dashboard_updates(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, routing_mode="multi_domain")
+    with TestClient(create_app(cfg)) as client:
+        st = client.get("/admin/status")
+        assert st.status_code == 200
+        body = st.json()
+        for key in (
+            "world_weather",
+            "modded_ipa_mb",
+            "tweak_deb_kb",
+            "android_apk_mb",
+            "manifest_data_push_id",
+            "base_sbins_ready",
+        ):
+            assert key in body
+
+        ui_resp = client.get("/admin")
+        assert ui_resp.status_code == 200
+        html = ui_resp.text
+        assert 'href="/setup"' not in html
+        assert "stat-weather" in html
+        assert "dist-ipa-badge" in html
+        assert "Party Boat Cross-Play OK" in html
+
+        scripts = re.findall(r"<script[^>]*>(.*?)</script>", html, flags=re.DOTALL)
+        assert scripts
+        js = "\n".join(scripts)
+        assert not re.search(r"\b(?:const|let)\s+[A-Za-z_$]", js)
+        assert "=>" not in js
+        assert "`" not in js

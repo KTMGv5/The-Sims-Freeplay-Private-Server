@@ -422,7 +422,7 @@
     <div class="stat-card accent-red">
       <div class="label">Crash Logs</div>
       <div class="value" id="stat-crashes">0</div>
-      <div class="sub">Auto-uploaded from iOS</div>
+      <div class="sub">Auto-uploaded from iOS &amp; Android</div>
     </div>
     <div class="stat-card accent-purple">
       <div class="label">Server Clock</div>
@@ -430,9 +430,14 @@
       <div class="sub" id="stat-clock-mode">-</div>
     </div>
     <div class="stat-card">
+      <div class="label">World Weather</div>
+      <div class="value" style="font-size:15px" id="stat-weather">-</div>
+      <div class="sub" id="stat-weather-sub">Server sync</div>
+    </div>
+    <div class="stat-card">
       <div class="label">Requests Logged</div>
       <div class="value" id="stat-reqs">-</div>
-      <div class="sub">Manifest v<span id="stat-manifest">400</span></div>
+      <div class="sub">Manifest v<span id="stat-manifest">400</span> (<span id="stat-push-id">push -</span>)</div>
     </div>
   </section>
 
@@ -747,18 +752,25 @@
 
     <div class="card">
       <div class="card-header">
-        <h2>iOS Client Distribution (Modded IPA &amp; Tweak .deb)</h2>
+        <h2>Client Distribution (Modded IPA, iOS Tweak &amp; Android APK)</h2>
         <div class="card-header-actions">
-          <a class="btn sm ghost" href="/setup">Open Device Setup Page</a>
+          <a class="btn sm ghost" href="/tweak">Open Device Setup Page</a>
         </div>
       </div>
       <p class="muted" style="font-size:12px;margin-top:6px">
-        Install the standalone <b>Modded Private Edition IPA</b> (AppSync Unified / jailbroken, no <code>.deb</code> needed) or the Cydia Substrate <code>.deb</code>:
+        Install the standalone <b>Modded Private Edition IPA</b> (AppSync Unified / jailbroken, no <code>.deb</code> needed), the Cydia Substrate <code>.deb</code> (iOS 5.1.1+), or the signed <b>Android v119 Private APK</b>:
       </p>
+      <div style="margin-top:8px;font-size:12px">
+        Modded IPA: <span class="pill" id="dist-ipa-badge">-</span>
+        &nbsp; Tweak .deb: <span class="pill" id="dist-deb-badge">-</span>
+        &nbsp; Android APK: <span class="pill" id="dist-apk-badge">-</span>
+        &nbsp; Base SBINs: <span class="pill" id="dist-sbins-badge">-</span>
+      </div>
       <div class="btn-row" style="margin-top:10px">
         <a class="btn primary sm" href="/tweak/sfp-private-5261.ipa">Download Modded IPA (v5.26.1)</a>
         <a class="btn ghost sm" href="/tweak/sfp-private.deb">Download Tweak .deb</a>
         <a class="btn ghost sm" href="/tweak/SFPPrivate.dylib">Download Raw .dylib</a>
+        <a class="btn success sm" href="/tweak/sfp-v119-private.apk" id="dist-apk-btn">Download Android APK (v119)</a>
       </div>
     </div>
 
@@ -793,7 +805,7 @@
         </div>
       </div>
       <p class="muted" style="font-size:12px;margin-top:6px">
-        Broadcasts live weather and time-of-day to all connected Private Edition iOS clients via heartbeat &amp; startup sync (thread-safe Run Loop dispatch).
+        Broadcasts server-controlled weather and time-of-day to all connected Private Edition clients every 30 seconds, on foreground, and on heartbeat (thread-safe Run Loop dispatch; no manual client override).
       </p>
       <div style="margin-top:10px">
         <label style="display:inline-block;cursor:pointer;font-weight:bold">
@@ -1225,6 +1237,28 @@ function loadStatus(done) {
     document.getElementById("badge-crashes").textContent = String(s.crash_reports_count != null ? s.crash_reports_count : 0);
     document.getElementById("stat-reqs").textContent = s.storage.logged_requests;
     document.getElementById("stat-manifest").textContent = s.manifest_version;
+    var pushEl = document.getElementById("stat-push-id");
+    if (pushEl) pushEl.textContent = s.manifest_data_push_id != null ? ("push " + s.manifest_data_push_id) : "push -";
+
+    var ww = s.world_weather || {};
+    var wwEl = document.getElementById("stat-weather");
+    var wwSub = document.getElementById("stat-weather-sub");
+    if (wwEl) wwEl.textContent = ww.enabled ? ((ww.time_of_day || "daynight") + " · " + (ww.weather || "sunny")) : "Local Auto";
+    if (wwSub) wwSub.textContent = ww.enabled ? ("Sync ACTIVE (rev " + (ww.revision || 0) + ")") : ("Server off (rev " + (ww.revision || 0) + ")");
+
+    function setDistBadge(id, ready, label) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.className = "pill " + (ready ? "green" : "amber");
+      el.textContent = ready ? label : "MISSING";
+    }
+    setDistBadge("dist-ipa-badge", s.modded_ipa_ready, (s.modded_ipa_mb || 0) + " MiB");
+    setDistBadge("dist-deb-badge", s.tweak_deb_ready, (s.tweak_deb_kb || 0) + " KiB");
+    setDistBadge("dist-apk-badge", s.android_apk_ready, (s.android_apk_mb || 0) + " MiB");
+    setDistBadge("dist-sbins-badge", s.base_sbins_ready, "12/12 READY");
+    var distApkBtn = document.getElementById("dist-apk-btn");
+    if (distApkBtn) distApkBtn.style.display = s.android_apk_ready ? "inline-block" : "none";
+
     document.getElementById("stat-clock").textContent = fmtUtcIso(s.server_time);
     document.getElementById("stat-clock-mode").textContent =
       s.frozen_unix_time != null ? ("Frozen (" + Math.floor(s.frozen_unix_time) + ")") :
@@ -1389,11 +1423,13 @@ function loadSaves() {
     var rows = "";
     for (var i = 0; i < state.saves.length; i++) {
       var s = state.saves[i];
+      var sv = String(s.savegame_version || "");
+      var compatBadge = sv.indexOf("119") === 0 ? ' <span class="pill purple">Party Boat Cross-Play OK</span>' : "";
       rows += "<tr>"
         + '<td class="mono">#' + s.id + "</td>"
         + '<td class="mono">#' + s.member_id + "</td>"
         + '<td class="mono">' + esc(s.slot_key) + "</td>"
-        + "<td>" + esc(s.device_name || "-") + ' <span class="muted">v' + esc(s.savegame_version || "?") + "</span></td>"
+        + "<td>" + esc(s.device_name || "-") + ' <span class="muted">v' + esc(s.savegame_version || "?") + "</span>" + compatBadge + "</td>"
         + "<td>" + fmtBytes(s.size_bytes) + '<div class="mono muted" style="font-size:11px">' + esc((s.md5_hex || "").slice(0, 12)) + "</div></td>"
         + '<td class="muted">' + fmtTs(s.updated_at) + "</td>"
         + '<td><div class="btn-row">'

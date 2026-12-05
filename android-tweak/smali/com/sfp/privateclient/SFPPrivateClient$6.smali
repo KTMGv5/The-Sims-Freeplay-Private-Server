@@ -48,6 +48,25 @@
     return-void
 
     :cond_chk_signout
+    # Action 7: Reset HUD Pill Position
+    const/4 v2, 0x7
+    if-ne v0, v2, :cond_chk_eight
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->resetHudPosition()V
+    if-eqz v1, :cond_ret_signout
+    const v2, 0xff86efac
+    invoke-virtual {v1, v2}, Landroid/widget/TextView;->setTextColor(I)V
+    new-instance v2, Ljava/lang/StringBuilder;
+    const-string v3, "Pill position reset to default.\n"
+    invoke-direct {v2, v3}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+    invoke-static {}, Lcom/sfp/privateclient/SFPPrivateClient;->buildSummaryText()Ljava/lang/String;
+    move-result-object v3
+    invoke-virtual {v2, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+    invoke-virtual {v2}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    move-result-object v2
+    invoke-virtual {v1, v2}, Landroid/widget/TextView;->setText(Ljava/lang/CharSequence;)V
+    return-void
+
+    :cond_chk_eight
     # Action 8: Sign Out
     const/16 v2, 0x8
     if-ne v0, v2, :cond_sync_url
