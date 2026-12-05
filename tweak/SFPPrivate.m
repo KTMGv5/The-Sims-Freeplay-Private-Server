@@ -38,7 +38,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define SFP_TWEAK_VERSION "1.3.1"
+#define SFP_TWEAK_VERSION "1.3.2"
 
 static NSString *const kSFPDefaultServerURL = @"http://cdn.skum.eamobile.com";
 static NSString *const kSFPPrefServerURL    = @"sfp_priv_server_url";
@@ -117,6 +117,7 @@ static void SFPShowAlert(NSString *title, NSString *message) {
 @class SFPControlPanelViewController;
 static BOOL SFPHasDownloadedDataPushDLC(void);
 static int SFPClearStaleDLCStateFiles(void);
+static void SFPTuneThumbnailCacheBudgetsIfReady(void);
 
 // ============================================================================
 // Synthetic StoreKit & GameKit Objects (zero private _internal dereferences)
@@ -2187,6 +2188,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
 - (void)onAppDidBecomeActive {
     SFPRecordBreadcrumbC("life", "didBecomeActive");
     SFPVerifyCrashSignalHandlers();
+    SFPTuneThumbnailCacheBudgetsIfReady();
     if (!_heartbeatTimer) {
         _heartbeatTimer = [[NSTimer scheduledTimerWithTimeInterval:60.0
                                                             target:self
@@ -2205,6 +2207,7 @@ static void SFPAddTopGradientBanner(UIView *card, CGFloat width, CGFloat height)
         });
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        SFPTuneThumbnailCacheBudgetsIfReady();
         [self ensureHUDPill];
     });
 }
@@ -3422,6 +3425,97 @@ static CFIndex sfp_CFHTTPMessageGetResponseStatusCode(SFPHTTPMessageRef response
     return code;
 }
 
+typedef void *(*SFPThumbProviderCtorFn)(void *self, uint32_t flags);
+static SFPThumbProviderCtorFn sOrigThumbProviderCtor = NULL;
+static BOOL sSFPHomeStoreSigVerified = NO;
+static BOOL sSFPThumbCacheTuned = NO;
+static uintptr_t sSFPBinarySlide = 0;
+static int sSFPDeviceNCPU = 1;
+static int sSFPThumbDim = 128;
+
+static void *sfp_ThumbnailProviderCtor(void *self, uint32_t flags) {
+    void *res = sOrigThumbProviderCtor ? sOrigThumbProviderCtor(self, flags) : self;
+    if (self && sSFPThumbDim > 0 && sSFPThumbDim < 128) {
+        *(int *)((uint8_t *)self + 0x30) = sSFPThumbDim;
+        *(int *)((uint8_t *)self + 0x34) = sSFPThumbDim;
+    }
+    return res;
+}
+
+static void SFPTuneThumbnailCacheBudgetsIfReady(void) {
+    if (!sSFPHomeStoreSigVerified || sSFPThumbCacheTuned) {
+        return;
+    }
+    uint8_t *cache = *(uint8_t **)(sSFPBinarySlide + 0x01305d14);
+    if (!cache) {
+        return;
+    }
+    int *maxBg     = (int *)(cache + 0x14);
+    int *maxRender = (int *)(cache + 0x1c);
+    int *maxEvict  = (int *)(cache + 0x20);
+    if (*maxBg == 1 && *maxRender == 1 && *maxEvict == 4) {
+        int newRender = (sSFPDeviceNCPU >= 2) ? 3 : 2;
+        int newEvict  = (sSFPDeviceNCPU >= 2) ? 16 : 12;
+        *maxRender = newRender;
+        *maxEvict  = newEvict;
+        sSFPThumbCacheTuned = YES;
+        char bbuf[64];
+        snprintf(bbuf, sizeof(bbuf), "render=%d evict=%d dim=%d", newRender, newEvict, sSFPThumbDim);
+        SFPRecordBreadcrumbC("thumb_opt", bbuf);
+        NSLog(@"[SFPPrivate] Tuned ThumbnailCache: render/frame=%d evict/frame=%d thumbDim=%d (ncpu=%d)",
+              newRender, newEvict, sSFPThumbDim, sSFPDeviceNCPU);
+    }
+}
+
+static void SFPInstallHomeStoreEngineOptimizations(NSString *bundleID) {
+    if (!bundleID || ![bundleID hasPrefix:@"com.ea.sims3"]) {
+        return;
+    }
+    const struct mach_header *mh = _dyld_get_image_header(0);
+    if (!mh || mh->magic != MH_MAGIC || mh->cputype != CPU_TYPE_ARM) {
+        return;
+    }
+    uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
+    const uint32_t *consts = (const uint32_t *)(slide + 0x00762150);
+    const uint32_t *ctorInsns = (const uint32_t *)(slide + 0x007635b0);
+    if (consts[0] != 1 || consts[1] != 0 || consts[2] != 1 || consts[3] != 4 ||
+        ctorInsns[0] != 0xe30228b4 || ctorInsns[1] != 0xe3a03000 ||
+        *(const uint32_t *)(slide + 0x007635f4) != 0xe3a01080) {
+        NSLog(@"[SFPPrivate] HomeStore binary signature mismatch; skipping engine hooks.");
+        return;
+    }
+
+    sSFPBinarySlide = slide;
+    sSFPHomeStoreSigVerified = YES;
+
+    int ncpu = 1;
+    size_t ncpuSz = sizeof(ncpu);
+    sysctlbyname("hw.ncpu", &ncpu, &ncpuSz, NULL, 0);
+    if (ncpu < 1) ncpu = 1;
+    sSFPDeviceNCPU = ncpu;
+
+    uint64_t physmem = 0;
+    size_t memSz = sizeof(physmem);
+    sysctlbyname("hw.physmem", &physmem, &memSz, NULL, 0);
+
+    if (ncpu <= 1 || (physmem > 0 && physmem < 402653184ULL)) {
+        sSFPThumbDim = 64;   // iPhone 3GS / low-RAM single-core: 4x less thumbnail VRAM
+    } else if (physmem > 0 && physmem < 805306368ULL) {
+        sSFPThumbDim = 96;   // iPad 2 / 512MB dual-core: ~44% less thumbnail VRAM
+    } else {
+        sSFPThumbDim = 128;  // Retina / 1GB+ devices keep native 128px sharpness
+    }
+
+    if (sSFPThumbDim < 128) {
+        SFPMSHookFunctionFn hookFn = (SFPMSHookFunctionFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+        if (hookFn) {
+            hookFn((void *)(slide + 0x007635b0), (void *)sfp_ThumbnailProviderCtor, (void **)&sOrigThumbProviderCtor);
+            NSLog(@"[SFPPrivate] Hooked ThumbnailProvider::ctor -> %dx%d thumbnails", sSFPThumbDim, sSFPThumbDim);
+        }
+    }
+    SFPTuneThumbnailCacheBudgetsIfReady();
+}
+
 // ============================================================================
 // Tweak Entry Point
 // ============================================================================
@@ -3521,6 +3615,9 @@ static void SFPPrivateInitialize(void) {
             }
         }
     }
+
+    // 5. Verified Home Store ThumbnailCache & ThumbnailProvider engine tuning (iOS 6 & 8)
+    SFPInstallHomeStoreEngineOptimizations(bid);
 
     // Touch singleton so lifecycle notifications register immediately
     [SFPPrivateManager shared];
