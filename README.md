@@ -43,6 +43,8 @@ sudo ./start.sh
 
 Place your `5.26.1` DLC files (`manifest_400` and `.bin` packs) into `assets/fm-0036/`, and keep your base `.sb` files in `data/base_sbins/` if you want to use **Private Edition Studio** tweaks in `/admin`.
 
+> **Patience on first launch:** Depending on how many update/DLC packs and custom assets you import, the game can take **10+ minutes** on first launch (or after a large DataPush update) to finish downloading, verifying, and unpacking everything—especially on older iOS hardware. Leave the app open on Wi-Fi until the progress finishes.
+
 ### 4. Connect Your Phone or Tablet
 
 Replace `<YOUR_LAN_IP>` with your computer's local IP address (printed when `start.sh` launches):
@@ -50,13 +52,13 @@ Replace `<YOUR_LAN_IP>` with your computer's local IP address (printed when `sta
 - **iOS (`8.0+`, Jailbroken):**
   1. Visit `http://<YOUR_LAN_IP>/tweak` in Safari and install + trust the **Root CA Certificate**.
   2. Install **Core** (`sfp-private-core.deb`) and **Addons** (`sfp-private-addons.deb`), or install a standalone modded `.ipa` via Filza/AppSync.
-  3. Launch the game, tap the floating **SFP** pill, and sign in or create an account.
+  3. Launch the game, tap the floating **SFP** pill, and sign in or create an account. *(Allow 10+ minutes if syncing full DLC/update packs for the first time.)*
 - **iOS (`5.1.1 – 7.1.2`, Experimental):**
   1. Visit `http://<YOUR_LAN_IP>/tweak` in Safari and install the **Root CA Certificate**.
   2. Install **`sfp-private-ios5-7-legacy.deb`** (all-in-one legacy build for iPhone 3GS/4/4S & iPad 1/2/3) or use the **Stripped Lite IPA** instead of the iOS `8.0+` Core/Addons packages.
 - **Android (`v119.0.286149`):**
   1. Install `sfp-v119-private.apk` from `http://<YOUR_LAN_IP>/tweak`.
-  2. Open the game, tap the **SFP** pill, set your server URL to `http://<YOUR_LAN_IP>`, tap **Save & Test**, and sign in.
+  2. Open the game, tap the **SFP** pill, set your server URL to `http://<YOUR_LAN_IP>`, tap **Save & Test**, and sign in. *(Allow 10+ minutes if importing/downloading full update packs.)*
 
 ### Web Portals
 
