@@ -929,3 +929,42 @@ def test_phase5_security_and_regression_guards(tmp_path: Path) -> None:
         assert res["files_patched"]["actions.sb"]["unlock_symbols_cleared"] > 0
         assert res["files_patched"]["buildable_lots.sb"]["event_resource_lots_converted"] > 0
         assert res["files_patched"]["dynamic_sales.sb"]["dates_or_ks_updated"] > 0
+
+
+def test_legacy_ios5_tweak_build_and_download_route(tmp_path: Path) -> None:
+    legacy_dir = _REPO_ROOT / "tweak" / "legacy"
+    assert (legacy_dir / "SFPPrivateLegacy.m").is_file()
+    assert (legacy_dir / "SFPPrivateLegacy.plist").is_file()
+    build_legacy = (legacy_dir / "build_legacy.sh").read_text(encoding="utf-8")
+    assert "-target armv7-apple-ios5.1" in build_legacy
+    assert "sfp-private-ios5-7-legacy.deb" in build_legacy
+    assert "firmware (>= 5.1.1)" in build_legacy
+
+    tweak_dir = tmp_path / "tweak"
+    tweak_dir.mkdir(parents=True, exist_ok=True)
+    dummy_deb = b"!<arch>\nlegacy-deb-payload"
+    (tweak_dir / "sfp-private-ios5-7-legacy.deb").write_bytes(dummy_deb)
+
+    from fastapi.testclient import TestClient
+    from sfp_server.app import create_app
+    from sfp_server.config import ServerSettings
+
+    app = create_app(
+        ServerSettings(
+            data_dir=tmp_path,
+            tweak_dir=tweak_dir,
+            assets_dir=tmp_path / "assets",
+            certs_dir=tmp_path / "certs",
+            db_path=tmp_path / "legacy_test.db",
+        )
+    )
+    client = TestClient(app)
+
+    page = client.get("/tweak/")
+    assert page.status_code == 200
+    assert "sfp-private-ios5-7-legacy.deb" in page.text
+    assert "5.1.1" in page.text
+
+    dl = client.get("/tweak/sfp-private-ios5-7-legacy.deb")
+    assert dl.status_code == 200
+    assert dl.content == dummy_deb

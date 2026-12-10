@@ -11,7 +11,8 @@ A self-hosted private server, modular iOS `8.0+` tweak suite, and Android `v119`
 | Platform | Game Version | Setup Method | Server Download Path |
 | --- | --- | --- | --- |
 | **iOS 8.0+** (`armv7`) | `5.26.1` | Modular Cydia Tweaks (**Core** + **Addons** + optional Plugins) | `/tweak/sfp-private-core.deb` + `/tweak/sfp-private-addons.deb` |
-| **iOS 8.0+** (`armv7`) | `5.26.1` | Standalone Modded IPA (AppSync — no `.deb` needed) | `/tweak/sfp-private-5261.ipa` or `/tweak/sfp-private-5261-lite.ipa` |
+| **iOS 5.1.1 – 7.1.2 *(Experimental)*** (`armv7`) | `5.26.1` | Legacy All-in-One Cydia Tweak (no Core/Addons split) | `/tweak/sfp-private-ios5-7-legacy.deb` |
+| **iOS 5.1.1 – 9.x** (`armv7`) | `5.26.1` | Standalone Modded IPA (AppSync — no `.deb` needed) | `/tweak/sfp-private-5261.ipa` or `/tweak/sfp-private-5261-lite.ipa` |
 | **Android** (ARM/ARM64) | `119.0.286149` | Patched Signed APK (`sfp-v119-private.apk`) | `/tweak/sfp-v119-private.apk` |
 
 ---
@@ -50,6 +51,9 @@ Replace `<YOUR_LAN_IP>` with your computer's local IP address (printed when `sta
   1. Visit `http://<YOUR_LAN_IP>/tweak` in Safari and install + trust the **Root CA Certificate**.
   2. Install **Core** (`sfp-private-core.deb`) and **Addons** (`sfp-private-addons.deb`), or install a standalone modded `.ipa` via Filza/AppSync.
   3. Launch the game, tap the floating **SFP** pill, and sign in or create an account.
+- **iOS (`5.1.1 – 7.1.2`, Experimental):**
+  1. Visit `http://<YOUR_LAN_IP>/tweak` in Safari and install the **Root CA Certificate**.
+  2. Install **`sfp-private-ios5-7-legacy.deb`** (all-in-one legacy build for iPhone 3GS/4/4S & iPad 1/2/3) or use the **Stripped Lite IPA** instead of the iOS `8.0+` Core/Addons packages.
 - **Android (`v119.0.286149`):**
   1. Install `sfp-v119-private.apk` from `http://<YOUR_LAN_IP>/tweak`.
   2. Open the game, tap the **SFP** pill, set your server URL to `http://<YOUR_LAN_IP>`, tap **Save & Test**, and sign in.
@@ -84,6 +88,9 @@ Replace `<YOUR_LAN_IP>` with your computer's local IP address (printed when `sta
 
 # Rebuild iOS .dylibs, .debs, and plugins (requires Theos + iPhoneOS SDK)
 bash tweak/build.sh
+
+# Rebuild only the experimental iOS 5.1.1–7.1.2 legacy .deb
+bash tweak/legacy/build_legacy.sh
 
 # Build a standalone modded iOS IPA (add --lite for stripped low-RAM build)
 .venv/bin/python tools/build_modded_ipa.py --ipa /path/to/FreePlay-v5.26.1.ipa

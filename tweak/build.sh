@@ -218,6 +218,11 @@ cp "$CORE_DEB" "$COMPAT_DEB"
 cp "$CORE_DYLIB" "$COMPAT_DYLIB"
 cp "$CORE_PLIST" "$COMPAT_PLIST"
 
+# Also build experimental iOS 5.1.1-7.1.2 all-in-one legacy .deb when present
+if [ -x "$SCRIPT_DIR/legacy/build_legacy.sh" ]; then
+  bash "$SCRIPT_DIR/legacy/build_legacy.sh" "$OUT_DIR"
+fi
+
 echo "=== Build complete ($VER) ==="
 ls -lh "$CORE_DYLIB" "$CORE_DEB" "$ADDONS_DYLIB" "$ADDONS_DEB" "$COMPAT_DEB" "$PLUGINS_OUT_DIR"/*.deb "$PLUGINS_OUT_DIR"/*.dylib
 for dy in "$CORE_DYLIB" "$ADDONS_DYLIB" "$PLUGINS_OUT_DIR"/*.dylib; do

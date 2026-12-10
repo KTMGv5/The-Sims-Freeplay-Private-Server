@@ -818,6 +818,19 @@ def create_private_router(
             if addons_deb_ready
             else '<div class="warn">Addons .deb not built yet — run <code>bash tweak/build.sh</code> on the server.</div>'
         )
+        legacy_deb_ready = False
+        legacy_deb_kb = 0.0
+        try:
+            lst = (cfg.tweak_dir / "sfp-private-ios5-7-legacy.deb").stat()
+            legacy_deb_ready = True
+            legacy_deb_kb = round(lst.st_size / 1024, 1)
+        except OSError:
+            pass
+        legacy_deb_btn = (
+            f'<a class="btn slate" href="/tweak/sfp-private-ios5-7-legacy.deb">Install Legacy All-in-One Tweak (.deb · {legacy_deb_kb} KB · Experimental iOS 5.1.1–7.1.2)</a>'
+            if legacy_deb_ready
+            else '<div class="warn">Legacy iOS 5–7 .deb not built yet — run <code>bash tweak/legacy/build_legacy.sh</code>.</div>'
+        )
         ipa_ready = False
         ipa_mb = 0.0
         try:
@@ -973,6 +986,8 @@ def create_private_router(
           <a class="btn slate half" href="/tweak/SFPPrivateCore.dylib">Core .dylib</a>
           <a class="btn slate half r" href="/tweak/SFPPrivateAddons.dylib">Addons .dylib</a>
         </div>
+        <p style="margin-top:10px"><b>Option C (Experimental · iOS 5.1.1 – 7.1.2 Legacy Edition):</b> All-in-one tweak for older iOS 5.1.1–7.1.2 devices (iPhone 3GS / 4 / 4S, iPad 1 / 2 / 3). On iOS 8.0+, use Option B above instead.</p>
+        {legacy_deb_btn}
         {plugins_section_html}
       </div>
 
@@ -1264,12 +1279,15 @@ function pickSetupPlat(p) {{
             "sfp-private.deb": "application/vnd.debian.binary-package",
             "sfp-private-core.deb": "application/vnd.debian.binary-package",
             "sfp-private-addons.deb": "application/vnd.debian.binary-package",
+            "sfp-private-ios5-7-legacy.deb": "application/vnd.debian.binary-package",
             "SFPPrivate.dylib": "application/octet-stream",
             "SFPPrivate.plist": "application/xml",
             "SFPPrivateCore.dylib": "application/octet-stream",
             "SFPPrivateCore.plist": "application/xml",
             "SFPPrivateAddons.dylib": "application/octet-stream",
             "SFPPrivateAddons.plist": "application/xml",
+            "SFPPrivateLegacy.dylib": "application/octet-stream",
+            "SFPPrivateLegacy.plist": "application/xml",
             "sfp-private-5261.ipa": "application/octet-stream",
             "sfp-private-5261-lite.ipa": "application/octet-stream",
             "sfp-v119-private.apk": "application/vnd.android.package-archive",
