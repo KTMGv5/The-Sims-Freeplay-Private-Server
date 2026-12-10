@@ -1,0 +1,39 @@
+# Python & build/test artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.env
+.env.*
+.admin_master_credentials.txt
+
+# Compiled shared libraries & iOS/Android client packages
+*.so
+*.dylib
+*.deb
+*.ipa
+*.apk
+
+# Local runtime state, databases, cloud saves, VPN secrets, TLS keys & game assets
+data/
+certs/
+assets/
+*.key
+*.pem
+*.crt
+*.mobileconfig
+*.db
+*.sqlite
+*.sqlite3
+*.sav
+
+# Private local-only research/conversion tools
+tools/audit_tweak_ui.py
+tools/backport_v119_to_5261.py
+tools/build_events_and_extra_tex_pack.py
+tools/convert_dlc_assets.py
+tools/export_v119_ios_assets.py
+tools/inspect_binary_urls.py
+tools/optimize_homestore_catalog.py
+tools/rebuild_pvrtc_texture_packs.py

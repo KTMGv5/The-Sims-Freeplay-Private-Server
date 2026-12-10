@@ -1,0 +1,941 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Sims FreePlay Private Server — Local VPN Portal</title>
+<script>
+(function() {
+  var doc = document.documentElement;
+  var mode = doc.getAttribute("data-ui-mode") || "modern";
+  var plat = doc.getAttribute("data-platform") || "desktop";
+  var forced = "";
+  try {
+    var m = /[?&]ui=(classic|modern)(?:&|$)/i.exec(window.location.search || "");
+    if (m) {
+      forced = m[1].toLowerCase();
+      try { window.localStorage.setItem("sfp_ui_mode", forced); } catch (e1) {}
+    } else {
+      try {
+        var saved = window.localStorage.getItem("sfp_ui_mode");
+        if (saved === "classic" || saved === "modern") forced = saved;
+      } catch (e2) {}
+    }
+  } catch (e0) {}
+  if (forced) {
+    mode = forced;
+  } else if (mode !== "classic") {
+    var hasModern = !!(
+      window.CSS &&
+      typeof window.CSS.supports === "function" &&
+      window.CSS.supports("display", "grid") &&
+      window.CSS.supports("color", "var(--x)") &&
+      window.CSS.supports("gap", "1px") &&
+      typeof window.fetch === "function"
+    );
+    if (!hasModern) mode = "classic";
+  }
+  doc.setAttribute("data-ui-mode", mode);
+  doc.setAttribute("data-platform", plat);
+  doc.className = "ui-" + mode + " plat-" + plat;
+  window.sfpGetUiMode = function() { return doc.getAttribute("data-ui-mode") || "modern"; };
+  window.sfpSyncUiToggleButton = function() {
+    var btn = document.getElementById("ui-mode-toggle");
+    if (!btn) return;
+    btn.textContent = (window.sfpGetUiMode() === "classic") ? "Modern UI" : "Classic UI";
+  };
+  window.sfpToggleUiMode = function() {
+    var next = (window.sfpGetUiMode() === "classic") ? "modern" : "classic";
+    try { window.localStorage.setItem("sfp_ui_mode", next); } catch (e3) {}
+    doc.setAttribute("data-ui-mode", next);
+    doc.className = "ui-" + next + " plat-" + plat;
+    window.sfpSyncUiToggleButton();
+  };
+  window.sfpCopyText = function(text, label) {
+    var val = String(text == null ? "" : text);
+    function notify(ok) {
+      var msg = ok ? ("Copied " + (label || "value")) : ("Select manually: " + val);
+      if (typeof window.showToast === "function") window.showToast(msg, !ok);
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function" && window.isSecureContext) {
+      navigator.clipboard.writeText(val).then(function() { notify(true); }, function() { fallback(); });
+      return;
+    }
+    fallback();
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, val.length); } catch (e4) {}
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e5) { ok = false; }
+      document.body.removeChild(ta);
+      notify(ok);
+    }
+  };
+})();
+</script>
+<style>
+  /* ================= CLASSIC BASE LAYER (iOS 6-12, Android 4-8 Safe) ================= */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #0f172a;
+    color: #f1f5f9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+    font-size: 14px;
+  }
+  header {
+    background: #07101f;
+    border-bottom: 1px solid #334155;
+    padding: 14px 18px;
+    overflow: hidden;
+  }
+  .hdr-left { float: left; margin-bottom: 6px; }
+  header h1 { margin: 0; font-size: 18px; color: #38bdf8; }
+  .hdr-sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .nav-row { float: right; }
+  .nav-row .btn, .nav-row button { margin: 2px 4px 2px 0; }
+  .clearfix:after { content: ""; display: table; clear: both; }
+  main { max-width: 1120px; margin: 0 auto; padding: 16px 14px 40px; }
+
+  .stats { overflow: hidden; margin-bottom: 14px; }
+  .stat {
+    display: inline-block;
+    vertical-align: top;
+    width: 24%;
+    min-width: 150px;
+    margin: 0 1% 8px 0;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 9px;
+    padding: 11px 13px;
+  }
+  .stat .lbl { font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.4px; }
+  .stat .val { font-size: 17px; font-weight: bold; margin-top: 4px; color: #f8fafc; }
+
+  .card {
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 15px 16px;
+    margin-bottom: 15px;
+  }
+  .card-hdr { overflow: hidden; margin-bottom: 10px; }
+  .card-hdr h2 { float: left; margin: 0 8px 4px 0; font-size: 16px; color: #f1f5f9; }
+  .card-hdr-right { float: right; }
+  .card h3 { margin: 0 0 8px; font-size: 14px; color: #7dd3fc; }
+
+  .split-row { overflow: hidden; margin: 0 -6px; }
+  .split-col {
+    display: inline-block;
+    vertical-align: top;
+    width: 49%;
+    min-width: 280px;
+    padding: 0 6px;
+    margin-bottom: 10px;
+  }
+
+  .plat-tabs { margin-bottom: 12px; border-bottom: 1px solid #334155; padding-bottom: 8px; }
+  .plat-tab {
+    display: inline-block;
+    padding: 8px 14px;
+    margin: 0 6px 4px 0;
+    border-radius: 8px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #cbd5e1;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+  }
+  .plat-tab.active {
+    background: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .plat-pane { display: none; }
+  .plat-pane.active { display: block; }
+
+  .method-box {
+    background: #0b1222;
+    border: 1px solid #334155;
+    border-radius: 9px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+  }
+  .method-box.highlight { border-color: #22c55e; }
+  .kv-row {
+    overflow: hidden;
+    padding: 6px 0;
+    border-bottom: 1px solid #1e293b;
+  }
+  .kv-row:last-child { border-bottom: none; }
+  .kv-k { display: inline-block; width: 155px; font-size: 12px; color: #94a3b8; font-weight: bold; }
+  .kv-v {
+    display: inline-block;
+    font-family: Menlo, Consolas, monospace;
+    font-size: 13px;
+    color: #7dd3fc;
+    margin-right: 8px;
+    word-break: break-all;
+  }
+
+  label { display: block; font-size: 12px; color: #94a3b8; margin: 8px 0 4px; font-weight: bold; }
+  input, select {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid #334155;
+    background: #0b1222;
+    color: #f1f5f9;
+    font-size: 14px;
+  }
+  .btn, button {
+    display: inline-block;
+    text-decoration: none;
+    border: 1px solid #475569;
+    background: #334155;
+    color: #ffffff;
+    padding: 7px 12px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+    margin: 2px 4px 2px 0;
+  }
+  .btn.primary, button.primary { background: #0284c7; border-color: #38bdf8; }
+  .btn.green, button.green { background: #15803d; border-color: #22c55e; }
+  .btn.amber, button.amber { background: #b45309; border-color: #f59e0b; }
+  .btn.danger, button.danger { background: #991b1b; border-color: #ef4444; }
+  .btn.sm, button.sm { padding: 4px 9px; font-size: 12px; }
+  .btn-row { margin-top: 10px; }
+
+  .pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: bold;
+    background: #1e3a5f;
+    color: #7dd3fc;
+    border: 1px solid #0284c7;
+  }
+  .pill.green { background: #14532d; color: #86efac; border-color: #22c55e; }
+  .pill.amber { background: #451a03; color: #fcd34d; border-color: #d97706; }
+  .pill.red { background: #450a0a; color: #fca5a5; border-color: #dc2626; }
+  .pill.blue { background: #0c4a6e; color: #7dd3fc; border-color: #0284c7; }
+
+  .banner {
+    background: #0c192e;
+    border: 1px solid #0284c7;
+    border-radius: 9px;
+    padding: 11px 14px;
+    margin-bottom: 14px;
+    font-size: 13px;
+  }
+  .banner.warn { background: #271b08; border-color: #d97706; }
+  .banner.android { background: #06281e; border-color: #10b981; }
+  code, pre {
+    font-family: Menlo, Consolas, monospace;
+    background: #020617;
+    color: #7dd3fc;
+    border-radius: 5px;
+  }
+  code { padding: 2px 5px; font-size: 12px; }
+  pre { padding: 10px 12px; overflow-x: auto; font-size: 12px; margin: 8px 0 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid #334155; }
+  th { color: #94a3b8; font-size: 11px; text-transform: uppercase; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .muted { color: #94a3b8; }
+  .mono { font-family: Menlo, Consolas, monospace; }
+  #toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    background: #0284c7;
+    color: #fff;
+    padding: 10px 14px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: bold;
+    display: none;
+    z-index: 999;
+    max-width: 90%;
+  }
+
+  @media (max-width: 720px) {
+    .stat, .split-col { width: 100%; margin-right: 0; }
+    .hdr-left, .nav-row, .card-hdr h2, .card-hdr-right { float: none; }
+    .kv-k { width: 125px; }
+  }
+
+  /* ================= MODERN ENHANCEMENT LAYER ================= */
+  .ui-modern body {
+    background: radial-gradient(circle at top left, #0c2340 0%, #090e1a 48%, #060a13 100%);
+  }
+  .ui-modern header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(7, 13, 27, 0.86);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .ui-modern .hdr-left, .ui-modern .nav-row { float: none; margin: 0; }
+  .ui-modern .nav-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ui-modern .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+  }
+  .ui-modern .stat { width: auto; min-width: 0; margin: 0; border-top: 2px solid rgba(56,189,248,0.45); }
+  .ui-modern .card {
+    background: rgba(24, 35, 56, 0.88);
+    border-radius: 13px;
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.35);
+  }
+  .ui-modern .card-hdr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ui-modern .card-hdr h2, .ui-modern .card-hdr-right { float: none; margin: 0; }
+  .ui-modern .split-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 14px;
+    margin: 0;
+  }
+  .ui-modern .split-col { width: auto; min-width: 0; padding: 0; margin: 0; }
+  .ui-modern .btn, .ui-modern button {
+    transition: transform 0.12s ease, filter 0.12s ease;
+    border-radius: 8px;
+  }
+  .ui-modern .btn:hover, .ui-modern button:hover {
+    filter: brightness(1.12);
+    transform: translateY(-1px);
+  }
+  .ui-modern .method-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px;
+  }
+</style>
+</head>
+<body>
+<header class="clearfix">
+  <div class="hdr-left">
+    <h1>SFP Home VPN Portal <span class="pill blue">L2TP &amp; IKEv2 · iOS &amp; Android</span></h1>
+    <div class="hdr-sub">Encrypted home tunnel with automatic Private Game DNS (<span id="hdr-mode-badge">auto</span>)</div>
+  </div>
+  <div class="nav-row">
+    <a class="btn" href="/admin">Admin Dashboard</a>
+    <a class="btn" href="/tweak">Device Setup</a>
+    <button type="button" id="ui-mode-toggle" onclick="sfpToggleUiMode()">Classic UI</button>
+    <button type="button" onclick="loadAll()">Refresh</button>
+  </div>
+</header>
+
+<main>
+  <div id="install-banner" class="banner warn" style="display:none">
+    <strong>One-Time Host Install Needed:</strong> <code>strongSwan</code> and <code>xl2tpd</code> are not installed on this Linux PC yet.
+    Run this single command in your terminal to install, configure NAT, and start the VPN server:
+    <pre>cd /path/to/sims-freeplay-5261-server &amp;&amp; sudo ./vpn/setup_vpn.sh</pre>
+  </div>
+
+  <div id="android-apk-banner" class="banner android" style="display:none">
+    <strong>Android Patched APK Ready:</strong>
+    Download and install <b>Sims FreePlay v5.26.1 Private (No Ads)</b> directly on your phone/tablet:
+    <a class="btn green sm" href="/tweak/sfp-v119-private.apk" style="margin-left:8px">Download Android APK</a>
+  </div>
+
+  <section class="stats">
+    <div class="stat">
+      <div class="lbl">VPN Daemon Status</div>
+      <div class="val" id="st-overall">Loading...</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">strongSwan (IKEv2 + IPSec)</div>
+      <div class="val" id="st-ipsec">...</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">xl2tpd (L2TP)</div>
+      <div class="val" id="st-l2tp">...</div>
+    </div>
+    <div class="stat">
+      <div class="lbl">Connected VPN Clients</div>
+      <div class="val" id="st-clients">0</div>
+    </div>
+  </section>
+
+  <!-- PLATFORM QUICK SETUP -->
+  <div class="card">
+    <div class="card-hdr">
+      <h2>Quick Device Setup (Zero-Config Profiles &amp; 1-Tap Copy)</h2>
+      <div class="card-hdr-right">
+        <span class="pill green" id="lbl-mode-chip">IKEv2 + L2TP Ready</span>
+      </div>
+    </div>
+
+    <div class="plat-tabs">
+      <button type="button" class="plat-tab" id="ptab-android" onclick="selectPlatform('android')">Android Setup (Easy 1-Tap &amp; Built-in)</button>
+      <button type="button" class="plat-tab" id="ptab-ios" onclick="selectPlatform('ios')">iOS / macOS Setup (iOS 6.1.6 &amp; iOS 8.4.1)</button>
+    </div>
+
+    <!-- ANDROID PANE -->
+    <div class="plat-pane" id="pane-android">
+      <div class="split-row" style="margin-bottom:10px">
+        <div class="split-col">
+          <label for="android-user-select">VPN Account</label>
+          <select id="android-user-select" onchange="refreshAndroidView()"></select>
+        </div>
+        <div class="split-col">
+          <label for="android-host-mode">Connection Endpoint</label>
+          <select id="android-host-mode" onchange="refreshAndroidView()">
+            <option value="public">Away From Home (Public IP / DDNS)</option>
+            <option value="lan">Home Wi-Fi Test (LAN IP)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="banner" id="android-endpoint-warn" style="display:none">
+        <strong>Tip:</strong> Public Host is blank right now — click <b>Detect My Public IP</b> below so your VPN connects outside home Wi-Fi.
+      </div>
+
+      <div class="method-grid">
+        <div class="method-box highlight">
+          <h3>Method 1: Android 12–16+ Built-in VPN (Zero Apps)</h3>
+          <p class="muted" style="font-size:12px;margin:0 0 8px">
+            Open Android <b>Settings &rarr; Network &amp; internet &rarr; VPN &rarr; +</b> and copy these fields:
+          </p>
+          <div class="kv-row">
+            <span class="kv-k">Type</span>
+            <span class="kv-v">IKEv2/IPSec PSK</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">Server Address</span>
+            <span class="kv-v" id="av-host">-</span>
+            <button type="button" class="sm primary" onclick="copyField('av-host', 'Server Address')">Copy</button>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">IPSec Identifier</span>
+            <span class="kv-v" id="av-id">-</span>
+            <button type="button" class="sm primary" onclick="copyField('av-id', 'IPSec Identifier')">Copy</button>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">IPSec Pre-Shared Key</span>
+            <span class="kv-v" id="av-psk">-</span>
+            <button type="button" class="sm primary" onclick="copyField('av-psk', 'IPSec PSK')">Copy</button>
+          </div>
+          <div class="kv-row">
+            <span class="kv-k">DNS Server (auto)</span>
+            <span class="kv-v" id="av-dns">-</span>
+            <button type="button" class="sm" onclick="copyField('av-dns', 'DNS IP')">Copy</button>
+          </div>
+        </div>
+
+        <div class="method-box">
+          <h3>Method 2: One-Tap strongSwan Profile (.sswan · Android 5–16+)</h3>
+          <p class="muted" style="font-size:12px;margin:0 0 10px">
+            Easiest option across <b>all Android versions</b>: install the free Play Store <b>strongSwan VPN Client</b>, tap the profile button below, and import — username, cert, and DNS are prefilled!
+          </p>
+          <div class="btn-row">
+            <a class="btn green" id="btn-sswan-pub" href="/vpn/android.sswan">Download .sswan Profile</a>
+            <a class="btn primary" id="btn-sswan-lan" href="/vpn/android.sswan?use_lan=true">LAN Test .sswan</a>
+          </div>
+          <div class="btn-row">
+            <a class="btn sm" href="/ca.crt">Download Root CA (ca.crt)</a>
+            <a class="btn sm" id="btn-android-guide" href="/vpn/android-guide.txt" target="_blank">Open Printable Setup Sheet</a>
+          </div>
+          <div style="margin-top:10px;border-top:1px solid #1e293b;padding-top:8px">
+            <div class="kv-row">
+              <span class="kv-k">EAP Username</span>
+              <span class="kv-v" id="av-user">-</span>
+              <button type="button" class="sm" onclick="copyField('av-user', 'Username')">Copy</button>
+            </div>
+            <div class="kv-row">
+              <span class="kv-k">EAP Password</span>
+              <span class="kv-v" id="av-pass">-</span>
+              <button type="button" class="sm" onclick="copyField('av-pass', 'Password')">Copy</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="method-box">
+        <h3>Method 3: Older Android 4–11 Built-in VPN (L2TP/IPSec PSK)</h3>
+        <p class="muted" style="font-size:12px;margin:0 0 8px">
+          Android 4–11 Settings &rarr; <b>More / VPN &rarr; Add VPN</b> &rarr; Type <code>L2TP/IPSec PSK</code>:
+        </p>
+        <div class="kv-row">
+          <span class="kv-k">Server / PSK</span>
+          <span class="kv-v" id="av-l2tp-summary">-</span>
+          <button type="button" class="sm" onclick="copyField('av-host', 'Server Address')">Copy Host</button>
+          <button type="button" class="sm" onclick="copyField('av-psk', 'IPSec PSK')">Copy PSK</button>
+        </div>
+        <div class="kv-row">
+          <span class="kv-k">Username / Password</span>
+          <span class="kv-v" id="av-l2tp-auth">-</span>
+          <button type="button" class="sm" onclick="copyField('av-user', 'Username')">Copy User</button>
+          <button type="button" class="sm" onclick="copyField('av-pass', 'Password')">Copy Pass</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- iOS / MACOS PANE -->
+    <div class="plat-pane" id="pane-ios">
+      <p class="muted" style="margin:0 0 10px;font-size:13px">
+        Open this portal in Safari on your <strong>iPad 4</strong>, <strong>iPad 2</strong>, or <strong>iPhone 3GS</strong> and tap an All-In-One profile below.
+        When you turn VPN <strong>ON</strong> in iOS Settings away from home, DNS automatically points to your server (<span class="mono" id="lbl-dns-inline">192.168.1.100</span>) so Sims FreePlay connects securely over your home tunnel.
+      </p>
+      <div class="btn-row" style="margin-bottom:10px">
+        <a class="btn green" href="/vpn/all-in-one.mobileconfig">Quick Install: Default All-In-One (VPN + CA)</a>
+        <a class="btn primary" href="/vpn/profile.mobileconfig">Default VPN Only</a>
+      </div>
+    </div>
+
+    <div class="banner" id="endpoint-warn" style="display:none;margin-bottom:10px">
+      <strong>Tip:</strong> Set your <b>Public IP or Dynamic DNS</b> below (click <em>Detect My Public IP</em>) so installed profiles work outside home Wi-Fi.
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>VPN User</th>
+            <th>Device / Label</th>
+            <th>Password</th>
+            <th>One-Tap Profiles (iOS &amp; Android)</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="users-tbody">
+          <tr><td colspan="5" class="muted">Loading VPN users...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="split-row">
+    <!-- SERVER ENDPOINT & PSK -->
+    <div class="card split-col">
+      <div class="card-hdr">
+        <h2>VPN Endpoint &amp; IPSec Settings</h2>
+        <button type="button" class="sm primary" onclick="detectPublicIp()">Detect My Public IP</button>
+      </div>
+      <label for="f-public">Public IP or Dynamic DNS Hostname (for away-from-home access)</label>
+      <input id="f-public" placeholder="e.g. 73.xx.xx.xx or myhome.duckdns.org" />
+
+      <label for="f-psk">IPSec Pre-Shared Key (PSK)</label>
+      <input id="f-psk" />
+      <div class="btn-row">
+        <button type="button" class="sm" onclick="regenPsk()">Regenerate PSK</button>
+        <button type="button" class="sm" onclick="copyInput('f-psk', 'IPSec PSK')">Copy PSK</button>
+      </div>
+
+      <div class="split-row" style="margin-top:4px">
+        <div class="split-col">
+          <label for="f-lan">Host LAN IP</label>
+          <input id="f-lan" />
+        </div>
+        <div class="split-col">
+          <label for="f-dns1">VPN Primary DNS (Game DNS)</label>
+          <input id="f-dns1" />
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <button type="button" class="primary" onclick="saveConfig(false)">Save Config</button>
+        <button type="button" class="green" id="btn-apply" onclick="saveConfig(true)">Save &amp; Apply to Host VPN</button>
+      </div>
+      <p class="muted" style="font-size:12px;margin:10px 0 0">
+        Config saves to SQLite &amp; <code>data/vpn/config.json</code>. Running with <code>sudo ./start.sh</code> applies strongSwan &amp; xl2tpd live.
+      </p>
+    </div>
+
+    <!-- ADD VPN USER -->
+    <div class="card split-col">
+      <div class="card-hdr">
+        <h2>Add / Update VPN User</h2>
+      </div>
+      <label for="u-name">Username (2-32 chars, e.g. android1, ipad2)</label>
+      <input id="u-name" placeholder="android1" />
+
+      <label for="u-pass">Password (4-64 chars)</label>
+      <input id="u-pass" placeholder="Strong VPN password" />
+
+      <label for="u-label">Device Label (optional)</label>
+      <input id="u-label" placeholder="Galaxy S24 / iPad 4" />
+
+      <div class="btn-row">
+        <button type="button" class="primary" onclick="addUser()">Save VPN User</button>
+        <button type="button" class="sm" onclick="genUserPass()">Random Password</button>
+      </div>
+
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid #334155">
+        <h2 style="margin:0 0 8px;font-size:14px">Active Connected VPN Tunnels</h2>
+        <div id="active-clients-box" class="muted" style="font-size:13px">No active VPN clients connected right now.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ROUTER PORT FORWARDING GUIDE -->
+  <div class="card">
+    <div class="card-hdr">
+      <h2>Router Port Forwarding (Only 2 UDP Ports!)</h2>
+      <span class="pill green">Ports 80, 443 &amp; 53 Stay Private!</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>External Port</th>
+            <th>Protocol</th>
+            <th>Forward To (Internal IP &amp; Port)</th>
+            <th>Why</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono"><strong>500</strong></td>
+            <td><span class="pill blue">UDP</span></td>
+            <td class="mono"><span class="lan-echo">192.168.1.100</span>:500</td>
+            <td>IPSec IKEv1 / IKEv2 handshake (iOS &amp; Android)</td>
+          </tr>
+          <tr>
+            <td class="mono"><strong>4500</strong></td>
+            <td><span class="pill blue">UDP</span></td>
+            <td class="mono"><span class="lan-echo">192.168.1.100</span>:4500</td>
+            <td>IPSec NAT-T encrypted tunnel (Game DNS, Cloud Saves &amp; Store)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:12px;margin:10px 0 0">
+      <strong>Keep your in-game SFP Server URL set to</strong> <code>http://cdn.skum.eamobile.com</code> so it works both on home Wi-Fi and over VPN.
+      Do <b>not</b> forward ports <code>53</code>, <code>80</code>, or <code>443</code> — this portal and <code>/admin</code> are restricted to LAN and VPN clients only.
+    </p>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+var gState = null;
+
+function showToast(msg, isErr) {
+  var el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.background = isErr ? "#b91c1c" : "#0284c7";
+  el.style.display = "block";
+  clearTimeout(el._t);
+  el._t = setTimeout(function() { el.style.display = "none"; }, 3800);
+}
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function xhrJson(method, url, body, cb) {
+  var x = new XMLHttpRequest();
+  x.open(method, url, true);
+  x.setRequestHeader("Accept", "application/json");
+  if (body !== null && body !== undefined) {
+    x.setRequestHeader("Content-Type", "application/json");
+  }
+  x.onreadystatechange = function() {
+    if (x.readyState !== 4) return;
+    var parsed = null;
+    try { parsed = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status >= 200 && x.status < 300) {
+      cb(null, parsed || {});
+    } else {
+      var rawDetail = parsed ? (parsed.detail != null ? parsed.detail : parsed.error) : null;
+      var err = "";
+      if (rawDetail && typeof rawDetail === "object" && rawDetail.length !== undefined) {
+        var parts = [];
+        for (var i = 0; i < rawDetail.length; i++) {
+          var item = rawDetail[i];
+          if (item && typeof item === "object") {
+            var loc = item.loc && item.loc.length ? (item.loc.join(".") + ": ") : "";
+            parts.push(loc + (item.msg || item.message || JSON.stringify(item)));
+          } else {
+            parts.push(String(item));
+          }
+        }
+        err = parts.join("; ");
+      } else if (rawDetail && typeof rawDetail === "object") {
+        err = rawDetail.msg || rawDetail.message || JSON.stringify(rawDetail);
+      } else if (rawDetail) {
+        err = String(rawDetail);
+      }
+      if (!err) err = "HTTP " + x.status;
+      cb(err, parsed);
+    }
+  };
+  x.send(body !== null && body !== undefined ? JSON.stringify(body) : null);
+}
+
+function pillHtml(ok, text, warn) {
+  var cls = ok ? "green" : (warn ? "amber" : "red");
+  return '<span class="pill ' + cls + '">' + esc(text) + '</span>';
+}
+
+function selectPlatform(name) {
+  var isAndroid = (name === "android");
+  document.getElementById("ptab-android").className = "plat-tab" + (isAndroid ? " active" : "");
+  document.getElementById("ptab-ios").className = "plat-tab" + (isAndroid ? "" : " active");
+  document.getElementById("pane-android").className = "plat-pane" + (isAndroid ? " active" : "");
+  document.getElementById("pane-ios").className = "plat-pane" + (isAndroid ? "" : " active");
+}
+
+function copyField(id, label) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  window.sfpCopyText(el.textContent || "", label);
+}
+
+function copyInput(id, label) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  window.sfpCopyText(el.value || "", label);
+}
+
+function refreshAndroidView() {
+  if (!gState) return;
+  var cfg = gState.config || {};
+  var users = cfg.users || [];
+  var sel = document.getElementById("android-user-select");
+  var uname = sel && sel.value ? sel.value : (users[0] ? users[0].username : "player1");
+  var userObj = null;
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].username === uname) { userObj = users[i]; break; }
+  }
+  if (!userObj && users.length > 0) userObj = users[0];
+
+  var useLan = document.getElementById("android-host-mode").value === "lan";
+  var hostRaw = useLan
+    ? (cfg.lan_ip || "192.168.1.100")
+    : (cfg.public_host || cfg.lan_ip || "192.168.1.100");
+  var hostClean = String(hostRaw).split(":")[0];
+  var idClean = String(cfg.public_host || cfg.lan_ip || "192.168.1.100").split(":")[0];
+  var dns1 = cfg.dns_primary || cfg.lan_ip || "192.168.1.100";
+  var psk = cfg.psk || "";
+  var uName = userObj ? userObj.username : "-";
+  var uPass = userObj ? userObj.password : "-";
+
+  document.getElementById("av-host").textContent = hostClean;
+  document.getElementById("av-id").textContent = idClean;
+  document.getElementById("av-psk").textContent = psk;
+  document.getElementById("av-dns").textContent = dns1;
+  document.getElementById("av-user").textContent = uName;
+  document.getElementById("av-pass").textContent = uPass;
+  document.getElementById("av-l2tp-summary").textContent = hostClean + " | PSK: " + psk;
+  document.getElementById("av-l2tp-auth").textContent = uName + " / " + uPass;
+  document.getElementById("android-endpoint-warn").style.display = (!useLan && !cfg.public_host) ? "block" : "none";
+
+  var encU = encodeURIComponent(uName);
+  document.getElementById("btn-sswan-pub").href = "/vpn/android.sswan?user=" + encU;
+  document.getElementById("btn-sswan-lan").href = "/vpn/android.sswan?user=" + encU + "&use_lan=true";
+  document.getElementById("btn-android-guide").href = "/vpn/android-guide.txt?user=" + encU + (useLan ? "&use_lan=true" : "");
+}
+
+function render(data) {
+  gState = data;
+  var cfg = data.config || {};
+  var rt = data.runtime || {};
+
+  document.getElementById("install-banner").style.display = rt.installed ? "none" : "block";
+  document.getElementById("android-apk-banner").style.display = rt.android_apk_ready ? "block" : "none";
+  document.getElementById("endpoint-warn").style.display = cfg.public_host ? "none" : "block";
+
+  var overall = rt.running ? pillHtml(true, "ONLINE") : (rt.installed ? pillHtml(false, "STOPPED", true) : pillHtml(false, "NOT INSTALLED", false));
+  document.getElementById("st-overall").innerHTML = overall;
+  document.getElementById("st-ipsec").innerHTML = pillHtml(rt.ipsec && rt.ipsec.active, (rt.ipsec && rt.ipsec.state) || "unknown", rt.installed);
+  document.getElementById("st-l2tp").innerHTML = pillHtml(rt.xl2tpd && rt.xl2tpd.active, (rt.xl2tpd && rt.xl2tpd.state) || "unknown", rt.installed);
+  var clients = rt.active_clients || [];
+  document.getElementById("st-clients").textContent = String(clients.length);
+
+  var cbox = document.getElementById("active-clients-box");
+  if (!clients.length) {
+    cbox.innerHTML = '<span class="muted">No active VPN clients connected right now.</span>';
+  } else {
+    var html = "";
+    for (var i = 0; i < clients.length; i++) {
+      var c = clients[i];
+      html += '<div class="mono" style="padding:3px 0">' + pillHtml(true, c.interface) + ' client <b>' + esc(c.client_ip) + '</b> &rarr; gateway ' + esc(c.local_ip) + '</div>';
+    }
+    cbox.innerHTML = html;
+  }
+
+  document.getElementById("f-public").value = cfg.public_host || "";
+  document.getElementById("f-psk").value = cfg.psk || "";
+  document.getElementById("f-lan").value = cfg.lan_ip || "192.168.1.100";
+  document.getElementById("f-dns1").value = cfg.dns_primary || cfg.lan_ip || "192.168.1.100";
+  document.getElementById("lbl-dns-inline").textContent = cfg.dns_primary || cfg.lan_ip || "192.168.1.100";
+
+  var lanSpans = document.getElementsByClassName("lan-echo");
+  for (var k = 0; k < lanSpans.length; k++) {
+    lanSpans[k].textContent = cfg.lan_ip || "192.168.1.100";
+  }
+
+  var users = cfg.users || [];
+  var sel = document.getElementById("android-user-select");
+  if (sel) {
+    var prevU = sel.value;
+    var opts = "";
+    for (var m = 0; m < users.length; m++) {
+      var uo = users[m];
+      opts += '<option value="' + esc(uo.username) + '">' + esc(uo.username) + (uo.label ? (" — " + esc(uo.label)) : "") + '</option>';
+    }
+    sel.innerHTML = opts || '<option value="">No users</option>';
+    if (prevU) {
+      for (var n = 0; n < users.length; n++) {
+        if (users[n].username === prevU) { sel.value = prevU; break; }
+      }
+    }
+  }
+  refreshAndroidView();
+
+  var tb = document.getElementById("users-tbody");
+  if (!users.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="muted">No VPN users yet. Add one below.</td></tr>';
+  } else {
+    var rows = "";
+    for (var j = 0; j < users.length; j++) {
+      var u = users[j];
+      var encU = encodeURIComponent(u.username);
+      rows += '<tr>'
+        + '<td class="mono"><strong>' + esc(u.username) + '</strong></td>'
+        + '<td>' + esc(u.label || "-") + '</td>'
+        + '<td class="mono"><code>' + esc(u.password) + '</code></td>'
+        + '<td>'
+          + '<a class="btn sm green" href="/vpn/all-in-one.mobileconfig?user=' + encU + '">iOS All-In-One</a>'
+          + '<a class="btn sm primary" href="/vpn/profile.mobileconfig?user=' + encU + '">iOS VPN</a>'
+          + '<a class="btn sm" href="/vpn/profile.mobileconfig?user=' + encU + '&amp;use_lan=true">iOS LAN</a>'
+          + '<a class="btn sm amber" href="/vpn/android.sswan?user=' + encU + '">Android .sswan</a>'
+        + '</td>'
+        + '<td><button type="button" class="sm danger" onclick="delUser(\'' + esc(u.username) + '\')">Delete</button></td>'
+        + '</tr>';
+    }
+    tb.innerHTML = rows;
+  }
+}
+
+function loadAll() {
+  xhrJson("GET", "/vpn/api/status", null, function(err, data) {
+    if (err) return showToast("Error loading VPN status: " + err, true);
+    render(data);
+  });
+}
+
+function saveConfig(andApply) {
+  var payload = {
+    public_host: document.getElementById("f-public").value,
+    psk: document.getElementById("f-psk").value,
+    lan_ip: document.getElementById("f-lan").value,
+    dns_primary: document.getElementById("f-dns1").value
+  };
+  xhrJson("POST", "/vpn/api/config", payload, function(err) {
+    if (err) return showToast("Save failed: " + err, true);
+    if (!andApply) {
+      showToast("Saved VPN config!");
+      return loadAll();
+    }
+    showToast("Applying VPN config to strongSwan & xl2tpd...");
+    xhrJson("POST", "/vpn/api/apply", {}, function(aErr) {
+      if (aErr) {
+        showToast("Saved config, but host apply needs root: " + aErr, true);
+      } else {
+        showToast("VPN config applied & daemons restarted!");
+      }
+      loadAll();
+    });
+  });
+}
+
+function regenPsk() {
+  if (!confirm("Generate a new IPSec Pre-Shared Key? Existing devices will need to update or reinstall their profile.")) return;
+  xhrJson("POST", "/vpn/api/config", { regenerate_psk: true }, function(err) {
+    if (err) return showToast(err, true);
+    showToast("Generated new PSK (remember to Save & Apply to Host VPN)");
+    loadAll();
+  });
+}
+
+function detectPublicIp() {
+  showToast("Detecting public IP...");
+  xhrJson("POST", "/vpn/api/detect-public-ip", {}, function(err, res) {
+    if (err) return showToast("Could not detect public IP: " + err, true);
+    showToast("Public IP set to " + res.public_host);
+    loadAll();
+  });
+}
+
+function genUserPass() {
+  var chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  var out = "";
+  for (var i = 0; i < 12; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+  document.getElementById("u-pass").value = out;
+}
+
+function addUser() {
+  var u = document.getElementById("u-name").value;
+  var p = document.getElementById("u-pass").value;
+  var l = document.getElementById("u-label").value;
+  xhrJson("POST", "/vpn/api/users", { username: u, password: p, label: l }, function(err) {
+    if (err) return showToast("Failed: " + err, true);
+    document.getElementById("u-name").value = "";
+    document.getElementById("u-pass").value = "";
+    document.getElementById("u-label").value = "";
+    showToast("Saved VPN user '" + u + "' (click Save & Apply to Host VPN)");
+    loadAll();
+  });
+}
+
+function delUser(uname) {
+  if (!confirm("Remove VPN user '" + uname + "'?")) return;
+  xhrJson("DELETE", "/vpn/api/users/" + encodeURIComponent(uname), null, function(err) {
+    if (err) return showToast(err, true);
+    showToast("Removed '" + uname + "'");
+    loadAll();
+  });
+}
+
+(function initPage() {
+  var plat = document.documentElement.getAttribute("data-platform") || "desktop";
+  var mode = window.sfpGetUiMode ? window.sfpGetUiMode() : "modern";
+  var hdrBadge = document.getElementById("hdr-mode-badge");
+  if (hdrBadge) hdrBadge.textContent = mode + " / " + plat;
+  if (window.sfpSyncUiToggleButton) window.sfpSyncUiToggleButton();
+  var h = (window.location.hash || "").toLowerCase();
+  if (h === "#android" || plat === "android") {
+    selectPlatform("android");
+  } else {
+    selectPlatform("ios");
+  }
+  loadAll();
+})();
+</script>
+</body>
+</html>

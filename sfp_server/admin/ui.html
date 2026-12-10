@@ -1,0 +1,4220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Sims FreePlay v5.26.1 Private Server — Admin</title>
+<script>
+(function() {
+  var doc = document.documentElement;
+  var mode = doc.getAttribute("data-ui-mode") || "modern";
+  var plat = doc.getAttribute("data-platform") || "desktop";
+  var forced = "";
+  try {
+    var m = /[?&]ui=(classic|modern)(?:&|$)/i.exec(window.location.search || "");
+    if (m) {
+      forced = m[1].toLowerCase();
+      try { window.localStorage.setItem("sfp_ui_mode", forced); } catch (e1) {}
+    } else {
+      try {
+        var saved = window.localStorage.getItem("sfp_ui_mode");
+        if (saved === "classic" || saved === "modern") forced = saved;
+      } catch (e2) {}
+    }
+  } catch (e0) {}
+  if (forced) {
+    mode = forced;
+  } else if (mode !== "classic") {
+    var hasModern = !!(
+      window.CSS &&
+      typeof window.CSS.supports === "function" &&
+      window.CSS.supports("display", "grid") &&
+      window.CSS.supports("color", "var(--x)") &&
+      window.CSS.supports("gap", "1px") &&
+      typeof window.fetch === "function"
+    );
+    if (!hasModern) mode = "classic";
+  }
+  doc.setAttribute("data-ui-mode", mode);
+  doc.setAttribute("data-platform", plat);
+  doc.className = "ui-" + mode + " plat-" + plat;
+  window.sfpGetUiMode = function() { return doc.getAttribute("data-ui-mode") || "modern"; };
+  window.sfpSyncUiToggleButton = function() {
+    var btn = document.getElementById("ui-mode-toggle");
+    if (!btn) return;
+    btn.textContent = (window.sfpGetUiMode() === "classic") ? "Modern UI" : "Classic UI";
+  };
+  window.sfpToggleUiMode = function() {
+    var next = (window.sfpGetUiMode() === "classic") ? "modern" : "classic";
+    try { window.localStorage.setItem("sfp_ui_mode", next); } catch (e3) {}
+    doc.setAttribute("data-ui-mode", next);
+    doc.className = "ui-" + next + " plat-" + plat;
+    window.sfpSyncUiToggleButton();
+  };
+  window.sfpCopyText = function(text, label) {
+    var val = String(text == null ? "" : text);
+    function notify(ok) {
+      var msg = ok ? ("Copied " + (label || "text")) : ("Select manually: " + val);
+      if (typeof window.toast === "function") window.toast(msg, !ok);
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function" && window.isSecureContext) {
+      navigator.clipboard.writeText(val).then(function() { notify(true); }, function() { fallback(); });
+      return;
+    }
+    fallback();
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, val.length); } catch (e4) {}
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e5) { ok = false; }
+      document.body.removeChild(ta);
+      notify(ok);
+    }
+  };
+})();
+</script>
+<style>
+  /* ================= CLASSIC BASE LAYER (iOS 6-12, Android 4-8 Safe) ================= */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: #0f172a;
+    color: #e2e8f0;
+    line-height: 1.45;
+    font-size: 14px;
+  }
+  .clearfix:after { content: ""; display: table; clear: both; }
+  header {
+    background: #0b1324;
+    border-bottom: 1px solid #334155;
+    padding: 14px 20px;
+    overflow: hidden;
+  }
+  .hdr-title { float: left; margin-bottom: 6px; }
+  header h1 { margin: 0; font-size: 19px; color: #f8fafc; }
+  .hdr-sub { font-size: 12px; color: #94a3b8; margin-top: 2px; }
+  .header-actions { float: right; }
+  .header-actions .btn, .header-actions button { margin: 2px 4px 2px 0; }
+
+  .pill {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: bold;
+    background: #1e3a5f;
+    color: #7dd3fc;
+    border: 1px solid #0284c7;
+    vertical-align: middle;
+  }
+  .pill.green { background: #14532d; color: #4ade80; border-color: #22c55e; }
+  .pill.amber { background: #451a03; color: #fbbf24; border-color: #f59e0b; }
+  .pill.red { background: #450a0a; color: #f87171; border-color: #ef4444; }
+  .pill.purple { background: #3b0764; color: #c084fc; border-color: #a855f7; }
+  .pill.blue { background: #1e3a8a; color: #93c5fd; border-color: #3b82f6; }
+
+  main { max-width: 1300px; margin: 0 auto; padding: 18px 16px 40px; }
+
+  .stats { overflow: hidden; margin-bottom: 16px; }
+  .stat-card {
+    display: inline-block;
+    vertical-align: top;
+    width: 15.6%;
+    min-width: 155px;
+    margin: 0 0.8% 8px 0;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .stat-card .label { color: #94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }
+  .stat-card .value { font-size: 21px; font-weight: bold; margin-top: 4px; color: #f8fafc; }
+  .stat-card .sub { color: #94a3b8; font-size: 12px; margin-top: 2px; }
+
+  .tabs {
+    border-bottom: 1px solid #334155;
+    margin-bottom: 16px;
+    padding-bottom: 4px;
+  }
+  .tab-btn {
+    display: inline-block;
+    background: #162033;
+    color: #94a3b8;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 8px 13px;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+    margin: 0 6px 6px 0;
+  }
+  .tab-btn.active {
+    background: #0c4a6e;
+    color: #38bdf8;
+    border-color: #38bdf8;
+  }
+  .tab-count {
+    display: inline-block;
+    padding: 1px 6px;
+    margin-left: 4px;
+    border-radius: 999px;
+    background: #0f172a;
+    color: #cbd5e1;
+    font-size: 11px;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .card {
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 15px 17px;
+    margin-bottom: 16px;
+  }
+  .card-header { overflow: hidden; margin-bottom: 12px; }
+  .card-header h2 { float: left; margin: 0 8px 4px 0; font-size: 16px; color: #f8fafc; }
+  .card-header-actions { float: right; }
+  .card h2 { margin: 0; font-size: 16px; }
+
+  .split-2 { overflow: hidden; margin: 0 -6px; }
+  .split-2 > .col, .split-2 > .card {
+    display: inline-block;
+    vertical-align: top;
+    width: 48.5%;
+    min-width: 280px;
+    margin: 0 0.7% 14px;
+  }
+  .split-3 { overflow: hidden; margin: 0 -5px; }
+  .split-3 > div {
+    display: inline-block;
+    vertical-align: top;
+    width: 32%;
+    min-width: 150px;
+    margin: 0 0.6% 10px;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td {
+    text-align: left;
+    padding: 9px 9px;
+    border-bottom: 1px solid #334155;
+    vertical-align: middle;
+  }
+  th { color: #94a3b8; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }
+  .mono { font-family: Menlo, Consolas, monospace; font-size: 12px; }
+  .muted { color: #94a3b8; }
+
+  button, a.btn {
+    display: inline-block;
+    padding: 7px 12px;
+    border-radius: 7px;
+    border: 1px solid #475569;
+    background: #263349;
+    color: #e2e8f0;
+    font-size: 13px;
+    font-weight: bold;
+    cursor: pointer;
+    text-decoration: none;
+    margin: 2px 4px 2px 0;
+  }
+  button.primary, a.btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.success, a.btn.success { background: #15803d; border-color: #22c55e; color: #fff; }
+  button.warn, a.btn.warn { background: #b45309; border-color: #f59e0b; color: #fff; }
+  button.danger, a.btn.danger { background: #991b1b; border-color: #ef4444; color: #fff; }
+  button.sm, a.btn.sm { padding: 4px 9px; font-size: 12px; }
+  .btn-row { margin-top: 4px; }
+
+  label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 4px; font-weight: bold; }
+  input, select, textarea {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid #334155;
+    background: #0f172a;
+    color: #e2e8f0;
+    font-size: 13px;
+  }
+  textarea { min-height: 76px; font-family: inherit; }
+  pre.crash-pre {
+    background: #020617;
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 12px;
+    font-family: Menlo, Consolas, monospace;
+    font-size: 12px;
+    max-height: 55vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: #0f766e;
+    color: #fff;
+    padding: 11px 16px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: bold;
+    display: none;
+    z-index: 1000;
+  }
+  .toast.err { background: #b91c1c; }
+
+  .modal-backdrop {
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: #020617;
+    background: rgba(2, 6, 23, 0.82);
+    display: none;
+    padding: 20px 12px;
+    z-index: 900;
+    overflow-y: auto;
+  }
+  .modal-backdrop.open { display: block; }
+  .modal {
+    background: #1e293b;
+    border: 1px solid #475569;
+    border-radius: 12px;
+    width: 100%;
+    max-width: 640px;
+    margin: 30px auto;
+    padding: 20px;
+  }
+  .modal.wide { max-width: 860px; }
+  .modal h3 { margin: 0 0 14px; font-size: 17px; color: #f8fafc; }
+  .preset-bar { margin-bottom: 12px; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .empty { text-align: center; padding: 24px; color: #94a3b8; }
+  .toolbar { overflow: hidden; margin-bottom: 12px; }
+  .toolbar-item { display: inline-block; vertical-align: middle; margin: 0 8px 6px 0; min-width: 170px; }
+  .toolbar-check { display: inline-block; vertical-align: middle; margin: 0 8px 6px 0; font-size: 12px; color: #cbd5e1; cursor: pointer; font-weight: bold; }
+  .pill.slate { background: #1e293b; color: #cbd5e1; border-color: #475569; }
+  .action-row { white-space: nowrap; }
+  .tr-click { cursor: pointer; }
+  .sku-results { max-height: 170px; overflow-y: auto; border: 1px solid #334155; border-radius: 7px; background: #0f172a; margin-top: 6px; display: none; }
+  .sku-opt { padding: 7px 10px; border-bottom: 1px solid #1e293b; cursor: pointer; font-size: 12px; }
+  .sku-opt:hover { background: #1e3a5f; }
+
+  @media (max-width: 760px) {
+    .stat-card { width: 48%; }
+    .split-2 > .col, .split-2 > .card, .split-3 > div { width: 100%; margin: 0 0 12px 0; }
+    .hdr-title, .header-actions, .card-header h2, .card-header-actions { float: none; }
+  }
+
+  /* ================= MODERN ENHANCEMENT LAYER ================= */
+  .ui-modern body {
+    background: radial-gradient(circle at top right, #0c2647 0%, #090e1a 46%, #050811 100%);
+  }
+  .ui-modern header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(9, 15, 29, 0.88);
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .ui-modern .hdr-title, .ui-modern .header-actions { float: none; margin: 0; }
+  .ui-modern .header-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ui-modern .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+    gap: 12px;
+  }
+  .ui-modern .stat-card {
+    width: auto; min-width: 0; margin: 0;
+    background: rgba(24, 35, 56, 0.9);
+    border-top: 2px solid #38bdf8;
+    box-shadow: 0 8px 20px rgba(2, 6, 23, 0.3);
+  }
+  .ui-modern .stat-card .value { font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ui-modern .stat-card .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ui-modern .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .ui-modern .toolbar-item { margin: 0; flex: 1 1 180px; }
+  .ui-modern .toolbar-item.narrow { flex: 0 0 155px; min-width: 135px; }
+  .ui-modern .toolbar-check { margin: 0; display: flex; align-items: center; gap: 6px; }
+  .ui-modern .stat-card.accent-green { border-top-color: #22c55e; }
+  .ui-modern .stat-card.accent-amber { border-top-color: #f59e0b; }
+  .ui-modern .stat-card.accent-red { border-top-color: #ef4444; }
+  .ui-modern .stat-card.accent-purple { border-top-color: #a855f7; }
+  .ui-modern .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid #334155;
+    padding-bottom: 10px;
+  }
+  .ui-modern .tab-btn { margin: 0; transition: all 0.14s ease; }
+  .ui-modern .card {
+    background: rgba(24, 35, 56, 0.88);
+    border-radius: 13px;
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.35);
+  }
+  .ui-modern .card-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .ui-modern .card-header h2, .ui-modern .card-header-actions { float: none; margin: 0; }
+  .ui-modern .split-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 14px;
+    margin: 0;
+  }
+  .ui-modern .split-2 > .col, .ui-modern .split-2 > .card { width: auto; min-width: 0; margin: 0; }
+  .ui-modern .split-3 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin: 0;
+  }
+  .ui-modern .split-3 > div { width: auto; min-width: 0; margin: 0; }
+  .ui-modern tr:hover td { background: rgba(255, 255, 255, 0.03); }
+  .ui-modern button, .ui-modern a.btn { transition: filter 0.12s ease, transform 0.12s ease; }
+  .ui-modern button:hover, .ui-modern a.btn:hover { filter: brightness(1.14); transform: translateY(-1px); }
+  .ui-modern .modal-backdrop.open {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .ui-modern .modal { margin: 0; max-height: 90vh; overflow-y: auto; box-shadow: 0 24px 48px rgba(0,0,0,0.55); }
+</style>
+</head>
+<body>
+<header class="clearfix">
+  <div class="hdr-title">
+    <h1>Sims FreePlay Private Server <span class="pill green" id="hdr-mode">LIVE</span> <span class="pill blue" id="hdr-db-pill">-</span></h1>
+    <div class="hdr-sub">iOS v5.26.1 &amp; Android v119 Control Center (<span id="hdr-ui-badge">adaptive</span>)</div>
+  </div>
+  <div class="header-actions">
+    <a class="btn primary" href="/vpn">VPN Portal</a>
+    <a class="btn" href="/community">Community Hub</a>
+    <a class="btn" href="/tweak">Device Setup</a>
+    <a class="btn" href="/tweak/sfp-private-core.deb" id="hdr-deb-btn">Core .deb</a>
+    <a class="btn" href="/tweak/sfp-private-addons.deb" id="hdr-addons-btn">Addons .deb</a>
+    <a class="btn success" href="/tweak/sfp-v119-private.apk" id="hdr-apk-btn" style="display:none">Android APK</a>
+    <button type="button" id="ui-mode-toggle" onclick="sfpToggleUiMode()">Classic UI</button>
+    <button type="button" class="danger" id="hdr-logout-btn" style="display:none" onclick="signOutAdmin()">Sign Out</button>
+    <button type="button" onclick="refreshAll()">Refresh</button>
+  </div>
+</header>
+
+<main>
+  <section class="stats">
+    <div class="stat-card">
+      <div class="label">Players</div>
+      <div class="value" id="stat-members">-</div>
+      <div class="sub" id="stat-synergy">Synergy rows: -</div>
+    </div>
+    <div class="stat-card accent-amber">
+      <div class="label">Pending Gifts</div>
+      <div class="value" id="stat-gifts">-</div>
+      <div class="sub">Delivered on next sync</div>
+    </div>
+    <div class="stat-card accent-green">
+      <div class="label">Cloud Saves</div>
+      <div class="value" id="stat-saves">-</div>
+      <div class="sub">SubSync 10508 / 10509</div>
+    </div>
+    <div class="stat-card accent-red">
+      <div class="label">Crash Logs</div>
+      <div class="value" id="stat-crashes">0</div>
+      <div class="sub">iOS &amp; Android uploads</div>
+    </div>
+    <div class="stat-card accent-purple">
+      <div class="label">Server Clock (UTC)</div>
+      <div class="value" style="font-size:15px" id="stat-clock">-</div>
+      <div class="sub" id="stat-clock-mode">-</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">World Weather</div>
+      <div class="value" style="font-size:15px" id="stat-weather">-</div>
+      <div class="sub" id="stat-weather-sub">Server sync</div>
+    </div>
+    <div class="stat-card">
+      <div class="label">Requests Logged</div>
+      <div class="value" id="stat-reqs">-</div>
+      <div class="sub">Manifest v<span id="stat-manifest">400</span> (<span id="stat-push-id">push -</span>)</div>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button type="button" class="tab-btn active" data-tab="users">Players &amp; Devices</button>
+    <button type="button" class="tab-btn" data-tab="accounts">Private Login &amp; Store</button>
+    <button type="button" class="tab-btn" data-tab="gifts">Gifts &amp; Popups</button>
+    <button type="button" class="tab-btn" data-tab="saves">Cloud Saves</button>
+    <button type="button" class="tab-btn" data-tab="crashes">Crash Logs <span class="tab-count" id="badge-crashes">0</span></button>
+    <button type="button" class="tab-btn" data-tab="server">Server &amp; Assets</button>
+    <button type="button" class="tab-btn" data-tab="tweaks">Private Edition</button>
+    <button type="button" class="tab-btn" data-tab="community">Community &amp; Events</button>
+    <button type="button" class="tab-btn" data-tab="traffic">Live Traffic</button>
+    <button type="button" class="tab-btn" data-tab="dev">Dev Lab</button>
+  </nav>
+
+  <!-- USERS TAB -->
+  <section class="tab-panel active" id="tab-users">
+    <div class="card">
+      <div class="card-header">
+        <h2>Registered Players (<span id="users-count-lbl">0</span>)</h2>
+        <div class="card-header-actions">
+          <button type="button" class="success" onclick="openGiftModal(null)">Broadcast Gift to All</button>
+          <button type="button" class="primary" onclick="openMsgModal(null)">Send Native Popup</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-item">
+          <input id="user-search" placeholder="Search member ID, nickname, device, notes..." oninput="renderUsers()" />
+        </div>
+        <div class="toolbar-item narrow">
+          <select id="user-plat-filter" onchange="renderUsers()">
+            <option value="all">All Platforms</option>
+            <option value="online">Online Only (&le;3m)</option>
+            <option value="ios">iOS Clients</option>
+            <option value="android">Android Clients</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Member ID</th>
+              <th>Nickname / Notes</th>
+              <th>Device &amp; OS</th>
+              <th>Pending Gifts</th>
+              <th>Saves</th>
+              <th>Last Seen</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="members-tbody"><tr><td colspan="7" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Synergy Devices</h2>
+        <div class="card-header-actions"><span class="muted" style="font-size:12px">EA Nimble hardware &amp; anonymous UID records</span></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Device Key</th>
+              <th>EA hwId</th>
+              <th>EA Device ID</th>
+              <th>Anon UID</th>
+              <th>Last Seen</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="synergy-tbody"><tr><td colspan="6" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PRIVATE ACCOUNTS & PLAYTIME STORE TAB -->
+  <section class="tab-panel" id="tab-accounts">
+    <div class="card">
+      <div class="card-header">
+        <h2>Private Server Accounts (Replaces Game Center)</h2>
+        <div class="card-header-actions">
+          <a class="btn sm" href="/tweak/sfp-private-core.deb">Core .deb</a>
+          <a class="btn sm" href="/tweak/sfp-private-addons.deb">Addons .deb</a>
+          <a class="btn sm success" href="/tweak/sfp-v119-private.apk" id="acct-apk-btn" style="display:none">Android APK</a>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Account / GC ID</th>
+              <th>Username &amp; Display</th>
+              <th>Linked Member</th>
+              <th>Playtime</th>
+              <th>Playtime Points (PT)</th>
+              <th>Role</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="accounts-tbody"><tr><td colspan="7" class="empty">No private accounts registered yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="split-2">
+      <div class="card">
+        <h2>Playtime Economy Rates</h2>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Players earn Playtime Points automatically while playing in town and spend them in the in-game Store.
+        </p>
+        <div class="split-3" style="margin-bottom:12px">
+          <div><label>PT Earned / Min</label><input type="number" min="0" id="pt-per-min" value="10" /></div>
+          <div><label>PT per $1 Tier</label><input type="number" min="1" id="pt-per-usd" value="50" /></div>
+          <div><label>Starter Bonus PT</label><input type="number" min="0" id="pt-starter" value="250" /></div>
+        </div>
+        <button type="button" class="primary" onclick="savePlaytimeConfig()">Save Economy Rates</button>
+      </div>
+
+      <div class="card">
+        <h2>Custom Store SKU Price Override</h2>
+        <div style="margin:8px 0">
+          <label for="ov-catalog-q">Search Store Catalog (pick SKU)</label>
+          <input id="ov-catalog-q" placeholder="Search 423+ SKUs by title or product ID..." oninput="debouncedCatalogSearch()" onfocus="debouncedCatalogSearch()" />
+          <div class="sku-results" id="ov-catalog-results"></div>
+        </div>
+        <div class="split-3" style="margin-bottom:10px">
+          <div><label>SKU (e.g. com.ea.mtx.844998)</label><input id="ov-sku" placeholder="com.ea.mtx.844998" /></div>
+          <div><label>Price (PT, 0 = FREE)</label><input type="number" min="0" id="ov-pts" value="100" /></div>
+          <div><label>Title (optional)</label><input id="ov-title" placeholder="Simoleons Pack 1" /></div>
+        </div>
+        <button type="button" class="success" onclick="saveStoreOverride()">Save SKU Override</button>
+        <div id="overrides-list" style="margin-top:10px;font-size:12px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Playtime Store Purchases (SubSync 89 Verified)</h2>
+        <div class="card-header-actions">
+          <input id="purchase-search" style="min-width:220px" placeholder="Filter by player, SKU, title..." oninput="renderPurchases()" />
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>TX #</th>
+              <th>Account</th>
+              <th>Product SKU / Title</th>
+              <th>Cost</th>
+              <th>Status</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="purchases-tbody"><tr><td colspan="6" class="empty">No Playtime Store purchases yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Party Boat Leaderboard (SubSync 10499)</h2>
+        <div class="card-header-actions"><span class="muted" style="font-size:12px">Town values synced when visiting the Party Boat</span></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Rank</th>
+              <th>Town / Account</th>
+              <th>Member ID</th>
+              <th>Town Value</th>
+              <th>Stats</th>
+              <th>Last Synced</th>
+            </tr>
+          </thead>
+          <tbody id="leaderboard-tbody"><tr><td colspan="6" class="empty">No Party Boat leaderboard entries yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- GIFTS & POPUPS TAB -->
+  <section class="tab-panel" id="tab-gifts">
+    <div class="card">
+      <div class="card-header">
+        <h2>Quick Send / Broadcast Gift</h2>
+        <div class="card-header-actions"><span class="muted" style="font-size:12px">Queue rewards directly without leaving this tab</span></div>
+      </div>
+      <div class="preset-bar">
+        <button type="button" class="sm" onclick="fillQuickGift(100000, 0, 0, 0)">+100K &sect;</button>
+        <button type="button" class="sm" onclick="fillQuickGift(0, 500, 0, 0)">+500 LP</button>
+        <button type="button" class="sm" onclick="fillQuickGift(0, 0, 500, 0)">+500 SP</button>
+        <button type="button" class="sm" onclick="fillQuickGift(0, 0, 0, 1000)">+1000 VIP</button>
+        <button type="button" class="sm" onclick="fillQuickGift(0, 0, 0, 0)">Clear</button>
+      </div>
+      <div class="split-3" style="margin-bottom:10px">
+        <div>
+          <label for="qg-target">Target Player</label>
+          <select id="qg-target"><option value="">Broadcast to ALL Players</option></select>
+        </div>
+        <div><label for="qg-simoleons">Simoleons (&sect;)</label><input type="number" min="0" id="qg-simoleons" value="100000" /></div>
+        <div><label for="qg-lp">Lifestyle Points (LP)</label><input type="number" min="0" id="qg-lp" value="50" /></div>
+        <div><label for="qg-sp">Social Points (SP)</label><input type="number" min="0" id="qg-sp" value="25" /></div>
+        <div><label for="qg-vip">VIP Points</label><input type="number" min="0" id="qg-vip" value="0" /></div>
+        <div><label for="qg-title">Popup Title</label><input id="qg-title" value="Private Server Gift" /></div>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-item"><input id="qg-message" value="Enjoy your Simoleons and points!" placeholder="Popup message..." /></div>
+        <div><button type="button" class="success" onclick="submitQuickGift()">Queue Gift Now</button></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Ad-Hoc Gift Queue (SubSync 10480 / 10481)</h2>
+        <div class="card-header-actions"><span class="muted" style="font-size:12px">Auto-delivered on launch, resume, or sync</span></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Member</th>
+              <th>Rewards</th>
+              <th>Popup Title &amp; Message</th>
+              <th>Status</th>
+              <th>Created</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="gifts-tbody"><tr><td colspan="7" class="empty">No gifts yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>In-Game Native Popups (iOS &amp; Android)</h2>
+        <div class="card-header-actions"><button type="button" class="primary sm" onclick="openMsgModal(null)">New Native Popup</button></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Target</th>
+              <th>Title</th>
+              <th>Message Preview</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="messages-tbody"><tr><td colspan="6" class="empty">No native popups queued.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- CLOUD SAVES TAB -->
+  <section class="tab-panel" id="tab-saves">
+    <div class="card">
+      <div class="card-header">
+        <h2>Cloud Saves</h2>
+        <div class="card-header-actions">
+          <select id="save-member-filter" style="width:auto;min-width:190px;display:inline-block" onchange="renderSaves()">
+            <option value="">All Players</option>
+          </select>
+          <button type="button" class="sm" id="save-filter-clear" onclick="clearSaveFilter()" style="display:none">Clear Filter</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Save ID</th>
+              <th>Member</th>
+              <th>Slot</th>
+              <th>Device / Town Stats</th>
+              <th>Size / Snapshots</th>
+              <th>Updated</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="saves-tbody"><tr><td colspan="7" class="empty">No cloud saves uploaded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- CRASH LOGS TAB -->
+  <section class="tab-panel" id="tab-crashes">
+    <div class="card">
+      <div class="card-header">
+        <h2>Auto-Submitted Crash Reports (iOS &amp; Android)</h2>
+        <div class="card-header-actions">
+          <button type="button" class="sm primary" onclick="loadCrashes()">Reload Crash Logs</button>
+          <button type="button" class="sm danger" onclick="cleanDatabase(true)">Clear All Crashes</button>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin:0 0 12px">
+        Whenever an iOS or Android client reports a crash on launch or runtime, fatal logs are saved to <code>data/crashes/</code>.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Crash ID</th>
+              <th>Size</th>
+              <th>Preview</th>
+              <th>Received</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="crashes-tbody"><tr><td colspan="5" class="empty">No crash reports uploaded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Performance &amp; Lag Logs (<span id="perf-logs-count">0</span>)</h2>
+        <div class="card-header-actions">
+          <button type="button" class="sm primary" onclick="loadPerfLogs()">Reload Perf Logs</button>
+          <button type="button" class="sm danger" onclick="clearPerfLogs()">Clear Perf Logs</button>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin:0 0 12px">
+        Always-on iOS profiler sends frame timing percentiles (p95/p99/max), CPU work vs GPU present split, GL draw calls, texture uploads, and main-thread stalls to <code>data/perf_logs/</code>.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time &amp; Trigger</th>
+              <th>Device / User</th>
+              <th>FPS &amp; P95/P99/Max</th>
+              <th>CPU Work vs GPU</th>
+              <th>RAM / CPU</th>
+              <th>Hitches / Stalls</th>
+              <th>Auto-Diagnosis</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="perf-logs-tbody"><tr><td colspan="8" class="empty">No performance logs uploaded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- SERVER & ASSETS TAB -->
+  <section class="tab-panel" id="tab-server">
+    <div class="split-2">
+      <div class="card">
+        <h2>Server Clock Control</h2>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Shift or freeze the server clock returned by <code>/time</code> and <code>SubSyncGetTime</code>.
+        </p>
+        <div class="btn-row" style="margin-bottom:12px">
+          <button type="button" class="primary sm" onclick="setClock({unfreeze:true, time_offset_seconds:0})">Real Time</button>
+          <button type="button" class="warn sm" onclick="setClock({frozen_unix_time:1482000000})">Freeze Dec 2016 (5.26.1 Release)</button>
+          <button type="button" class="sm" onclick="shiftClock(3600)">+1 Hour</button>
+          <button type="button" class="sm" onclick="shiftClock(86400)">+1 Day</button>
+        </div>
+        <div class="split-2">
+          <div class="col">
+            <label for="custom-dt">Freeze at Custom UTC Date/Time</label>
+            <input type="datetime-local" id="custom-dt" />
+          </div>
+          <div class="col" style="padding-top:20px">
+            <button type="button" class="primary" onclick="freezeCustomDt()">Apply Custom Freeze</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Synergy Upgrade Mode</h2>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Controls <code>appUpgrade</code> in <code>getDirectionByBundle</code>. Keep on <b>0 (Disabled)</b> to play v5.26.1.
+        </p>
+        <div class="split-2">
+          <div class="col">
+            <label for="cfg-upgrade">appUpgrade Mode</label>
+            <select id="cfg-upgrade">
+              <option value="0">0 — Bypass force-update (Recommended)</option>
+              <option value="1">1 — Optional update prompt</option>
+              <option value="2">2 — Force update block</option>
+            </select>
+          </div>
+          <div class="col" style="padding-top:20px">
+            <button type="button" class="primary" onclick="saveServerConfig()">Save Config</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Database Maintenance &amp; Rolling Backups</h2>
+        <div class="card-header-actions">
+          <span class="pill blue" id="srv-db-backend">-</span>
+          <span class="mono muted" id="db-size-lbl">-</span>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Purges traffic logs and orphaned rows while preserving all player accounts, cloud saves, and settings, or creates/downloads full database + cloud save <code>.zip</code> backups. Automated rolling backups run every 6 hours.
+      </p>
+      <div id="health-metrics-lbl" class="mono muted" style="font-size:12px;margin-top:8px">Loading server health metrics...</div>
+      <div class="btn-row" style="margin-top:10px">
+        <a class="btn primary sm" href="/admin/backup/download">Download Full Backup (.zip)</a>
+        <button type="button" class="success sm" onclick="createRollingBackupNow()">Create Backup Now</button>
+        <button type="button" class="warn sm" onclick="cleanDatabase(false)">Clean &amp; Vacuum DB</button>
+        <button type="button" class="danger sm" onclick="cleanDatabase(true)">Clean DB + Crash Logs</button>
+      </div>
+      <div id="rolling-backups-list" style="margin-top:12px;font-size:12px">
+        <span class="muted">Loading rolling backups...</span>
+      </div>
+    </div>
+
+    <div class="split-2">
+      <div class="card">
+        <div class="card-header">
+          <h2>Admin Master Security</h2>
+          <div class="card-header-actions">
+            <span class="pill" id="auth-status-pill">-</span>
+          </div>
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Locks <code>/admin</code> behind a stealth portal URL (unauthenticated visitors receive <code>404 Not Found</code>) + PBKDF2-HMAC-SHA256 base64 password verification.
+        </p>
+        <div class="split-2" style="margin-top:10px">
+          <div class="col">
+            <label for="sec-portal-path">Stealth Portal Path</label>
+            <input type="text" id="sec-portal-path" placeholder="/_sfp_master" />
+          </div>
+          <div class="col" style="padding-top:20px">
+            <button type="button" class="primary" onclick="savePortalPath()">Update Portal Path</button>
+          </div>
+        </div>
+        <div class="split-2" style="margin-top:10px">
+          <div class="col">
+            <label for="sec-cur-pass">Current Master Password</label>
+            <input type="password" id="sec-cur-pass" placeholder="Required if Auth ON" />
+          </div>
+          <div class="col">
+            <label for="sec-new-pass">New Master Password (8+ chars)</label>
+            <input type="password" id="sec-new-pass" placeholder="Enter new password" />
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button type="button" class="warn sm" onclick="changeAdminPassword()">Set / Rotate Master Password</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Plugin Registry (iOS Dynamic Plugins)</h2>
+          <div class="card-header-actions">
+            <button type="button" class="sm primary" onclick="rescanPluginsNow()">Rescan Plugins</button>
+          </div>
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Hot-plugged dynamic <code>.deb</code> plugins in <code>data/plugins/</code>. Toggle availability or restrict by account role (<code>player</code>, <code>dev</code>, <code>admin</code>).
+        </p>
+        <div id="plugins-list-wrap" style="margin-top:10px;font-size:12px">
+          <span class="muted">Loading plugin registry...</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Client Distribution (Modded IPA, iOS Tweak &amp; Android APK)</h2>
+        <div class="card-header-actions">
+          <a class="btn sm ghost" href="/tweak">Open Device Setup Page</a>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Install the standalone <b>Modded Private Edition IPA</b> (AppSync Unified / jailbroken), the modular <b>iOS 8.0+ Cydia Substrate .deb</b> pair (Core + Addons), or the signed <b>Android v119 Private APK</b>:
+      </p>
+      <div style="margin-top:8px;font-size:12px">
+        Modded IPA: <span class="pill" id="dist-ipa-badge">-</span>
+        &nbsp; Lite IPA: <span class="pill" id="dist-lite-ipa-badge">-</span>
+        &nbsp; Core .deb: <span class="pill" id="dist-core-deb-badge">-</span>
+        &nbsp; Addons .deb: <span class="pill" id="dist-addons-deb-badge">-</span>
+        &nbsp; Android APK: <span class="pill" id="dist-apk-badge">-</span>
+        &nbsp; Base SBINs: <span class="pill" id="dist-sbins-badge">-</span>
+      </div>
+      <div class="btn-row" style="margin-top:10px">
+        <a class="btn primary sm" href="/tweak/sfp-private-core.deb" id="dist-core-deb-btn">Download Core .deb (iOS 8+)</a>
+        <a class="btn success sm" href="/tweak/sfp-private-addons.deb" id="dist-addons-deb-btn">Download Addons .deb (Weather / 60FPS / Dev Lab)</a>
+        <a class="btn ghost sm" href="/tweak/sfp-private-5261-lite.ipa" id="dist-lite-ipa-btn">Download Lite IPA (Stripped)</a>
+        <a class="btn ghost sm" href="/tweak/sfp-private-5261.ipa">Download Full Modded IPA (v5.26.1)</a>
+        <a class="btn success sm" href="/tweak/sfp-v119-private.apk" id="dist-apk-btn">Download Android APK (v119)</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Android v119 Live CDN (<code>assets/sfp-live/</code>)</h2>
+        <div class="card-header-actions">
+          <button type="button" class="sm primary" onclick="refreshArchitectHomes()">Refresh Architect Homes</button>
+          <a class="btn sm" href="/sfp/live/manifest_1190" target="_blank">manifest_1190</a>
+          <a class="btn sm" href="/sfp/live/manifest_architect_homes" target="_blank">manifest_architect_homes</a>
+        </div>
+      </div>
+      <div style="font-size:12px">
+        Architect Homes Rounds: <span class="pill" id="cdn-arch-badge">-</span>
+        &nbsp; Weather DataPush (manifest_1190): <span class="pill" id="cdn-ww-badge">-</span>
+      </div>
+      <div id="arch-rounds-list" class="muted" style="font-size:12px;margin-top:8px">Loading Architect Homes rounds...</div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Stock v5.26.1 DLC Asset Packs (<span class="mono" id="assets-dir-lbl">assets/fm-0036</span>)</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Pack Filename</th>
+              <th>Asset List</th>
+              <th>Description</th>
+              <th>Size</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="packs-tbody"><tr><td colspan="5" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- PRIVATE EDITION STUDIO TAB -->
+  <section class="tab-panel" id="tab-tweaks">
+    <div class="card">
+      <div class="card-header">
+        <h2>Server-Wide Weather Control (All Connected Clients)</h2>
+        <div class="card-header-actions">
+          <span class="mono muted" id="ww-status-lbl">Loading...</span>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Syncs weather across iOS (real-time Run Loop dispatch every 30s/foreground/heartbeat) and Android v119 (automatic <code>manifest_1190</code> DataPush <code>weather_overrides.sb</code>).
+      </p>
+      <div style="margin-top:10px">
+        <label style="display:inline-block;cursor:pointer;font-weight:bold">
+          <input type="checkbox" id="ww-enabled" style="width:auto;vertical-align:middle" onchange="saveWorldWeather()" />
+          Enable Server-Wide Weather Sync (overrides local device weather)
+        </label>
+      </div>
+      <div class="split-2" style="margin-top:12px">
+        <div class="col">
+          <label for="ww-weather">Server Weather Condition</label>
+          <select id="ww-weather" onchange="saveWorldWeather(true)">
+            <option value="sunny">Sunny / Clear</option>
+            <option value="snow">Winter Snow</option>
+            <option value="snow_xmas">Christmas Snowfall</option>
+            <option value="stormy">Thunderstorm</option>
+            <option value="auto">Automatic (Game Default)</option>
+          </select>
+          <div class="btn-row" style="margin-top:8px">
+            <button type="button" class="ghost sm" id="ww-btn-sunny" onclick="pickWorldWeather('sunny')">Sunny</button>
+            <button type="button" class="ghost sm" id="ww-btn-snow" onclick="pickWorldWeather('snow')">Snow</button>
+            <button type="button" class="ghost sm" id="ww-btn-snow_xmas" onclick="pickWorldWeather('snow_xmas')">Xmas Snow</button>
+            <button type="button" class="ghost sm" id="ww-btn-stormy" onclick="pickWorldWeather('stormy')">Storm</button>
+            <button type="button" class="ghost sm" id="ww-btn-auto" onclick="pickWorldWeather('auto')">Auto</button>
+          </div>
+        </div>
+        <div class="col">
+          <label for="ww-tod">Server Time of Day</label>
+          <select id="ww-tod" onchange="saveWorldWeather(true)">
+            <option value="daynight">Day / Night Cycle</option>
+            <option value="day">Always Day</option>
+            <option value="night">Always Night</option>
+            <option value="auto">Automatic (Game Default)</option>
+          </select>
+          <div class="btn-row" style="margin-top:8px">
+            <button type="button" class="ghost sm" id="ww-tod-daynight" onclick="pickWorldTod('daynight')">Cycle</button>
+            <button type="button" class="ghost sm" id="ww-tod-day" onclick="pickWorldTod('day')">Day</button>
+            <button type="button" class="ghost sm" id="ww-tod-night" onclick="pickWorldTod('night')">Night</button>
+            <button type="button" class="ghost sm" id="ww-tod-auto" onclick="pickWorldTod('auto')">Auto</button>
+          </div>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:12px">
+        <button type="button" class="primary sm" onclick="saveWorldWeather(true)">Push Live Weather Now</button>
+        <button type="button" class="warn sm" onclick="saveWorldWeather(false)">Turn Off Server Weather</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Auto Weather Scheduler &amp; Daily Login Streaks</h2>
+        <div class="card-header-actions">
+          <span class="mono muted" id="ws-status-lbl">Loading...</span>
+        </div>
+      </div>
+      <div class="split-2" style="margin-top:6px">
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer;font-weight:bold;margin-bottom:8px">
+            <input type="checkbox" id="ws-enabled" style="width:auto;vertical-align:middle" />
+            Enable Automatic Weather Rotation
+          </label>
+          <label for="ws-mode">Scheduler Mode</label>
+          <select id="ws-mode">
+            <option value="manual">Manual Only (No auto-rotate)</option>
+            <option value="cycle">Playlist Cycle (Sunny -> Xmas Snow -> Storm -> Night)</option>
+            <option value="realistic">Realistic UTC Clock Weather</option>
+          </select>
+        </div>
+        <div class="col">
+          <label for="ws-interval">Rotation Interval (minutes, 5&ndash;1440)</label>
+          <input type="number" id="ws-interval" min="5" max="1440" step="5" value="60" />
+          <div class="btn-row" style="margin-top:10px">
+            <button type="button" class="primary sm" onclick="saveWeatherSchedule()">Save Schedule</button>
+            <button type="button" class="success sm" onclick="advanceWeatherSchedule()">Rotate Weather Now</button>
+          </div>
+        </div>
+      </div>
+      <h3 style="margin:14px 0 8px;font-size:14px;color:#cbd5e1">7-Day Daily Login Streak Overview (<span id="daily-utc-lbl" class="mono muted">-</span>)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th>Member ID</th>
+              <th>Streak</th>
+              <th>Total Claims</th>
+              <th>Today Status</th>
+              <th>Last Claim (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="daily-streaks-tbody"><tr><td colspan="6" class="empty">Loading daily login streaks...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Private Edition Studio (v5.26.1 Engine &amp; DataPush)</h2>
+        <div class="card-header-actions">
+          <span class="mono muted" id="tweaks-status-lbl">Loading...</span>
+        </div>
+      </div>
+      <p class="muted" style="font-size:12px;margin-top:6px">
+        Re-optimizes 12 core <code>.sb</code> databases (<code>tweaks</code>, <code>actions</code>, <code>buildable_lots</code>, <code>motives</code>, <code>aging</code>,
+        <code>careers</code>, <code>killswitch</code>, <code>vip</code>, <code>construction_pricing</code>, Specials Store) + ENG_US loading tips inside
+        <code>datapush_dlc_events.txt</code> and bumps <code>manifest_400</code>. Relaunch the game to apply.
+      </p>
+      <div class="btn-row" style="margin-top:12px">
+        <button type="button" class="ghost" onclick="loadPresetTweaks('classic')">Classic Stock</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('fast_fun')">Private Edition</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('sandbox')">Creative Sandbox</button>
+        <button type="button" class="ghost" onclick="loadPresetTweaks('hardcore')">Hardcore Retro</button>
+      </div>
+      <input type="hidden" id="tw-preset" value="fast_fun" />
+      <div class="split-2" style="margin-top:14px">
+        <div class="col">
+          <label for="tw-action-scale">Sim Action Duration Scale (0.05x &ndash; 2.0x)</label>
+          <input type="number" id="tw-action-scale" min="0.05" max="2.0" step="0.05" value="0.35" />
+        </div>
+        <div class="col">
+          <label for="tw-build-scale">Building &amp; Lot Timer Scale (0.02x &ndash; 2.0x)</label>
+          <input type="number" id="tw-build-scale" min="0.02" max="2.0" step="0.05" value="0.15" />
+        </div>
+        <div class="col">
+          <label for="tw-motive-scale">Motive Decay Rate Scale (0 = Frozen, 1 = Stock)</label>
+          <input type="number" id="tw-motive-scale" min="0" max="2.0" step="0.05" value="0.35" />
+        </div>
+        <div class="col">
+          <label for="tw-career-mult">Career Pay &amp; XP Multiplier (0.5x &ndash; 5.0x)</label>
+          <input type="number" id="tw-career-mult" min="0.5" max="5.0" step="0.25" value="2.0" />
+        </div>
+        <div class="col">
+          <label for="tw-baby">Baby Pregnancy Duration (seconds)</label>
+          <input type="number" id="tw-baby" min="10" max="604800" step="10" value="900" />
+        </div>
+        <div class="col">
+          <label for="tw-egg">Egg Incubation Duration (seconds)</label>
+          <input type="number" id="tw-egg" min="10" max="604800" step="10" value="900" />
+        </div>
+        <div class="col">
+          <label for="tw-xp">Action XP Multiplier (0.5x &ndash; 10x)</label>
+          <input type="number" id="tw-xp" min="0.5" max="10" step="0.25" value="2.0" />
+        </div>
+        <div class="col">
+          <label for="tw-daily">Daily Town Value Reward Fraction (0.02 = 2%)</label>
+          <input type="number" id="tw-daily" min="0.001" max="0.25" step="0.005" value="0.02" />
+        </div>
+        <div class="col">
+          <label for="tw-cupcake">Cupcake Inspire LP Cost (0 &ndash; 20)</label>
+          <input type="number" id="tw-cupcake" min="0" max="20" step="1" value="1" />
+        </div>
+        <div class="col">
+          <label for="tw-speed">Sim Walk/Run Speed Multiplier (0.5x &ndash; 3.0x)</label>
+          <input type="number" id="tw-speed" min="0.5" max="3" step="0.1" value="1.3" />
+        </div>
+        <div class="col">
+          <label for="tw-refund">Remodel / Sell Refund % (10 &ndash; 100)</label>
+          <input type="number" id="tw-refund" min="10" max="100" step="5" value="100" />
+        </div>
+        <div class="col">
+          <label for="tw-vip">VIP Threshold Scale (0.01x &ndash; 2.0x; lower = faster VIP)</label>
+          <input type="number" id="tw-vip" min="0.01" max="2" step="0.05" value="0.15" />
+        </div>
+      </div>
+      <div class="split-2" style="margin-top:12px">
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-debloat" style="width:auto;vertical-align:middle" checked="checked" />
+            Strip Ads, Crashlytics &amp; Telemetry Killswitches
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-free-age" style="width:auto;vertical-align:middle" checked="checked" />
+            Free Age Control (0 LP Reset/Advance)
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-vip-drops" style="width:auto;vertical-align:middle" checked="checked" />
+            Always Double Profession Resource Drops
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-zero-qc" style="width:auto;vertical-align:middle" />
+            0 LP Instant Quick-Complete Actions
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-camera" style="width:auto;vertical-align:middle" checked="checked" />
+            Unlock Extra Camera Zoom &amp; Pitch Range
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-specials" style="width:auto;vertical-align:middle" checked="checked" />
+            Unlock Specials Tab Online Store Bundles
+          </label>
+        </div>
+        <div class="col">
+          <label style="display:inline-block;cursor:pointer">
+            <input type="checkbox" id="tw-branding" style="width:auto;vertical-align:middle" checked="checked" />
+            Private Edition Custom Loading Tips
+          </label>
+        </div>
+      </div>
+      <div class="btn-row" style="margin-top:14px">
+        <button type="button" class="primary" id="tw-apply-btn" onclick="applyGameTweaks()">Apply &amp; Rebuild manifest_400</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>v119 iOS Decrypted IPA Exports</h2>
+        <div class="card-header-actions">
+          <button type="button" class="sm" onclick="loadV119Exports()">Refresh Catalog</button>
+        </div>
+      </div>
+      <div id="v119-exp-stats" class="muted" style="font-size:12.5px;margin-top:6px">Loading v119 export catalog...</div>
+      <div class="split-2" style="margin-top:12px">
+        <div class="col">
+          <label for="v119-music-sel">Stream 39 New v119 Soundtrack Tracks</label>
+          <select id="v119-music-sel" onchange="previewV119Track()"></select>
+          <audio id="v119-audio-player" controls="controls" style="width:100%;margin-top:8px"></audio>
+        </div>
+        <div class="col">
+          <label>Top Compatible v119 Architect Houses (912 Total)</label>
+          <div class="table-wrap" style="max-height:220px;overflow-y:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Template</th>
+                  <th>Rooms / Flr</th>
+                  <th>Objects</th>
+                  <th>Compat</th>
+                </tr>
+              </thead>
+              <tbody id="v119-houses-tbody"><tr><td colspan="4" class="empty">Loading blueprints...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRAFFIC TAB -->
+  <section class="tab-panel" id="tab-traffic">
+    <div class="card">
+      <div class="card-header">
+        <h2>Recent Traffic Log (<span id="traffic-count-lbl">0</span>)</h2>
+        <div class="card-header-actions">
+          <label style="display:inline-block;margin:0 8px 0 0;cursor:pointer">
+            <input type="checkbox" id="auto-refresh" style="width:auto;vertical-align:middle" /> Auto-refresh (3s)
+          </label>
+          <button type="button" class="warn sm" onclick="cleanDatabase(false)">Clear Log &amp; Vacuum</button>
+          <button type="button" class="sm" onclick="loadTraffic()">Reload</button>
+        </div>
+      </div>
+      <div class="toolbar">
+        <div class="toolbar-item">
+          <input id="traffic-search" placeholder="Filter by path, host, method, or note..." oninput="renderTraffic()" />
+        </div>
+        <div class="toolbar-item narrow">
+          <select id="traffic-status" onchange="renderTraffic()">
+            <option value="all">All Statuses</option>
+            <option value="2xx">2xx OK</option>
+            <option value="err">4xx / 5xx Errors</option>
+          </select>
+        </div>
+        <label class="toolbar-check">
+          <input type="checkbox" id="traffic-hide-noise" style="width:auto;vertical-align:middle" onchange="renderTraffic()" />
+          Hide Noise (/time, /tracking/, /heartbeat)
+        </label>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Time</th>
+              <th>Status</th>
+              <th>Method &amp; Endpoint</th>
+              <th>Bytes</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody id="traffic-tbody"><tr><td colspan="6" class="empty">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- DEV LAB TAB -->
+  <section class="tab-panel" id="tab-dev">
+    <div class="card">
+      <div class="card-header">
+        <h2>Connected Clients &amp; Weather Diagnostics (<span id="dev-devices-count">0</span>)</h2>
+        <div class="card-header-actions">
+          <select id="dev-device-sel" style="width:auto;min-width:190px;display:inline-block" onchange="renderDevInspector()">
+            <option value="all">All Connected Devices</option>
+          </select>
+          <button type="button" class="sm primary" onclick="sendDevCommand('refresh_snapshot', {})">Request Snapshot</button>
+          <button type="button" class="sm" onclick="loadDevLab()">Reload</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Device / User</th>
+              <th>Platform &amp; Tweak</th>
+              <th>Perf</th>
+              <th>Weather Hooks &amp; Symbol</th>
+              <th>Vars / Acts / I/O</th>
+              <th>Last Snapshot</th>
+            </tr>
+          </thead>
+          <tbody id="dev-devices-tbody"><tr><td colspan="6" class="empty">Waiting for a device running SFPPrivate v1.9.0+ to check in...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Live Engine Manipulator &amp; Cool Mods</h2>
+        <div class="card-header-actions">
+          <button type="button" class="sm danger" onclick="sendDevCommand('reset_all_vars', {})">Reset All Mods</button>
+        </div>
+      </div>
+      <div class="preset-bar">
+        <button type="button" class="sm" onclick="sendDevPresetVar('Core/Renderer/Force Wireframe', 1)">Wireframe ON</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Core/Renderer/Force Wireframe', 0)">Wireframe OFF</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Core/Renderer/Show Normals', 1)">Normals</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Core/Renderer/Show Depth', 1)">Show Depth</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Core/Renderer/Disable Fog', 1)">No Fog</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Game/CAS/Ownership override', 1)">Unlock CAS</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Game/UI/Lucky Spin/Auto Spin', 1)">Auto Lucky Spin</button>
+        <button type="button" class="sm" onclick="sendDevPresetVar('Game/Cheats/Camera Fit/FOV', 75)">Wide Camera FOV</button>
+      </div>
+      <div class="split-2">
+        <div class="col">
+          <label for="dev-var-search">Engine Variables (<span id="dev-vars-count">0</span>)</label>
+          <input id="dev-var-search" placeholder="Filter Core/* or Game/* variables..." oninput="renderDevInspector()" style="margin-bottom:8px" />
+          <div class="table-wrap" style="max-height:340px;overflow-y:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Variable</th>
+                  <th>Type</th>
+                  <th>Value</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="dev-vars-tbody"><tr><td colspan="4" class="empty">No captured engine variables yet.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="col">
+          <label for="dev-action-search">Engine Actions (<span id="dev-actions-count">0</span>)</label>
+          <input id="dev-action-search" placeholder="Filter Game/Cheats/* or Core/* actions..." oninput="renderDevInspector()" style="margin-bottom:8px" />
+          <div class="table-wrap" style="max-height:340px;overflow-y:auto">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action Name</th>
+                  <th>Trigger</th>
+                </tr>
+              </thead>
+              <tbody id="dev-actions-tbody"><tr><td colspan="2" class="empty">No captured engine actions yet.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="split-2">
+      <div class="card">
+        <div class="card-header">
+          <h2>Live In/Out Data Tap (<span id="dev-io-count">0</span>)</h2>
+          <div class="card-header-actions">
+            <button type="button" class="sm" onclick="loadDevIO()">Reload I/O</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="toolbar-item">
+            <input id="dev-io-search" placeholder="Filter URL, method, dir, preview..." oninput="renderDevIO()" />
+          </div>
+          <div class="toolbar-item narrow">
+            <select id="dev-io-source" onchange="renderDevIO()">
+              <option value="client">Client Tweak I/O</option>
+              <option value="server">Server Traffic</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-wrap" style="max-height:340px;overflow-y:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Dir</th>
+                <th>Status</th>
+                <th>Endpoint &amp; Payload Preview</th>
+                <th>Size</th>
+              </tr>
+            </thead>
+            <tbody id="dev-io-tbody"><tr><td colspan="4" class="empty">No client I/O captured yet.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Live Server Response Override Rules</h2>
+          <div class="card-header-actions"><span class="muted" style="font-size:12px">Applies live JSON patches (iOS &amp; Android)</span></div>
+        </div>
+        <div style="margin-bottom:8px">
+          <label for="dev-rule-path">Endpoint Path Prefix (e.g. /private/world, /private/me)</label>
+          <input id="dev-rule-path" placeholder="/private/world" value="/private/world" />
+        </div>
+        <div style="margin-bottom:8px">
+          <label for="dev-rule-patch">JSON Merge Patch</label>
+          <textarea id="dev-rule-patch" placeholder='{"custom_banner": "Holiday Event!"}'></textarea>
+        </div>
+        <div class="toolbar">
+          <div class="toolbar-item">
+            <input id="dev-rule-note" placeholder="Optional note..." />
+          </div>
+          <div>
+            <button type="button" class="success sm" onclick="addDevRule()">Add Rule</button>
+          </div>
+        </div>
+        <div class="table-wrap" style="margin-top:8px">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Path</th>
+                <th>JSON Patch</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="dev-rules-tbody"><tr><td colspan="4" class="empty">No active response rules.</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMMUNITY & EVENTS TAB -->
+  <section class="tab-panel" id="tab-community">
+    <div class="split-2">
+      <div class="card">
+        <div class="card-header">
+          <h2>Live Community Events &amp; PT Multiplier</h2>
+          <div class="card-header-actions">
+            <span class="pill" id="comm-active-pill">-</span>
+          </div>
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Launch 1-click town festivals or custom events that synchronize server weather, optional build speed presets, announcements, and Playtime Point (PT) multipliers across iOS &amp; Android.
+        </p>
+        <div class="btn-row" style="margin-top:10px">
+          <button type="button" class="primary sm" onclick="launchTemplateEvent('blizzard_festival')">Winter Blizzard (2.0x)</button>
+          <button type="button" class="success sm" onclick="launchTemplateEvent('speed_build_weekend')">Speed Build (2.5x)</button>
+          <button type="button" class="warn sm" onclick="launchTemplateEvent('stormy_mystery_night')">Midnight Storm (2.0x)</button>
+          <button type="button" class="sm" onclick="launchTemplateEvent('sandbox_carnival')">Triple Carnival (3.0x)</button>
+        </div>
+        <div class="split-2" style="margin-top:12px">
+          <div class="col">
+            <label for="ev-title">Custom Event Title</label>
+            <input type="text" id="ev-title" placeholder="e.g. Weekend Neon Bash" />
+          </div>
+          <div class="col">
+            <label for="ev-mult">PT Multiplier (1.0 - 10.0)</label>
+            <input type="number" step="0.5" min="1" max="10" id="ev-mult" value="2.0" />
+          </div>
+        </div>
+        <div class="split-2" style="margin-top:8px">
+          <div class="col">
+            <label for="ev-weather">Event Weather</label>
+            <select id="ev-weather">
+              <option value="auto">Auto (Stock)</option>
+              <option value="sunny">Sunny</option>
+              <option value="snow">Snow</option>
+              <option value="snow_xmas">Snow (Christmas)</option>
+              <option value="stormy">Stormy</option>
+            </select>
+          </div>
+          <div class="col">
+            <label for="ev-tod">Time of Day</label>
+            <select id="ev-tod">
+              <option value="auto">Auto</option>
+              <option value="day">Day</option>
+              <option value="night">Night</option>
+              <option value="daynight">Day/Night</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button type="button" class="primary sm" onclick="createCustomEvent()">Launch Custom Event (48h)</button>
+        </div>
+        <div id="comm-events-list" style="margin-top:12px;font-size:12px">
+          <span class="muted">Loading events...</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Achievements &amp; Player Titles Overview</h2>
+          <div class="card-header-actions">
+            <a class="btn sm primary" href="/community">Open /community</a>
+          </div>
+        </div>
+        <p class="muted" style="font-size:12px;margin-top:6px">
+          Automatic milestone achievements unlock collectible Titles and one-time PT bonuses for connected players.
+        </p>
+        <div id="comm-ach-summary" style="margin-top:10px;font-size:12px">
+          <span class="muted">Loading achievements summary...</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h2>Community Architect Homes Moderation Queue</h2>
+        <div class="card-header-actions">
+          <button type="button" class="sm" onclick="loadCommunityAdmin()">Reload Queue</button>
+        </div>
+      </div>
+      <div class="table-wrap" style="margin-top:8px">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Builder</th>
+              <th>Lot Name &amp; Style</th>
+              <th>Votes</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="comm-arch-tbody"><tr><td colspan="6" class="empty">No community architect submissions yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- EDIT USER MODAL -->
+<div class="modal-backdrop" id="edit-user-modal" role="dialog" aria-modal="true">
+  <div class="modal">
+    <h3>Edit Player #<span id="eu-id"></span></h3>
+    <div style="margin-bottom:12px">
+      <label for="eu-name">Nickname (e.g. Alice's iPad 4)</label>
+      <input id="eu-name" placeholder="Player nickname" />
+    </div>
+    <div style="margin-bottom:16px">
+      <label for="eu-notes">Notes</label>
+      <textarea id="eu-notes" placeholder="Device or player notes..."></textarea>
+    </div>
+    <div class="btn-row" style="text-align:right">
+      <button type="button" onclick="closeModal('edit-user-modal')">Cancel</button>
+      <button type="button" class="primary" onclick="submitEditUser()">Save Changes</button>
+    </div>
+  </div>
+</div>
+
+<!-- SEND GIFT MODAL -->
+<div class="modal-backdrop" id="gift-modal" role="dialog" aria-modal="true">
+  <div class="modal">
+    <h3 id="gm-heading">Send Currency / Gift</h3>
+    <div class="preset-bar">
+      <button class="sm" type="button" onclick="applyGiftPreset(50000,50,25,0,0)">Starter (+50k §, 50 LP, 25 SP)</button>
+      <button class="sm" type="button" onclick="applyGiftPreset(1000000,500,500,5000,10)">Mega (+1M §, 500 LP/SP, 5k VIP)</button>
+      <button class="sm" type="button" onclick="applyGiftPreset(0,0,0,15000,0)">VIP Boost (+15k VIP)</button>
+      <button class="sm" type="button" onclick="applyGiftPreset(0,0,0,0,0)">Clear</button>
+    </div>
+    <div class="split-3" style="margin-bottom:12px">
+      <div><label>Simoleons (§)</label><input type="number" min="0" id="gm-simoleons" value="50000" /></div>
+      <div><label>Lifestyle Points (LP)</label><input type="number" min="0" id="gm-lp" value="50" /></div>
+      <div><label>Social Points (SP)</label><input type="number" min="0" id="gm-sp" value="25" /></div>
+      <div><label>VIP Points</label><input type="number" min="0" id="gm-vip" value="0" /></div>
+      <div><label>Rainbow Cakes</label><input type="number" min="0" id="gm-cakes" value="0" /></div>
+      <div><label>Town Value</label><input type="number" min="0" id="gm-tv" value="0" /></div>
+    </div>
+    <div style="margin-bottom:12px">
+      <label>Optional Advanced Spec (comma-separated key:value)</label>
+      <input id="gm-custom" placeholder="Leave blank for currency only" />
+    </div>
+    <div class="split-2" style="margin-bottom:14px">
+      <div class="col"><label>In-Game Popup Title</label><input id="gm-title" value="Private Server Gift" /></div>
+      <div class="col"><label>In-Game Popup Message</label><input id="gm-message" value="Enjoy your Simoleons and points!" /></div>
+    </div>
+    <div class="btn-row" style="text-align:right">
+      <button type="button" onclick="closeModal('gift-modal')">Cancel</button>
+      <button type="button" class="success" onclick="submitGift()">Queue Gift</button>
+    </div>
+  </div>
+</div>
+
+<!-- SEND NATIVE ANNOUNCEMENT MODAL -->
+<div class="modal-backdrop" id="msg-modal" role="dialog" aria-modal="true">
+  <div class="modal">
+    <h3 id="mm-heading">Send Native In-Game Popup (iOS &amp; Android)</h3>
+    <div style="margin-bottom:12px">
+      <label>Target Member ID (leave blank to broadcast to all players)</label>
+      <input id="mm-member" type="number" placeholder="e.g. 100001 or blank" />
+    </div>
+    <div style="margin-bottom:12px">
+      <label>Title</label>
+      <input id="mm-title" value="Server Announcement" />
+    </div>
+    <div style="margin-bottom:12px">
+      <label>Message</label>
+      <textarea id="mm-html">Welcome to Sims FreePlay Private Server!
+
+Have fun building your town.</textarea>
+    </div>
+    <div class="btn-row" style="text-align:right">
+      <button type="button" onclick="closeModal('msg-modal')">Cancel</button>
+      <button type="button" class="primary" onclick="submitMsg()">Queue Popup</button>
+    </div>
+  </div>
+</div>
+
+<!-- CLONE SAVE MODAL -->
+<div class="modal-backdrop" id="clone-modal" role="dialog" aria-modal="true">
+  <div class="modal">
+    <h3>Clone Cloud Save #<span id="cm-save-id"></span></h3>
+    <div style="margin-bottom:16px">
+      <label>Target Player (Member ID)</label>
+      <select id="cm-target"></select>
+    </div>
+    <div class="btn-row" style="text-align:right">
+      <button type="button" onclick="closeModal('clone-modal')">Cancel</button>
+      <button type="button" class="primary" onclick="submitCloneSave()">Clone Save</button>
+    </div>
+  </div>
+</div>
+
+<!-- CRASH LOG VIEWER MODAL -->
+<div class="modal-backdrop" id="crash-modal" role="dialog" aria-modal="true">
+  <div class="modal wide">
+    <h3 id="cr-modal-title">Crash Report</h3>
+    <pre class="crash-pre" id="crash-modal-body">Loading...</pre>
+    <div class="btn-row" style="margin-top:12px;text-align:right">
+      <button type="button" class="sm" onclick="copyCurrentCrash()">Copy Log</button>
+      <a class="btn sm primary" id="cr-modal-dl" href="#">Download .txt</a>
+      <button type="button" onclick="closeModal('crash-modal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ACCOUNT PASSWORD RESET MODAL -->
+<div class="modal-backdrop" id="pw-modal" role="dialog" aria-modal="true">
+  <div class="modal">
+    <h3>Reset Password for <span id="pw-acct-label"></span></h3>
+    <input type="hidden" id="pw-acct-id" value="" />
+    <div style="margin-bottom:16px">
+      <label for="pw-new">New Password (at least 4 characters)</label>
+      <input id="pw-new" type="password" placeholder="Enter new password..." />
+    </div>
+    <div class="btn-row" style="text-align:right">
+      <button type="button" onclick="closeModal('pw-modal')">Cancel</button>
+      <button type="button" class="primary" onclick="submitResetPassword()">Update Password</button>
+    </div>
+  </div>
+</div>
+
+<!-- TRAFFIC REQUEST DETAIL MODAL -->
+<div class="modal-backdrop" id="traffic-modal" role="dialog" aria-modal="true">
+  <div class="modal wide">
+    <h3 id="tr-modal-title">Request Details</h3>
+    <pre class="crash-pre" id="tr-modal-meta" style="margin-bottom:10px"></pre>
+    <label>Request Body Hex / Payload</label>
+    <pre class="crash-pre" id="tr-modal-hex"></pre>
+    <div class="btn-row" style="margin-top:12px;text-align:right">
+      <button type="button" class="sm" onclick="copyCurrentTraffic()">Copy Details</button>
+      <button type="button" onclick="closeModal('traffic-modal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- SAVE INSPECTOR / TOWN EDITOR MODAL -->
+<div class="modal-backdrop" id="save-editor-modal" role="dialog" aria-modal="true">
+  <div class="modal wide">
+    <h3>Town Save Inspector &amp; Editor — Save #<span id="se-save-id">-</span></h3>
+    <div class="mono muted" id="se-meta-lbl" style="font-size:12px;margin-bottom:12px">Loading...</div>
+    <div class="split-2">
+      <div class="col">
+        <label for="se-simoleons">Simoleons</label>
+        <input id="se-simoleons" type="number" min="0" />
+      </div>
+      <div class="col">
+        <label for="se-lp">Lifestyle Points (LP)</label>
+        <input id="se-lp" type="number" min="0" />
+      </div>
+      <div class="col">
+        <label for="se-sp">Social Points (SP)</label>
+        <input id="se-sp" type="number" min="0" />
+      </div>
+      <div class="col">
+        <label for="se-level">Town Level</label>
+        <input id="se-level" type="number" min="1" max="100" />
+      </div>
+      <div class="col">
+        <label for="se-xp">Total XP</label>
+        <input id="se-xp" type="number" min="0" />
+      </div>
+      <div class="col">
+        <label for="se-vip-points">VIP Points</label>
+        <input id="se-vip-points" type="number" min="0" />
+      </div>
+      <div class="col">
+        <label for="se-vip-level">VIP Level (0&ndash;15)</label>
+        <input id="se-vip-level" type="number" min="0" max="15" />
+      </div>
+      <div class="col">
+        <label for="se-town-value">Town Value</label>
+        <input id="se-town-value" type="number" min="0" />
+      </div>
+    </div>
+    <div class="btn-row" style="margin-top:16px;text-align:right">
+      <button type="button" onclick="closeModal('save-editor-modal')">Cancel</button>
+      <button type="button" class="primary" onclick="submitSaveEditor()">Save Changes (Auto-Backup First)</button>
+    </div>
+  </div>
+</div>
+
+<!-- SAVE SNAPSHOTS MODAL -->
+<div class="modal-backdrop" id="save-snapshots-modal" role="dialog" aria-modal="true">
+  <div class="modal wide">
+    <h3>Save Snapshots &amp; Restore — Save #<span id="ss-save-id">-</span></h3>
+    <div class="btn-row" style="margin-bottom:10px">
+      <button type="button" class="primary sm" onclick="createSaveSnapshot()">Create Snapshot Now</button>
+      <span class="muted" style="font-size:12px">Snapshots are automatically created before every town edit or restore.</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Snapshot File</th>
+            <th>Label</th>
+            <th>Size</th>
+            <th>Created</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="ss-tbody"><tr><td colspan="5" class="empty">Loading snapshots...</td></tr></tbody>
+      </table>
+    </div>
+    <div class="btn-row" style="margin-top:12px;text-align:right">
+      <button type="button" onclick="closeModal('save-snapshots-modal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var state = {
+  status: null,
+  members: [],
+  synergy: [],
+  gifts: [],
+  messages: [],
+  saves: [],
+  crashes: [],
+  purchases: [],
+  traffic: [],
+  editMemberId: null,
+  giftMemberId: null,
+  cloneSaveId: null,
+  editSaveId: null,
+  snapSaveId: null,
+  currentCrashText: "",
+  currentTrafficText: "",
+  clockServerSec: null,
+  clockSyncedMs: 0,
+  clockFrozen: false
+};
+
+var WEATHER_LABELS = {
+  sunny: "Sunny",
+  snow: "Snow",
+  snow_xmas: "Xmas Snow",
+  stormy: "Storm",
+  auto: "Auto"
+};
+
+var TOD_LABELS = {
+  daynight: "Day/Night",
+  day: "Day",
+  night: "Night",
+  auto: "Auto"
+};
+
+function fmtWeatherLabel(w) { return WEATHER_LABELS[w] || (w || "Auto"); }
+function fmtTodLabel(t) { return TOD_LABELS[t] || (t || "Day/Night"); }
+
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function fmtTs(ts) {
+  if (!ts) return "-";
+  try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return String(ts); }
+}
+
+function fmtBytes(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KiB";
+  return (n / 1048576).toFixed(2) + " MiB";
+}
+
+function pad2(v) { return (v < 10 ? "0" : "") + v; }
+
+function fmtUtcIso(sec) {
+  var d = new Date(sec * 1000);
+  return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " "
+    + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + ":" + pad2(d.getUTCSeconds()) + "Z";
+}
+
+function toast(msg, isErr) {
+  var el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "toast" + (isErr ? " err" : "");
+  el.style.display = "block";
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(function() { el.style.display = "none"; }, 3200);
+}
+
+function api(path, opts, cb) {
+  if (typeof opts === "function") { cb = opts; opts = {}; }
+  opts = opts || {};
+  var x = new XMLHttpRequest();
+  x.open(opts.method || "GET", path, true);
+  x.setRequestHeader("Accept", "application/json");
+  if (opts.body !== undefined && opts.body !== null) {
+    x.setRequestHeader("Content-Type", "application/json");
+  }
+  x.onreadystatechange = function() {
+    if (x.readyState !== 4) return;
+    var parsed = null;
+    try { parsed = JSON.parse(x.responseText); } catch (e) {}
+    if (x.status >= 200 && x.status < 300) {
+      if (cb) cb(null, parsed || {});
+    } else {
+      var rawDetail = parsed ? (parsed.detail != null ? parsed.detail : parsed.error) : null;
+      var err = "";
+      if (rawDetail && typeof rawDetail === "object" && rawDetail.length !== undefined) {
+        var parts = [];
+        for (var i = 0; i < rawDetail.length; i++) {
+          var item = rawDetail[i];
+          if (item && typeof item === "object") {
+            var loc = item.loc && item.loc.length ? (item.loc.join(".") + ": ") : "";
+            parts.push(loc + (item.msg || item.message || JSON.stringify(item)));
+          } else {
+            parts.push(String(item));
+          }
+        }
+        err = parts.join("; ");
+      } else if (rawDetail && typeof rawDetail === "object") {
+        err = rawDetail.msg || rawDetail.message || JSON.stringify(rawDetail);
+      } else if (rawDetail) {
+        err = String(rawDetail);
+      }
+      if (!err) err = "HTTP " + x.status;
+      if (cb) cb(new Error(err), parsed);
+    }
+  };
+  x.send(opts.body !== undefined && opts.body !== null ? opts.body : null);
+}
+
+function apiText(path, cb) {
+  var x = new XMLHttpRequest();
+  x.open("GET", path, true);
+  x.onreadystatechange = function() {
+    if (x.readyState !== 4) return;
+    if (x.status >= 200 && x.status < 300) {
+      cb(null, x.responseText || "");
+    } else {
+      cb(new Error("HTTP " + x.status), "");
+    }
+  };
+  x.send(null);
+}
+
+function openModal(id) { document.getElementById(id).className = "modal-backdrop open"; }
+function closeModal(id) { document.getElementById(id).className = "modal-backdrop"; }
+function closeAllModals() {
+  var els = document.getElementsByClassName("modal-backdrop");
+  for (var i = 0; i < els.length; i++) {
+    els[i].className = "modal-backdrop";
+  }
+}
+
+(function bindModalDismiss() {
+  var els = document.getElementsByClassName("modal-backdrop");
+  for (var i = 0; i < els.length; i++) {
+    (function(bd) {
+      bd.onclick = function(ev) {
+        if ((ev || window.event).target === bd) bd.className = "modal-backdrop";
+      };
+    })(els[i]);
+  }
+  document.onkeydown = function(ev) {
+    var e = ev || window.event;
+    var code = e.keyCode || e.which;
+    if (e.key === "Escape" || code === 27) closeAllModals();
+  };
+})();
+
+function switchTab(tabName) {
+  var allBtns = document.getElementsByClassName("tab-btn");
+  for (var j = 0; j < allBtns.length; j++) {
+    allBtns[j].className = (allBtns[j].getAttribute("data-tab") === tabName) ? "tab-btn active" : "tab-btn";
+  }
+  var allPanels = document.getElementsByClassName("tab-panel");
+  for (var k = 0; k < allPanels.length; k++) {
+    allPanels[k].className = "tab-panel";
+  }
+  var target = document.getElementById("tab-" + tabName);
+  if (target) target.className = "tab-panel active";
+}
+
+// Tabs (ES5 safe click binding)
+(function bindTabs() {
+  var btns = document.getElementsByClassName("tab-btn");
+  for (var i = 0; i < btns.length; i++) {
+    (function(btn) {
+      btn.onclick = function() { switchTab(btn.getAttribute("data-tab")); };
+    })(btns[i]);
+  }
+})();
+
+function updateLiveClockDisplay() {
+  var el = document.getElementById("stat-clock");
+  if (!el || state.clockServerSec == null) return;
+  var curSec = state.clockFrozen
+    ? state.clockServerSec
+    : (state.clockServerSec + Math.floor((new Date().getTime() - state.clockSyncedMs) / 1000));
+  el.textContent = fmtUtcIso(curSec);
+}
+
+setInterval(updateLiveClockDisplay, 1000);
+
+function loadStatus(done) {
+  api("/admin/status", function(err, s) {
+    if (err) { if (done) done(err); return; }
+    state.status = s;
+    document.getElementById("hdr-mode").textContent = (s.routing_mode || "live").toUpperCase();
+    var dbPill = document.getElementById("hdr-db-pill");
+    var isPg = (s.db_backend === "postgresql");
+    if (dbPill) {
+      dbPill.textContent = isPg ? "PG 16" : "SQLite";
+      dbPill.className = "pill " + (isPg ? "green" : "amber");
+    }
+    var srvDbBadge = document.getElementById("srv-db-backend");
+    if (srvDbBadge) {
+      srvDbBadge.textContent = isPg ? "POSTGRESQL 16" : "SQLITE 3";
+      srvDbBadge.className = "pill " + (isPg ? "green" : "amber");
+    }
+    var logoutBtn = document.getElementById("hdr-logout-btn");
+    if (logoutBtn) logoutBtn.style.display = s.admin_auth_enabled ? "inline-block" : "none";
+    document.getElementById("stat-members").textContent = s.storage.cloudcell_members;
+    document.getElementById("stat-synergy").textContent = "Synergy rows: " + s.storage.synergy_devices;
+    document.getElementById("stat-gifts").textContent = s.storage.pending_gifts != null ? s.storage.pending_gifts : 0;
+    document.getElementById("stat-saves").textContent = s.storage.cloud_saves != null ? s.storage.cloud_saves : 0;
+    document.getElementById("stat-crashes").textContent = s.crash_reports_count != null ? s.crash_reports_count : 0;
+    document.getElementById("badge-crashes").textContent = String(s.crash_reports_count != null ? s.crash_reports_count : 0);
+    document.getElementById("stat-reqs").textContent = s.storage.logged_requests;
+    var dbLbl = document.getElementById("db-size-lbl");
+    if (dbLbl) {
+      var dbBytes = s.storage && s.storage.db_size_bytes != null ? Number(s.storage.db_size_bytes) : 0;
+      dbLbl.textContent = dbBytes >= (1024 * 1024)
+        ? ((dbBytes / (1024 * 1024)).toFixed(2) + " MiB")
+        : ((dbBytes / 1024).toFixed(1) + " KiB");
+    }
+    document.getElementById("stat-manifest").textContent = s.manifest_version;
+    var pushEl = document.getElementById("stat-push-id");
+    if (pushEl) pushEl.textContent = s.manifest_data_push_id != null ? ("push " + s.manifest_data_push_id) : "push -";
+
+    var ww = s.world_weather || {};
+    var wwEl = document.getElementById("stat-weather");
+    var wwSub = document.getElementById("stat-weather-sub");
+    if (wwEl) wwEl.textContent = ww.enabled ? (fmtWeatherLabel(ww.weather) + " · " + fmtTodLabel(ww.time_of_day)) : "Local Auto";
+    if (wwSub) wwSub.textContent = ww.enabled ? ("Sync ACTIVE (rev " + (ww.revision || 0) + ")") : ("Server off (rev " + (ww.revision || 0) + ")");
+
+    function setDistBadge(id, ready, label) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.className = "pill " + (ready ? "green" : "amber");
+      el.textContent = ready ? label : "MISSING";
+    }
+    setDistBadge("dist-ipa-badge", s.modded_ipa_ready, (s.modded_ipa_mb || 0) + " MiB");
+    setDistBadge("dist-lite-ipa-badge", s.lite_ipa_ready, (s.lite_ipa_mb || 0) + " MiB");
+    setDistBadge("dist-core-deb-badge", s.tweak_core_deb_ready || s.tweak_deb_ready, (s.tweak_core_deb_kb || s.tweak_deb_kb || 0) + " KiB");
+    setDistBadge("dist-addons-deb-badge", s.tweak_addons_deb_ready, (s.tweak_addons_deb_kb || 0) + " KiB");
+    setDistBadge("dist-apk-badge", s.android_apk_ready, (s.android_apk_mb || 0) + " MiB");
+    setDistBadge("dist-sbins-badge", s.base_sbins_ready, "12/12 READY");
+    setDistBadge("cdn-arch-badge", (s.sfp_live_architect_rounds || 0) > 0, (s.sfp_live_architect_rounds || 0) + " rounds");
+    setDistBadge("cdn-ww-badge", !!s.android_weather_push_ready, s.android_weather_push_id ? ("push #" + s.android_weather_push_id) : "READY");
+    var distLiteBtn = document.getElementById("dist-lite-ipa-btn");
+    if (distLiteBtn) distLiteBtn.style.display = s.lite_ipa_ready ? "inline-block" : "none";
+    var distApkBtn = document.getElementById("dist-apk-btn");
+    if (distApkBtn) distApkBtn.style.display = s.android_apk_ready ? "inline-block" : "none";
+
+    state.clockServerSec = Math.floor(Number(s.server_time || 0));
+    state.clockSyncedMs = new Date().getTime();
+    state.clockFrozen = (s.frozen_unix_time != null);
+    updateLiveClockDisplay();
+    document.getElementById("stat-clock-mode").textContent =
+      s.frozen_unix_time != null ? ("Frozen (" + Math.floor(s.frozen_unix_time) + ")") :
+      (s.time_offset_seconds ? ("Offset " + (s.time_offset_seconds > 0 ? "+" : "") + s.time_offset_seconds + "s") : "Live Real Time");
+    document.getElementById("cfg-upgrade").value = String(s.app_upgrade_mode);
+    document.getElementById("assets-dir-lbl").textContent = s.assets_dir + "/fm-0036";
+    if (s.playtime_points_per_minute != null) document.getElementById("pt-per-min").value = s.playtime_points_per_minute;
+    if (s.playtime_points_per_usd != null) document.getElementById("pt-per-usd").value = s.playtime_points_per_usd;
+    if (s.playtime_starter_points != null) document.getElementById("pt-starter").value = s.playtime_starter_points;
+
+    var debBtn = document.getElementById("hdr-deb-btn");
+    if (debBtn) debBtn.style.opacity = (s.tweak_core_deb_ready || s.tweak_deb_ready) ? "1" : "0.6";
+    var addonsBtn = document.getElementById("hdr-addons-btn");
+    if (addonsBtn) addonsBtn.style.opacity = s.tweak_addons_deb_ready ? "1" : "0.6";
+    var apkDisplay = s.android_apk_ready ? "inline-block" : "none";
+    var hdrApk = document.getElementById("hdr-apk-btn");
+    if (hdrApk) hdrApk.style.display = apkDisplay;
+    var acctApk = document.getElementById("acct-apk-btn");
+    if (acctApk) acctApk.style.display = apkDisplay;
+
+    var packs = s.stock_packs || [];
+    var rows = "";
+    for (var i = 0; i < packs.length; i++) {
+      var p = packs[i];
+      rows += "<tr>"
+        + '<td class="mono">' + esc(p.pack_name) + "</td>"
+        + '<td class="mono muted">' + esc(p.list_name) + "</td>"
+        + "<td>" + esc(p.description) + ' <span class="muted">(' + p.files + " files)</span></td>"
+        + "<td>" + Number(p.approx_mb || 0).toFixed(2) + " MiB</td>"
+        + "<td>" + (p.installed ? '<span class="pill green">INSTALLED</span>' : '<span class="pill amber">MISSING</span>') + "</td>"
+        + "</tr>";
+    }
+    document.getElementById("packs-tbody").innerHTML = rows;
+    if (done) done(null);
+  });
+}
+
+function syncMemberSelectors() {
+  var qg = document.getElementById("qg-target");
+  var sf = document.getElementById("save-member-filter");
+  var curQg = qg ? qg.value : "";
+  var curSf = sf ? sf.value : "";
+  var qgOpts = '<option value="">Broadcast to ALL Players</option>';
+  var sfOpts = '<option value="">All Players</option>';
+  for (var i = 0; i < state.members.length; i++) {
+    var m = state.members[i];
+    var p = m.parsed || {};
+    var label = "#" + m.member_id + " — " + esc(m.display_name || p.model || "Device");
+    qgOpts += '<option value="' + m.member_id + '">' + label + "</option>";
+    sfOpts += '<option value="' + m.member_id + '">' + label + "</option>";
+  }
+  if (qg) { qg.innerHTML = qgOpts; if (curQg) qg.value = curQg; }
+  if (sf) { sf.innerHTML = sfOpts; if (curSf) sf.value = curSf; }
+}
+
+function memberPlatformTag(m) {
+  var p = m.parsed || {};
+  var raw = String((p.platform || "") + " " + (m.device_info || "")).toLowerCase();
+  if (raw.indexOf("android") >= 0 || raw.indexOf("ndk") >= 0) return "android";
+  return "ios";
+}
+
+function renderUsers() {
+  var mtb = document.getElementById("members-tbody");
+  var countEl = document.getElementById("users-count-lbl");
+  var qEl = document.getElementById("user-search");
+  var fEl = document.getElementById("user-plat-filter");
+  var q = qEl ? String(qEl.value || "").toLowerCase().replace(/^\s+|\s+$/g, "") : "";
+  var filt = fEl ? String(fEl.value || "all") : "all";
+  var nowSec = Math.floor(new Date().getTime() / 1000);
+  var filtered = [];
+  for (var i = 0; i < state.members.length; i++) {
+    var m = state.members[i];
+    var p = m.parsed || {};
+    var isOnline = !!(m.last_seen && (nowSec - Number(m.last_seen)) <= 180);
+    var pTag = memberPlatformTag(m);
+    if (filt === "online" && !isOnline) continue;
+    if (filt === "ios" && pTag !== "ios") continue;
+    if (filt === "android" && pTag !== "android") continue;
+    if (q) {
+      var hay = ("#" + m.member_id + " " + (m.display_name || "") + " " + (m.notes || "") + " " + (m.device_info || "") + " " + (p.model || "") + " " + (p.platform || "")).toLowerCase();
+      if (hay.indexOf(q) < 0) continue;
+    }
+    filtered.push({ m: m, online: isOnline, pTag: pTag });
+  }
+  if (countEl) countEl.textContent = String(filtered.length) + (filtered.length !== state.members.length ? ("/" + state.members.length) : "");
+  if (!state.members.length) {
+    mtb.innerHTML = '<tr><td colspan="7" class="empty">No players connected yet. Open The Sims FreePlay on your device!</td></tr>';
+    return;
+  }
+  if (!filtered.length) {
+    mtb.innerHTML = '<tr><td colspan="7" class="empty">No matching players for current filter.</td></tr>';
+    return;
+  }
+  var mrows = "";
+  for (var k = 0; k < filtered.length; k++) {
+    var item = filtered[k];
+    var m = item.m;
+    var p = m.parsed || {};
+    var onlinePill = item.online ? ' <span class="pill green">ONLINE</span>' : "";
+    var platText = (p.platform || (item.pTag === "android" ? "Android" : "iOS")) + (p.os_version ? (" " + p.os_version) : "");
+    var modelText = p.model || (m.device_info ? String(m.device_info).split("|")[0] : "-");
+    var devPills = '<span class="pill slate">' + esc(modelText) + '</span> <span class="pill">' + esc(platText) + "</span>";
+    var idLine = esc(p.idfv || p.mac || "");
+    var nameHtml = (m.display_name ? ("<strong>" + esc(m.display_name) + "</strong>") : '<span class="muted">(unnamed)</span>') + onlinePill;
+    var notesHtml = m.notes ? ('<div class="muted" style="font-size:12px">' + esc(m.notes) + "</div>") : "";
+    var saveBadge = m.save_count > 0
+      ? ('<button type="button" class="sm success" onclick="jumpToMemberSaves(' + m.member_id + ')">' + m.save_count + " saves</button>")
+      : '<span class="muted">0</span>';
+    mrows += "<tr>"
+      + '<td class="mono"><strong>#' + m.member_id + "</strong></td>"
+      + "<td>" + nameHtml + notesHtml + "</td>"
+      + "<td><div>" + devPills + '</div><div class="mono muted" style="font-size:11px;margin-top:2px">' + idLine + "</div></td>"
+      + "<td>" + (m.pending_gifts > 0 ? '<span class="pill amber">' + m.pending_gifts + " pending</span>" : '<span class="muted">' + m.total_gifts + " total</span>") + "</td>"
+      + "<td>" + saveBadge + "</td>"
+      + '<td class="muted">' + fmtTs(m.last_seen) + "</td>"
+      + '<td><div class="btn-row action-row">'
+        + '<button type="button" class="sm success" onclick="openGiftModal(' + m.member_id + ')">Gift</button>'
+        + '<button type="button" class="sm" onclick="openEditUserModal(' + m.member_id + ')">Edit</button>'
+        + '<button type="button" class="sm primary" onclick="openMsgModal(' + m.member_id + ')">Popup</button>'
+        + '<button type="button" class="sm danger" onclick="deleteUser(' + m.member_id + ')">Del</button>'
+      + "</div></td>"
+      + "</tr>";
+  }
+  mtb.innerHTML = mrows;
+}
+
+function loadUsers(done) {
+  api("/admin/users", function(err, data) {
+    if (err) { if (done) done(err); return; }
+    state.members = data.members || [];
+    state.synergy = data.synergy_devices || [];
+    syncMemberSelectors();
+    renderUsers();
+    renderSaves();
+
+    var stb = document.getElementById("synergy-tbody");
+    if (!state.synergy.length) {
+      stb.innerHTML = '<tr><td colspan="6" class="empty">No Synergy devices recorded.</td></tr>';
+    } else {
+      var srows = "";
+      for (var j = 0; j < state.synergy.length; j++) {
+        var d = state.synergy[j];
+        srows += "<tr>"
+          + '<td class="mono">' + esc(d.device_key) + "</td>"
+          + '<td class="mono">' + esc(d.ea_hardware_id) + "</td>"
+          + '<td class="mono">' + esc(d.ea_device_id) + "</td>"
+          + '<td class="mono">' + esc(d.anon_uid) + "</td>"
+          + '<td class="muted">' + fmtTs(d.last_seen) + "</td>"
+          + '<td><button type="button" class="sm danger" data-key="' + esc(d.device_key) + '" onclick="deleteSynergy(this.getAttribute(\'data-key\'))">Del</button></td>'
+          + "</tr>";
+      }
+      stb.innerHTML = srows;
+    }
+    if (done) done(null);
+  });
+}
+
+function loadGiftsAndMessages() {
+  api("/admin/gifts?limit=100", function(err, gData) {
+    if (err) return;
+    state.gifts = gData.gifts || [];
+    var gtb = document.getElementById("gifts-tbody");
+    if (!state.gifts.length) {
+      gtb.innerHTML = '<tr><td colspan="7" class="empty">No gifts queued yet. Click "Give Gift" on any player!</td></tr>';
+    } else {
+      var memberMap = {};
+      for (var k = 0; k < state.members.length; k++) {
+        memberMap[state.members[k].member_id] = state.members[k];
+      }
+      var grows = "";
+      for (var i = 0; i < state.gifts.length; i++) {
+        var g = state.gifts[i];
+        var badge = g.status === "claimed" ? '<span class="pill green">CLAIMED</span>' :
+          (g.status === "delivered" ? '<span class="pill purple">DELIVERED</span>' : '<span class="pill amber">PENDING</span>');
+        var mem = memberMap[g.member_id];
+        var memSub = mem ? (mem.display_name || (mem.parsed && mem.parsed.model) || "") : "";
+        grows += "<tr>"
+          + '<td class="mono">#' + g.id + "</td>"
+          + '<td class="mono">#' + g.member_id + (memSub ? ('<div class="muted" style="font-size:11px">' + esc(memSub) + "</div>") : "") + "</td>"
+          + '<td class="mono">' + esc(g.reward_spec) + "</td>"
+          + "<td><strong>" + esc(g.title) + '</strong><div class="muted" style="font-size:12px">' + esc(g.message) + "</div></td>"
+          + "<td>" + badge + "</td>"
+          + '<td class="muted">' + fmtTs(g.created_at) + "</td>"
+          + '<td><div class="btn-row">'
+            + '<button type="button" class="sm" onclick="requeueGift(' + g.id + ')">Resend</button>'
+            + '<button type="button" class="sm danger" onclick="deleteGift(' + g.id + ')">Del</button>'
+          + "</div></td>"
+          + "</tr>";
+      }
+      gtb.innerHTML = grows;
+    }
+  });
+
+  api("/admin/messages?limit=50", function(err, mData) {
+    if (err) return;
+    state.messages = mData.messages || [];
+    var mtb = document.getElementById("messages-tbody");
+    if (!state.messages.length) {
+      mtb.innerHTML = '<tr><td colspan="6" class="empty">No in-game popups queued.</td></tr>';
+    } else {
+      var mrows = "";
+      for (var i = 0; i < state.messages.length; i++) {
+        var m = state.messages[i];
+        mrows += "<tr>"
+          + '<td class="mono">#' + m.id + "</td>"
+          + '<td class="mono">' + (m.member_id ? ("#" + m.member_id) : "ANY") + "</td>"
+          + "<td>" + esc(m.title) + "</td>"
+          + '<td class="mono muted">' + esc((m.html_body || "").slice(0, 70)) + "</td>"
+          + "<td>" + (m.status === "delivered" ? '<span class="pill green">DELIVERED</span>' : '<span class="pill amber">PENDING</span>') + "</td>"
+          + '<td><button type="button" class="sm danger" onclick="deleteMsg(' + m.id + ')">Del</button></td>'
+          + "</tr>";
+      }
+      mtb.innerHTML = mrows;
+    }
+  });
+}
+
+function jumpToMemberSaves(memberId) {
+  var sf = document.getElementById("save-member-filter");
+  if (sf) sf.value = String(memberId);
+  switchTab("saves");
+  renderSaves();
+}
+
+function clearSaveFilter() {
+  var sf = document.getElementById("save-member-filter");
+  if (sf) sf.value = "";
+  renderSaves();
+}
+
+function fmtNum(n) {
+  var num = Number(n || 0);
+  if (isNaN(num)) return "0";
+  return String(num).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+function renderSaves() {
+  var tb = document.getElementById("saves-tbody");
+  if (!tb) return;
+  var sf = document.getElementById("save-member-filter");
+  var clr = document.getElementById("save-filter-clear");
+  var filterMid = sf ? String(sf.value || "") : "";
+  if (clr) clr.style.display = filterMid ? "inline-block" : "none";
+  if (!state.saves.length) {
+    tb.innerHTML = '<tr><td colspan="7" class="empty">No cloud saves uploaded yet. Use the Cloud Save menu in-game to upload.</td></tr>';
+    return;
+  }
+  var memberMap = {};
+  for (var m = 0; m < state.members.length; m++) {
+    memberMap[state.members[m].member_id] = state.members[m];
+  }
+  var rows = "";
+  var shown = 0;
+  for (var i = 0; i < state.saves.length; i++) {
+    var s = state.saves[i];
+    if (filterMid && String(s.member_id) !== filterMid) continue;
+    shown++;
+    var sv = String(s.savegame_version || "");
+    var slot = String(s.slot_key || "");
+    var mem = memberMap[s.member_id];
+    var memName = (s.member_name || (mem && mem.display_name)) ? ('<div class="muted" style="font-size:11px">' + esc(s.member_name || mem.display_name) + "</div>") : "";
+    var inferredVer = sv ? ("v" + sv) : (slot.indexOf("v119") >= 0 ? "Android v119" : "iOS v5.26.1");
+    var compatBadge = (sv.indexOf("119") === 0 || slot.indexOf("v119") >= 0) ? ' <span class="pill purple">Party Boat Cross-Play OK</span>' : "";
+    var decHtml = "";
+    if (s.decoded) {
+      var d = s.decoded;
+      decHtml = '<div style="font-size:11px;margin-top:4px;color:#cbd5e1">'
+        + '<span class="pill slate">' + esc(d.container || "SAVE") + "</span> "
+        + "$<b>" + fmtNum(d.simoleons) + "</b>"
+        + " &middot; LP <b>" + fmtNum(d.lp) + "</b>"
+        + " &middot; SP <b>" + fmtNum(d.sp) + "</b>"
+        + " &middot; Lvl <b>" + (d.level || 1) + "</b>"
+        + " &middot; VIP <b>" + (d.vip_level || 0) + "</b>"
+        + " &middot; " + (d.sim_count || 0) + " Sims / " + (d.house_count || 0) + " Lots"
+        + "</div>";
+    } else if (s.decode_error) {
+      decHtml = '<div class="muted" style="font-size:11px;margin-top:3px">Decode: ' + esc(s.decode_error) + "</div>";
+    }
+    var snapCnt = s.snapshots_count || 0;
+    rows += "<tr>"
+      + '<td class="mono">#' + s.id + "</td>"
+      + '<td class="mono">#' + s.member_id + memName + "</td>"
+      + '<td class="mono">' + esc(slot) + "</td>"
+      + "<td>" + esc(s.device_name || "-") + ' <span class="pill slate">' + esc(inferredVer) + "</span>" + compatBadge + decHtml + "</td>"
+      + "<td>" + fmtBytes(s.size_bytes) + ' <span class="pill ' + (snapCnt > 0 ? "green" : "slate") + '">' + snapCnt + ' snap</span><div class="mono muted" style="font-size:11px">' + esc((s.md5_hex || "").slice(0, 12)) + "</div></td>"
+      + '<td class="muted">' + fmtTs(s.updated_at) + "</td>"
+      + '<td><div class="btn-row action-row">'
+        + '<button type="button" class="sm primary" onclick="openSaveEditorModal(' + s.id + ')">Inspect / Edit</button>'
+        + '<button type="button" class="sm" onclick="openSaveSnapshotsModal(' + s.id + ')">Snapshots</button>'
+        + '<a class="btn sm" href="/admin/saves/' + s.id + '/download">Download</a>'
+        + '<button type="button" class="sm" onclick="openCloneModal(' + s.id + ')">Clone</button>'
+        + '<button type="button" class="sm danger" onclick="deleteSave(' + s.id + ')">Del</button>'
+      + "</div></td>"
+      + "</tr>";
+  }
+  if (!shown) {
+    tb.innerHTML = '<tr><td colspan="7" class="empty">No saves match Player #' + esc(filterMid) + ".</td></tr>";
+    return;
+  }
+  tb.innerHTML = rows;
+}
+
+function loadSaves() {
+  api("/admin/saves?decode=true", function(err, data) {
+    if (err) return;
+    state.saves = data.saves || [];
+    renderSaves();
+  });
+}
+
+function openSaveEditorModal(saveId) {
+  state.editSaveId = saveId;
+  document.getElementById("se-save-id").textContent = String(saveId);
+  document.getElementById("se-meta-lbl").textContent = "Decoding save #" + saveId + "...";
+  openModal("save-editor-modal");
+  api("/admin/saves/" + saveId + "/inspect", function(err, data) {
+    if (err || !data || !data.decoded) {
+      document.getElementById("se-meta-lbl").textContent = "Error: " + (err ? err.message : "Unable to decode save");
+      return;
+    }
+    var d = data.decoded;
+    document.getElementById("se-meta-lbl").textContent =
+      (d.container || "?") + " | SBIN v" + (d.sbin_version || "?")
+      + " | XOR " + (d.xor_key_hex || "-")
+      + " | " + (d.sim_count || 0) + " Sims, " + (d.house_count || 0) + " Houses"
+      + " | " + (data.snapshots ? data.snapshots.length : 0) + " snapshots";
+    document.getElementById("se-simoleons").value = d.simoleons != null ? d.simoleons : 0;
+    document.getElementById("se-lp").value = d.lp != null ? d.lp : 0;
+    document.getElementById("se-sp").value = d.sp != null ? d.sp : 0;
+    document.getElementById("se-level").value = d.level != null ? d.level : 1;
+    document.getElementById("se-xp").value = d.xp != null ? d.xp : 0;
+    document.getElementById("se-vip-points").value = d.vip_points != null ? d.vip_points : 0;
+    document.getElementById("se-vip-level").value = d.vip_level != null ? d.vip_level : 0;
+    document.getElementById("se-town-value").value = d.town_value != null ? d.town_value : 0;
+  });
+}
+
+function submitSaveEditor() {
+  if (!state.editSaveId) return;
+  var payload = {
+    simoleons: parseInt(document.getElementById("se-simoleons").value, 10),
+    lp: parseInt(document.getElementById("se-lp").value, 10),
+    sp: parseInt(document.getElementById("se-sp").value, 10),
+    level: parseInt(document.getElementById("se-level").value, 10),
+    xp: parseInt(document.getElementById("se-xp").value, 10),
+    vip_points: parseInt(document.getElementById("se-vip-points").value, 10),
+    vip_level: parseInt(document.getElementById("se-vip-level").value, 10),
+    town_value: parseInt(document.getElementById("se-town-value").value, 10)
+  };
+  api("/admin/saves/" + state.editSaveId + "/edit", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    closeModal("save-editor-modal");
+    toast("Save #" + state.editSaveId + " updated (backup snapshot saved)");
+    loadSaves();
+    loadHealthMetrics();
+  });
+}
+
+function renderSnapshotsTable(saveId, snaps) {
+  var tb = document.getElementById("ss-tbody");
+  if (!tb) return;
+  if (!snaps || !snaps.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="empty">No snapshots yet. Click "Create Snapshot Now" or edit the town to auto-backup.</td></tr>';
+    return;
+  }
+  var rows = "";
+  for (var i = 0; i < snaps.length; i++) {
+    var sn = snaps[i];
+    rows += "<tr>"
+      + '<td class="mono">' + esc(sn.filename) + "</td>"
+      + '<td><span class="pill slate">' + esc(sn.label || "manual") + "</span></td>"
+      + "<td>" + fmtBytes(sn.size_bytes || 0) + "</td>"
+      + '<td class="muted">' + fmtTs(sn.created_at) + "</td>"
+      + '<td><div class="btn-row">'
+        + '<a class="btn sm" href="/admin/saves/' + saveId + '/download?snapshot=' + encodeURIComponent(sn.filename) + '">Download</a>'
+        + '<button type="button" class="sm warn" data-fn="' + esc(sn.filename) + '" onclick="restoreSaveSnapshot(this.getAttribute(\'data-fn\'))">Restore</button>'
+      + "</div></td>"
+      + "</tr>";
+  }
+  tb.innerHTML = rows;
+}
+
+function openSaveSnapshotsModal(saveId) {
+  state.snapSaveId = saveId;
+  document.getElementById("ss-save-id").textContent = String(saveId);
+  document.getElementById("ss-tbody").innerHTML = '<tr><td colspan="5" class="empty">Loading snapshots...</td></tr>';
+  openModal("save-snapshots-modal");
+  api("/admin/saves/" + saveId + "/snapshots", function(err, data) {
+    if (err) {
+      document.getElementById("ss-tbody").innerHTML = '<tr><td colspan="5" class="empty">Error: ' + esc(err.message) + "</td></tr>";
+      return;
+    }
+    renderSnapshotsTable(saveId, (data && data.snapshots) || []);
+  });
+}
+
+function createSaveSnapshot() {
+  if (!state.snapSaveId) return;
+  api("/admin/saves/" + state.snapSaveId + "/snapshots", {
+    method: "POST",
+    body: JSON.stringify({ label: "manual" })
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    renderSnapshotsTable(state.snapSaveId, (data && data.snapshots) || []);
+    toast("Created snapshot for save #" + state.snapSaveId);
+    loadSaves();
+    loadHealthMetrics();
+  });
+}
+
+function restoreSaveSnapshot(filename) {
+  if (!state.snapSaveId || !filename) return;
+  if (!window.confirm("Restore snapshot " + filename + " onto Save #" + state.snapSaveId + "?\n\nA safety snapshot of the current save will be taken first.")) return;
+  api("/admin/saves/" + state.snapSaveId + "/restore", {
+    method: "POST",
+    body: JSON.stringify({ filename: filename })
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    renderSnapshotsTable(state.snapSaveId, (data && data.snapshots) || []);
+    toast("Restored " + filename);
+    loadSaves();
+    loadHealthMetrics();
+  });
+}
+
+function loadCrashes() {
+  api("/admin/crashes?limit=50", function(err, data) {
+    if (err) return;
+    var list = (data && data.crashes) || [];
+    state.crashes = list;
+    var totalCount = (data && data.total != null) ? data.total : list.length;
+    document.getElementById("stat-crashes").textContent = String(totalCount);
+    document.getElementById("badge-crashes").textContent = String(totalCount);
+    var tb = document.getElementById("crashes-tbody");
+    if (!list.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="empty">No crash reports uploaded yet.</td></tr>';
+      return;
+    }
+    var rows = "";
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      var encId = encodeURIComponent(c.id);
+      rows += "<tr>"
+        + '<td class="mono"><strong>' + esc(c.id) + "</strong></td>"
+        + "<td>" + fmtBytes(c.size_bytes || 0) + "</td>"
+        + '<td class="mono muted" style="font-size:11px;max-width:420px;white-space:pre-line">' + esc((c.preview || "").slice(0, 260)) + "</td>"
+        + '<td class="muted">' + fmtTs(c.modified_at) + "</td>"
+        + '<td><div class="btn-row">'
+          + '<button type="button" class="sm primary" data-id="' + esc(c.id) + '" onclick="viewCrash(this.getAttribute(\'data-id\'))">View</button>'
+          + '<a class="btn sm" href="/admin/crashes/' + encId + '?download=1">Download</a>'
+          + '<button type="button" class="sm danger" data-id="' + esc(c.id) + '" onclick="deleteCrash(this.getAttribute(\'data-id\'))">Del</button>'
+        + "</div></td>"
+        + "</tr>";
+    }
+    tb.innerHTML = rows;
+  });
+}
+
+function viewCrash(crashId) {
+  document.getElementById("cr-modal-title").textContent = "Crash Report: " + crashId;
+  document.getElementById("cr-modal-dl").href = "/admin/crashes/" + encodeURIComponent(crashId) + "?download=1";
+  document.getElementById("crash-modal-body").textContent = "Loading...";
+  state.currentCrashText = "";
+  openModal("crash-modal");
+  apiText("/admin/crashes/" + encodeURIComponent(crashId), function(err, text) {
+    if (err) {
+      document.getElementById("crash-modal-body").textContent = "Error loading report: " + err.message;
+      return;
+    }
+    state.currentCrashText = text;
+    document.getElementById("crash-modal-body").textContent = text;
+  });
+}
+
+function copyCurrentCrash() {
+  window.sfpCopyText(state.currentCrashText || "", "crash report");
+}
+
+function deleteCrash(crashId) {
+  if (!confirm("Delete crash log " + crashId + "?")) return;
+  api("/admin/crashes/" + encodeURIComponent(crashId), { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted crash report");
+    loadCrashes();
+    loadStatus();
+  });
+}
+
+function loadPerfLogs() {
+  api("/admin/perf-logs?limit=50", function(err, data) {
+    if (err) return;
+    var list = (data && data.perf_logs) || [];
+    var totalCount = (data && data.total != null) ? data.total : list.length;
+    var cntEl = document.getElementById("perf-logs-count");
+    if (cntEl) cntEl.textContent = String(totalCount);
+    var tb = document.getElementById("perf-logs-tbody");
+    if (!tb) return;
+    if (!list.length) {
+      tb.innerHTML = '<tr><td colspan="8" class="empty">No performance logs uploaded yet.</td></tr>';
+      return;
+    }
+    var rows = "";
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      var encId = encodeURIComponent(p.id);
+      var sev = String(p.severity || "smooth");
+      var pillCls = (sev === "freezing") ? "red" : ((sev === "heavy_lag" || sev === "mild_lag") ? "amber" : "green");
+      var tsShort = String(p.received_at || "").replace("T", " ").slice(0, 19);
+      rows += "<tr>"
+        + '<td class="mono" style="font-size:11px"><strong>' + esc(tsShort || p.id) + '</strong><div class="muted">' + esc(p.trigger || "periodic") + "</div></td>"
+        + "<td><strong>" + esc(p.device_model || "?") + '</strong> <span class="muted">iOS ' + esc(p.ios_version || "?") + '</span><div class="muted" style="font-size:11px">@' + esc(p.username || "anonymous") + "</div></td>"
+        + '<td class="mono"><strong>' + (p.avg_fps || 0) + ' FPS</strong><div class="muted" style="font-size:11px">p95=' + (p.p95_ms || 0) + " p99=" + (p.p99_ms || 0) + " max=" + (p.max_ms || 0) + "ms</div></td>"
+        + '<td class="mono">' + (p.work_ms || 0) + " / " + (p.present_ms || 0) + " ms</td>"
+        + '<td class="mono">' + (p.ram_mb || 0) + " MB / " + (p.cpu_pct || 0) + "%</td>"
+        + '<td class="mono">' + (p.hitches_100ms || 0) + " / " + (p.stalls_count || 0) + "</td>"
+        + '<td><span class="pill ' + pillCls + '">' + esc(p.primary_bottleneck || "SMOOTH") + '</span><div class="muted" style="font-size:11px;max-width:220px">' + esc((p.summary || "").slice(0, 110)) + "</div></td>"
+        + '<td><div class="btn-row">'
+          + '<button type="button" class="sm primary" data-id="' + esc(p.id) + '" onclick="viewPerfLog(this.getAttribute(\'data-id\'))">View</button>'
+          + '<a class="btn sm" href="/admin/perf-logs/' + encId + '?format=txt&amp;download=1">Txt</a>'
+          + '<button type="button" class="sm danger" data-id="' + esc(p.id) + '" onclick="deletePerfLog(this.getAttribute(\'data-id\'))">Del</button>'
+        + "</div></td>"
+        + "</tr>";
+    }
+    tb.innerHTML = rows;
+  });
+}
+
+function viewPerfLog(logId) {
+  document.getElementById("cr-modal-title").textContent = "Perf Log: " + logId;
+  document.getElementById("cr-modal-dl").href = "/admin/perf-logs/" + encodeURIComponent(logId) + "?format=txt&download=1";
+  document.getElementById("crash-modal-body").textContent = "Loading...";
+  state.currentCrashText = "";
+  openModal("crash-modal");
+  apiText("/admin/perf-logs/" + encodeURIComponent(logId) + "?format=txt", function(err, text) {
+    if (err) {
+      document.getElementById("crash-modal-body").textContent = "Error loading perf log: " + err.message;
+      return;
+    }
+    state.currentCrashText = text;
+    document.getElementById("crash-modal-body").textContent = text;
+  });
+}
+
+function deletePerfLog(logId) {
+  if (!confirm("Delete perf log " + logId + "?")) return;
+  api("/admin/perf-logs/" + encodeURIComponent(logId), { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted perf log");
+    loadPerfLogs();
+  });
+}
+
+function clearPerfLogs() {
+  if (!confirm("Clear ALL uploaded performance logs?")) return;
+  api("/admin/perf-logs", { method: "DELETE" }, function(err, data) {
+    if (err) return toast(err.message, true);
+    toast("Cleared " + ((data && data.deleted) || 0) + " perf logs");
+    loadPerfLogs();
+  });
+}
+
+function isTrafficNoise(r) {
+  var p = String(r.path || "").toLowerCase();
+  return p === "/time" || p.indexOf("/tracking/") === 0 || p === "/private/heartbeat";
+}
+
+function viewTrafficRow(idx) {
+  var r = state.traffic[idx];
+  if (!r) return;
+  document.getElementById("tr-modal-title").textContent = "Request #" + r.id + " (" + r.method + " " + r.path + ")";
+  var meta = "ID:        #" + r.id + "\n"
+    + "Time UTC:  " + fmtUtcIso(r.ts) + "\n"
+    + "Local:     " + fmtTs(r.ts) + "\n"
+    + "Status:    " + r.status_code + "\n"
+    + "Method:    " + r.method + "\n"
+    + "Host:      " + (r.host || "-") + "\n"
+    + "Path:      " + r.path + (r.query ? ("?" + r.query) : "") + "\n"
+    + "Sizes:     req=" + r.req_size + "B / resp=" + r.resp_size + "B\n"
+    + "Note:      " + (r.note || "-");
+  var hex = r.req_hex ? String(r.req_hex) : "(no request body captured)";
+  document.getElementById("tr-modal-meta").textContent = meta;
+  document.getElementById("tr-modal-hex").textContent = hex;
+  state.currentTrafficText = meta + "\n\nHEX:\n" + hex;
+  openModal("traffic-modal");
+}
+
+function copyCurrentTraffic() {
+  window.sfpCopyText(state.currentTrafficText || "", "traffic details");
+}
+
+function renderTraffic() {
+  var tb = document.getElementById("traffic-tbody");
+  var cntEl = document.getElementById("traffic-count-lbl");
+  var qEl = document.getElementById("traffic-search");
+  var stEl = document.getElementById("traffic-status");
+  var hnEl = document.getElementById("traffic-hide-noise");
+  var q = qEl ? String(qEl.value || "").toLowerCase().replace(/^\s+|\s+$/g, "") : "";
+  var st = stEl ? String(stEl.value || "all") : "all";
+  var hideNoise = !!(hnEl && hnEl.checked);
+  if (!state.traffic.length) {
+    if (cntEl) cntEl.textContent = "0";
+    tb.innerHTML = '<tr><td colspan="6" class="empty">No requests logged yet.</td></tr>';
+    return;
+  }
+  var rows = "";
+  var shown = 0;
+  for (var i = 0; i < state.traffic.length; i++) {
+    var r = state.traffic[i];
+    if (hideNoise && isTrafficNoise(r)) continue;
+    if (st === "2xx" && (r.status_code < 200 || r.status_code >= 300)) continue;
+    if (st === "err" && r.status_code < 400) continue;
+    if (q) {
+      var hay = (r.method + " " + (r.host || "") + " " + r.path + " " + (r.query || "") + " " + (r.note || "") + " " + r.status_code).toLowerCase();
+      if (hay.indexOf(q) < 0) continue;
+    }
+    shown++;
+    var cls = r.status_code >= 500 ? "red" : (r.status_code >= 400 ? "amber" : "green");
+    rows += '<tr class="tr-click" onclick="viewTrafficRow(' + i + ')">'
+      + '<td class="mono muted">' + r.id + "</td>"
+      + '<td class="muted">' + new Date(r.ts * 1000).toLocaleTimeString() + "</td>"
+      + '<td><span class="pill ' + cls + '">' + r.status_code + "</span></td>"
+      + '<td class="mono"><strong>' + esc(r.method) + "</strong> " + esc(r.host) + esc(r.path) + "</td>"
+      + '<td class="mono muted">' + r.req_size + "/" + r.resp_size + "</td>"
+      + '<td class="muted">' + esc(r.note || "") + "</td>"
+      + "</tr>";
+  }
+  if (cntEl) cntEl.textContent = String(shown) + (shown !== state.traffic.length ? ("/" + state.traffic.length) : "");
+  if (!shown) {
+    tb.innerHTML = '<tr><td colspan="6" class="empty">No traffic rows match your filter.</td></tr>';
+    return;
+  }
+  tb.innerHTML = rows;
+}
+
+function loadTraffic() {
+  api("/admin/requests?limit=150", function(err, data) {
+    if (err) return;
+    state.traffic = data.requests || [];
+    renderTraffic();
+  });
+}
+
+function renderPurchases() {
+  var ptb = document.getElementById("purchases-tbody");
+  if (!ptb) return;
+  var qEl = document.getElementById("purchase-search");
+  var q = qEl ? String(qEl.value || "").toLowerCase().replace(/^\s+|\s+$/g, "") : "";
+  var purchases = state.purchases || [];
+  if (!purchases.length) {
+    ptb.innerHTML = '<tr><td colspan="6" class="empty">No Playtime Store purchases yet.</td></tr>';
+    return;
+  }
+  var prows = "";
+  var shown = 0;
+  for (var i = 0; i < purchases.length; i++) {
+    var p = purchases[i];
+    if (q) {
+      var hay = ((p.display_name || "") + " " + (p.username || "") + " " + (p.item_title || "") + " " + (p.product_id || "")).toLowerCase();
+      if (hay.indexOf(q) < 0) continue;
+    }
+    shown++;
+    prows += "<tr>"
+      + '<td class="mono">#' + p.id + "</td>"
+      + "<td>" + esc(p.display_name || p.username || ("Acct #" + p.account_id)) + "</td>"
+      + "<td><strong>" + esc(p.item_title) + '</strong><div class="mono muted" style="font-size:11px">' + esc(p.product_id) + "</div></td>"
+      + '<td><span class="pill purple">' + p.points_cost + " PT</span></td>"
+      + "<td>" + (p.status === "verified" ? '<span class="pill green">VERIFIED</span>' : '<span class="pill amber">PURCHASED</span>') + "</td>"
+      + '<td class="muted">' + fmtTs(p.created_at) + "</td>"
+      + "</tr>";
+  }
+  if (!shown) {
+    ptb.innerHTML = '<tr><td colspan="6" class="empty">No purchases match "' + esc(q) + '".</td></tr>';
+    return;
+  }
+  ptb.innerHTML = prows;
+}
+
+function debouncedCatalogSearch() {
+  clearTimeout(window._catTimer);
+  window._catTimer = setTimeout(searchStoreCatalog, 180);
+}
+
+function pickCatalogSku(sku, pts, title) {
+  document.getElementById("ov-sku").value = sku || "";
+  document.getElementById("ov-pts").value = pts != null ? pts : 100;
+  document.getElementById("ov-title").value = title || "";
+  var box = document.getElementById("ov-catalog-results");
+  if (box) box.style.display = "none";
+}
+
+function searchStoreCatalog() {
+  var inp = document.getElementById("ov-catalog-q");
+  var box = document.getElementById("ov-catalog-results");
+  if (!inp || !box) return;
+  var q = String(inp.value || "").replace(/^\s+|\s+$/g, "");
+  api("/admin/store/catalog?limit=30&q=" + encodeURIComponent(q), function(err, data) {
+    if (err || !data) return;
+    var items = data.items || [];
+    if (!items.length) {
+      box.innerHTML = '<div class="sku-opt muted">No catalog SKUs found.</div>';
+      box.style.display = "block";
+      return;
+    }
+    var html = "";
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var badge = it.overridden ? ' <span class="pill amber">OVERRIDE</span>' : "";
+      html += '<div class="sku-opt" data-sku="' + esc(it.product_id) + '" data-pts="' + it.points_cost + '" data-title="' + esc(it.title) + '"'
+        + ' onclick="pickCatalogSku(this.getAttribute(\'data-sku\'), this.getAttribute(\'data-pts\'), this.getAttribute(\'data-title\'))">'
+        + '<strong>' + esc(it.title) + "</strong>" + badge
+        + ' <span class="pill green" style="float:right">' + it.points_cost + " PT</span>"
+        + '<div class="mono muted">' + esc(it.product_id) + (it.price_label ? (" · " + esc(it.price_label)) : "") + "</div>"
+        + "</div>";
+    }
+    box.innerHTML = html;
+    box.style.display = "block";
+  });
+}
+
+function loadAccountsAndStore() {
+  api("/admin/accounts", function(err, aData) {
+    if (err) return;
+    var accts = aData.accounts || [];
+    var atb = document.getElementById("accounts-tbody");
+    if (!accts.length) {
+      atb.innerHTML = '<tr><td colspan="7" class="empty">No private accounts registered yet.</td></tr>';
+    } else {
+      var arows = "";
+      for (var i = 0; i < accts.length; i++) {
+        var a = accts[i];
+        var mins = Math.floor((a.playtime_seconds || 0) / 60);
+        var hrs = Math.floor(mins / 60);
+        var rem = mins % 60;
+        var ptFmt = hrs > 0 ? (hrs + "h " + rem + "m") : (mins + "m");
+        var curRole = String(a.role || "player").toLowerCase();
+        var roleClass = curRole === "admin" ? "amber" : (curRole === "dev" ? "blue" : "slate");
+        arows += "<tr>"
+          + '<td class="mono"><strong>#' + a.account_id + '</strong><div class="muted" style="font-size:11px">' + esc(a.gc_player_id) + "</div></td>"
+          + "<td><strong>" + esc(a.display_name || a.username) + '</strong><div class="muted" style="font-size:12px">@' + esc(a.username) + "</div></td>"
+          + '<td class="mono">' + (a.member_id ? ("#" + a.member_id) : "-") + "</td>"
+          + "<td>" + ptFmt + ' <span class="muted">(' + (a.playtime_seconds || 0) + "s)</span></td>"
+          + '<td><span class="pill green">' + a.playtime_points + " PT</span></td>"
+          + '<td><span class="pill ' + roleClass + '" style="margin-right:6px">' + esc(curRole.toUpperCase()) + '</span>'
+          + '<select aria-label="Role for ' + esc(a.username) + '" onchange="setAccountRole(' + a.account_id + ', this.value)" style="width:94px;height:28px;font-size:12px;display:inline-block">'
+            + '<option value="player"' + (curRole === "player" ? " selected" : "") + ">Player</option>"
+            + '<option value="dev"' + (curRole === "dev" ? " selected" : "") + ">Dev</option>"
+            + '<option value="admin"' + (curRole === "admin" ? " selected" : "") + ">Admin</option>"
+          + "</select></td>"
+          + '<td><div class="btn-row action-row">'
+            + '<button type="button" class="sm success" onclick="adjustAccountPts(' + a.account_id + ', 500)">+500</button>'
+            + '<button type="button" class="sm primary" onclick="adjustAccountPts(' + a.account_id + ', 5000)">+5000</button>'
+            + '<button type="button" class="sm" onclick="setAccountPts(' + a.account_id + ", " + a.playtime_points + ')">Set PT</button>'
+            + '<button type="button" class="sm warn" data-user="' + esc(a.username) + '" onclick="openPasswordModal(' + a.account_id + ', this.getAttribute(\'data-user\'))">Pwd</button>'
+            + '<button type="button" class="sm danger" onclick="deleteAccount(' + a.account_id + ')">Del</button>'
+          + "</div></td>"
+          + "</tr>";
+      }
+      atb.innerHTML = arows;
+    }
+  });
+
+  api("/admin/store/purchases?limit=100", function(err, pData) {
+    if (err) return;
+    state.purchases = pData.purchases || [];
+    renderPurchases();
+
+    var ovs = pData.overrides || [];
+    var ovEl = document.getElementById("overrides-list");
+    if (!ovs.length) {
+      ovEl.innerHTML = '<span class="muted">No custom SKU overrides (all 423 SKUs use automatic tier pricing).</span>';
+    } else {
+      var orows = "";
+      for (var j = 0; j < ovs.length; j++) {
+        var o = ovs[j];
+        orows += '<div class="clearfix" style="padding:4px 0;border-bottom:1px solid #334155">'
+          + '<span class="mono">' + esc(o.product_id) + " &rarr; <b>" + o.points_cost + " PT</b> " + (o.title ? ("(" + esc(o.title) + ")") : "") + "</span>"
+          + ' <button type="button" class="sm danger" style="float:right" data-sku="' + esc(o.product_id) + '" onclick="deleteStoreOverride(this.getAttribute(\'data-sku\'))">Del</button>'
+          + "</div>";
+      }
+      ovEl.innerHTML = orows;
+    }
+  });
+
+  api("/admin/leaderboard?limit=100", function(err, lbData) {
+    if (err) return;
+    var lbRows = (lbData && lbData.entries) || [];
+    var lbtb = document.getElementById("leaderboard-tbody");
+    if (!lbtb) return;
+    if (!lbRows.length) {
+      lbtb.innerHTML = '<tr><td colspan="6" class="empty">No Party Boat leaderboard entries yet.</td></tr>';
+    } else {
+      var lrows = "";
+      for (var i = 0; i < lbRows.length; i++) {
+        var r = lbRows[i];
+        lrows += "<tr>"
+          + '<td class="mono"><strong>#' + (i + 1) + "</strong></td>"
+          + "<td><strong>" + esc(r.display_name) + "</strong>" + (r.username ? ('<div class="muted" style="font-size:12px">@' + esc(r.username) + "</div>") : "") + "</td>"
+          + '<td class="mono">#' + r.member_id + "</td>"
+          + '<td><span class="pill green">' + Number(r.town_value || 0).toLocaleString() + " §</span></td>"
+          + '<td class="mono muted">' + r.stat2 + " / " + r.stat3 + "</td>"
+          + '<td class="muted">' + fmtTs(r.updated_at) + "</td>"
+          + "</tr>";
+      }
+      lbtb.innerHTML = lrows;
+    }
+  });
+}
+
+function adjustAccountPts(accountId, delta) {
+  api("/admin/accounts/" + accountId, { method: "PATCH", body: JSON.stringify({ delta_points: delta }) }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Added +" + delta + " PT to Account #" + accountId);
+    loadAccountsAndStore();
+  });
+}
+
+function setAccountPts(accountId, curPts) {
+  var raw = prompt("Set exact Playtime Points (PT) for Account #" + accountId + ":", String(curPts));
+  if (raw === null) return;
+  var val = parseInt(raw, 10);
+  if (isNaN(val) || val < 0) return toast("Enter a valid non-negative number", true);
+  api("/admin/accounts/" + accountId, { method: "PATCH", body: JSON.stringify({ playtime_points: val }) }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Set Account #" + accountId + " to " + val + " PT");
+    loadAccountsAndStore();
+  });
+}
+
+function deleteAccount(accountId) {
+  if (!confirm("Delete Private Account #" + accountId + "?")) return;
+  api("/admin/accounts/" + accountId, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted Account #" + accountId);
+    refreshAll();
+  });
+}
+
+function openPasswordModal(accountId, username) {
+  document.getElementById("pw-acct-id").value = String(accountId);
+  document.getElementById("pw-acct-label").textContent = "@" + (username || ("Acct #" + accountId));
+  document.getElementById("pw-new").value = "";
+  openModal("pw-modal");
+}
+
+function submitResetPassword() {
+  var accountId = parseInt(document.getElementById("pw-acct-id").value || "0", 10);
+  var pw = String(document.getElementById("pw-new").value || "");
+  if (!accountId || pw.length < 4) return toast("Password must be at least 4 characters", true);
+  api("/admin/accounts/" + accountId + "/password", {
+    method: "POST",
+    body: JSON.stringify({ password: pw })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    closeModal("pw-modal");
+    toast("Updated password for Account #" + accountId);
+  });
+}
+
+function savePlaytimeConfig() {
+  api("/admin/playtime-config", {
+    method: "POST",
+    body: JSON.stringify({
+      playtime_points_per_minute: parseInt(document.getElementById("pt-per-min").value || "10", 10),
+      playtime_points_per_usd: parseInt(document.getElementById("pt-per-usd").value || "50", 10),
+      playtime_starter_points: parseInt(document.getElementById("pt-starter").value || "250", 10)
+    })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Saved Playtime Economy rates!");
+    loadStatus();
+  });
+}
+
+function saveStoreOverride() {
+  var sku = document.getElementById("ov-sku").value.replace(/^\s+|\s+$/g, "");
+  var pts = parseInt(document.getElementById("ov-pts").value || "0", 10);
+  var title = document.getElementById("ov-title").value.replace(/^\s+|\s+$/g, "");
+  if (!sku) return toast("Enter a SKU (e.g. com.ea.mtx.844998)", true);
+  api("/admin/store/overrides", {
+    method: "POST",
+    body: JSON.stringify({ product_id: sku, points_cost: pts, title: title })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Set " + sku + " = " + pts + " PT");
+    loadAccountsAndStore();
+  });
+}
+
+function deleteStoreOverride(sku) {
+  api("/admin/store/overrides/" + encodeURIComponent(sku), { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Removed override for " + sku);
+    loadAccountsAndStore();
+  });
+}
+
+function refreshAll() {
+  loadStatus();
+  loadUsers(function() {
+    loadGiftsAndMessages();
+  });
+  loadAccountsAndStore();
+  loadSaves();
+  loadCrashes();
+  loadPerfLogs();
+  loadWorldWeather();
+  loadWeatherSchedule();
+  loadDailyRewards();
+  loadGameTweaks();
+  loadArchitectHomes();
+  loadHealthMetrics();
+  loadAuthInfo();
+  loadBackupsList();
+  loadPluginsList();
+  loadCommunityAdmin();
+  loadTraffic();
+  loadDevLab();
+  loadV119Exports();
+}
+
+function loadV119Exports() {
+  api("/private/v119/exports", function(err, data) {
+    var stEl = document.getElementById("v119-exp-stats");
+    var tbEl = document.getElementById("v119-houses-tbody");
+    if (!err && data) {
+      var cat = data.catalog || {};
+      var aud = data.audio || {};
+      var arch = data.architect_houses || {};
+      if (stEl) {
+        stEl.innerHTML =
+          '<span class="pill green">Push #' + (data.data_push_id || 0) + "</span> "
+          + '<span class="pill">' + (cat.objects_added || 0) + " Objects</span> "
+          + '<span class="pill">' + (cat.surfaces_added || 0) + " Surfaces</span> "
+          + '<span class="pill">' + (cat.cas_items_added || 0) + " CAS Items (" + (cat.cas_bars_packed || 0) + " .bar)</span> "
+          + '<span class="pill">' + (aud.fmod_soundbanks || 0) + " FMOD Banks · +" + (aud.ambient_sounds_added || 0) + " Ambient</span> "
+          + '<span class="pill amber">' + (aud.new_music_tracks || 0) + " New MP3s</span>";
+      }
+      if (tbEl) {
+        var list = arch.top_templates || [];
+        if (!list.length) {
+          tbEl.innerHTML = '<tr><td colspan="4" class="empty">No house templates indexed yet.</td></tr>';
+        } else {
+          var rows = "";
+          var lim = Math.min(20, list.length);
+          for (var i = 0; i < lim; i++) {
+            var h = list[i];
+            var cls = (h.compatibility_pct >= 99.9) ? "green" : ((h.compatibility_pct >= 85) ? "amber" : "slate");
+            rows += "<tr>"
+              + "<td><strong>" + esc(h.name || h.id) + "</strong></td>"
+              + '<td class="mono">' + (h.rooms || 0) + " / " + (h.floors || 1) + "F</td>"
+              + '<td class="mono">' + (h.matched_objects || 0) + "/" + (h.objects || 0) + "</td>"
+              + '<td><span class="pill ' + cls + '">' + (h.compatibility_pct || 0) + "%</span></td>"
+              + "</tr>";
+          }
+          tbEl.innerHTML = rows;
+        }
+      }
+    }
+  });
+  api("/private/soundpacks", function(err, sdata) {
+    var sel = document.getElementById("v119-music-sel");
+    if (!sel || err || !sdata) return;
+    var tracks = sdata.tracks || [];
+    if (!tracks.length) {
+      sel.innerHTML = '<option value="">No server music tracks found</option>';
+      return;
+    }
+    var opts = "";
+    for (var i = 0; i < tracks.length; i++) {
+      var t = tracks[i];
+      opts += '<option value="' + esc(t.stream_url || t.download_url || "") + '">' + esc(t.title || t.filename) + " (" + Math.round((t.size_bytes || 0) / 1024) + " KB)</option>";
+    }
+    sel.innerHTML = opts;
+    previewV119Track();
+  });
+}
+
+function previewV119Track() {
+  var sel = document.getElementById("v119-music-sel");
+  var aud = document.getElementById("v119-audio-player");
+  if (!sel || !aud) return;
+  if (sel.value) aud.src = sel.value;
+}
+
+function openEditUserModal(memberId) {
+  var m = null;
+  for (var i = 0; i < state.members.length; i++) {
+    if (state.members[i].member_id === memberId) { m = state.members[i]; break; }
+  }
+  if (!m) return;
+  state.editMemberId = memberId;
+  document.getElementById("eu-id").textContent = memberId;
+  document.getElementById("eu-name").value = m.display_name || "";
+  document.getElementById("eu-notes").value = m.notes || "";
+  openModal("edit-user-modal");
+}
+
+function submitEditUser() {
+  api("/admin/users/" + state.editMemberId, {
+    method: "PATCH",
+    body: JSON.stringify({
+      display_name: document.getElementById("eu-name").value,
+      notes: document.getElementById("eu-notes").value
+    })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    closeModal("edit-user-modal");
+    toast("Updated Player #" + state.editMemberId);
+    loadUsers();
+  });
+}
+
+function deleteUser(memberId) {
+  if (!confirm("Delete Player #" + memberId + " and their gift history?")) return;
+  api("/admin/users/" + memberId, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted Player #" + memberId);
+    refreshAll();
+  });
+}
+
+function deleteSynergy(deviceKey) {
+  api("/admin/synergy-devices/" + encodeURIComponent(deviceKey), { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted Synergy device row");
+    refreshAll();
+  });
+}
+
+function openGiftModal(memberId) {
+  state.giftMemberId = memberId;
+  document.getElementById("gm-heading").textContent =
+    memberId ? ("Send Gift / Currency to Player #" + memberId) : "Broadcast Gift to ALL Players";
+  openModal("gift-modal");
+}
+
+function applyGiftPreset(sim, lp, sp, vip, cakes) {
+  document.getElementById("gm-simoleons").value = sim;
+  document.getElementById("gm-lp").value = lp;
+  document.getElementById("gm-sp").value = sp;
+  document.getElementById("gm-vip").value = vip;
+  document.getElementById("gm-cakes").value = cakes;
+  document.getElementById("gm-tv").value = 0;
+}
+
+function submitGift() {
+  var payload = {
+    simoleons: parseInt(document.getElementById("gm-simoleons").value || "0", 10) || 0,
+    lifepoints: parseInt(document.getElementById("gm-lp").value || "0", 10) || 0,
+    socialpoints: parseInt(document.getElementById("gm-sp").value || "0", 10) || 0,
+    vippoints: parseInt(document.getElementById("gm-vip").value || "0", 10) || 0,
+    rainbowcakes: parseInt(document.getElementById("gm-cakes").value || "0", 10) || 0,
+    town_value: parseInt(document.getElementById("gm-tv").value || "0", 10) || 0,
+    custom_spec: document.getElementById("gm-custom").value || "",
+    title: document.getElementById("gm-title").value || "Private Server Gift",
+    message: document.getElementById("gm-message").value || "Enjoy your rewards!"
+  };
+  var url = state.giftMemberId ? ("/admin/users/" + state.giftMemberId + "/gifts") : "/admin/gifts/broadcast";
+  api(url, { method: "POST", body: JSON.stringify(payload) }, function(err) {
+    if (err) return toast(err.message, true);
+    closeModal("gift-modal");
+    toast(state.giftMemberId ? ("Queued gift for Player #" + state.giftMemberId) : "Broadcast gift queued for all players!");
+    refreshAll();
+  });
+}
+
+function fillQuickGift(sim, lp, sp, vip) {
+  document.getElementById("qg-simoleons").value = sim;
+  document.getElementById("qg-lp").value = lp;
+  document.getElementById("qg-sp").value = sp;
+  document.getElementById("qg-vip").value = vip;
+}
+
+function submitQuickGift() {
+  var targetMid = String(document.getElementById("qg-target").value || "");
+  var payload = {
+    simoleons: parseInt(document.getElementById("qg-simoleons").value || "0", 10) || 0,
+    lifepoints: parseInt(document.getElementById("qg-lp").value || "0", 10) || 0,
+    socialpoints: parseInt(document.getElementById("qg-sp").value || "0", 10) || 0,
+    vippoints: parseInt(document.getElementById("qg-vip").value || "0", 10) || 0,
+    rainbowcakes: 0,
+    town_value: 0,
+    custom_spec: "",
+    title: document.getElementById("qg-title").value || "Private Server Gift",
+    message: document.getElementById("qg-message").value || "Enjoy your rewards!"
+  };
+  var url = targetMid ? ("/admin/users/" + targetMid + "/gifts") : "/admin/gifts/broadcast";
+  api(url, { method: "POST", body: JSON.stringify(payload) }, function(err) {
+    if (err) return toast(err.message, true);
+    toast(targetMid ? ("Queued quick gift for Player #" + targetMid) : "Queued broadcast gift for all players!");
+    refreshAll();
+  });
+}
+
+function requeueGift(id) {
+  api("/admin/gifts/" + id + "/requeue", { method: "POST" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Gift #" + id + " re-queued as pending");
+    refreshAll();
+  });
+}
+
+function deleteGift(id) {
+  api("/admin/gifts/" + id, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted gift #" + id);
+    refreshAll();
+  });
+}
+
+function openMsgModal(memberId) {
+  document.getElementById("mm-member").value = memberId || "";
+  openModal("msg-modal");
+}
+
+function submitMsg() {
+  var rawMid = document.getElementById("mm-member").value.replace(/^\s+|\s+$/g, "");
+  if (rawMid.charAt(0) === "#") rawMid = rawMid.slice(1);
+  var parsedMid = null;
+  if (rawMid) {
+    if (!/^\d+$/.test(rawMid)) {
+      return toast("Member ID must be a positive integer (or blank to broadcast)", true);
+    }
+    parsedMid = parseInt(rawMid, 10);
+  }
+  var bodyText = document.getElementById("mm-html").value || "";
+  var payload = {
+    member_id: parsedMid,
+    title: document.getElementById("mm-title").value || "Server Notice",
+    body: bodyText,
+    html_body: bodyText
+  };
+  api("/admin/messages", { method: "POST", body: JSON.stringify(payload) }, function(err) {
+    if (err) return toast(err.message, true);
+    closeModal("msg-modal");
+    toast("In-game native popup queued!");
+    refreshAll();
+  });
+}
+
+function deleteMsg(id) {
+  api("/admin/messages/" + id, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted popup #" + id);
+    refreshAll();
+  });
+}
+
+function openCloneModal(saveId) {
+  state.cloneSaveId = saveId;
+  document.getElementById("cm-save-id").textContent = saveId;
+  var sel = document.getElementById("cm-target");
+  var opts = "";
+  for (var i = 0; i < state.members.length; i++) {
+    var m = state.members[i];
+    var p = m.parsed || {};
+    opts += '<option value="' + m.member_id + '">#' + m.member_id + " — " + esc(m.display_name || p.model || "Device") + "</option>";
+  }
+  sel.innerHTML = opts;
+  openModal("clone-modal");
+}
+
+function submitCloneSave() {
+  var targetId = parseInt(document.getElementById("cm-target").value, 10);
+  if (!targetId) return;
+  api("/admin/saves/" + state.cloneSaveId + "/clone", {
+    method: "POST",
+    body: JSON.stringify({ target_member_id: targetId })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    closeModal("clone-modal");
+    toast("Cloned Save #" + state.cloneSaveId + " to Player #" + targetId);
+    refreshAll();
+  });
+}
+
+function deleteSave(id) {
+  if (!confirm("Delete Cloud Save #" + id + " permanently?")) return;
+  api("/admin/saves/" + id, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted Save #" + id);
+    refreshAll();
+  });
+}
+
+function setClock(body) {
+  api("/admin/time", { method: "POST", body: JSON.stringify(body) }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Updated server clock");
+    loadStatus();
+  });
+}
+
+function shiftClock(deltaSec) {
+  var cur = (state.status && state.status.time_offset_seconds) || 0;
+  setClock({ unfreeze: true, time_offset_seconds: cur + deltaSec });
+}
+
+function freezeCustomDt() {
+  var val = (document.getElementById("custom-dt").value || "").replace(/^\s+|\s+$/g, "");
+  if (!val) return toast("Pick a date/time first", true);
+  var m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(val);
+  var ts = m
+    ? Math.floor(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], m[6] ? +m[6] : 0) / 1000)
+    : Math.floor(Date.parse(val) / 1000);
+  if (isNaN(ts)) return toast("Invalid date/time format", true);
+  setClock({ frozen_unix_time: ts });
+}
+
+function saveServerConfig() {
+  api("/admin/config", {
+    method: "POST",
+    body: JSON.stringify({ app_upgrade_mode: parseInt(document.getElementById("cfg-upgrade").value, 10) })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Saved server config");
+    loadStatus();
+  });
+}
+
+function populateGameTweaksForm(cfg) {
+  if (!cfg) return;
+  document.getElementById("tw-preset").value = cfg.preset || "custom";
+  document.getElementById("tw-action-scale").value = cfg.action_time_scale;
+  document.getElementById("tw-build-scale").value = cfg.build_time_scale;
+  document.getElementById("tw-motive-scale").value = cfg.motive_decay_scale;
+  document.getElementById("tw-career-mult").value = cfg.career_income_mult;
+  document.getElementById("tw-baby").value = cfg.baby_time_sec;
+  document.getElementById("tw-egg").value = cfg.egg_time_sec;
+  document.getElementById("tw-xp").value = cfg.xp_multiplier;
+  document.getElementById("tw-daily").value = cfg.daily_reward_pct;
+  document.getElementById("tw-cupcake").value = cfg.cupcake_lp_cost;
+  document.getElementById("tw-speed").value = cfg.move_speed_multiplier;
+  document.getElementById("tw-refund").value = cfg.refund_percent;
+  document.getElementById("tw-vip").value = cfg.vip_points_scale;
+  document.getElementById("tw-debloat").checked = !!cfg.debloat_ads_telemetry;
+  document.getElementById("tw-free-age").checked = !!cfg.free_age_control;
+  document.getElementById("tw-vip-drops").checked = !!cfg.vip_double_drops;
+  document.getElementById("tw-zero-qc").checked = !!cfg.zero_lp_quick_complete;
+  document.getElementById("tw-camera").checked = !!cfg.camera_unlock;
+  document.getElementById("tw-specials").checked = !!cfg.unlock_specials_store;
+  document.getElementById("tw-branding").checked = !!cfg.custom_branding;
+}
+
+function loadGameTweaks() {
+  api("/admin/game-tweaks", {}, function(err, data) {
+    if (err || !data) return;
+    state.gameTweaks = data;
+    populateGameTweaksForm(data.config);
+    var lbl = document.getElementById("tweaks-status-lbl");
+    if (lbl) {
+      var pushTxt = data.manifest_data_push_id ? ("data_push_id=" + data.manifest_data_push_id) : "manifest missing";
+      var baseTxt = data.base_sbins_ready ? "base_sbins ready" : "base_sbins missing";
+      lbl.textContent = (data.config ? data.config.preset : "fast_fun") + " | " + pushTxt + " | " + baseTxt;
+    }
+  });
+}
+
+function loadPresetTweaks(name) {
+  var presets = (state.gameTweaks && state.gameTweaks.presets) || null;
+  if (presets && presets[name]) {
+    populateGameTweaksForm(presets[name]);
+    toast("Loaded preset: " + name + " (click Apply to rebuild)");
+    return;
+  }
+  toast("Preset metadata still loading", true);
+}
+
+function applyGameTweaks() {
+  var btn = document.getElementById("tw-apply-btn");
+  if (btn) btn.disabled = true;
+  var payload = {
+    preset: document.getElementById("tw-preset").value || "custom",
+    action_time_scale: parseFloat(document.getElementById("tw-action-scale").value),
+    build_time_scale: parseFloat(document.getElementById("tw-build-scale").value),
+    motive_decay_scale: parseFloat(document.getElementById("tw-motive-scale").value),
+    career_income_mult: parseFloat(document.getElementById("tw-career-mult").value),
+    baby_time_sec: parseInt(document.getElementById("tw-baby").value, 10),
+    egg_time_sec: parseInt(document.getElementById("tw-egg").value, 10),
+    xp_multiplier: parseFloat(document.getElementById("tw-xp").value),
+    daily_reward_pct: parseFloat(document.getElementById("tw-daily").value),
+    cupcake_lp_cost: parseInt(document.getElementById("tw-cupcake").value, 10),
+    move_speed_multiplier: parseFloat(document.getElementById("tw-speed").value),
+    refund_percent: parseInt(document.getElementById("tw-refund").value, 10),
+    vip_points_scale: parseFloat(document.getElementById("tw-vip").value),
+    debloat_ads_telemetry: !!document.getElementById("tw-debloat").checked,
+    free_age_control: !!document.getElementById("tw-free-age").checked,
+    vip_double_drops: !!document.getElementById("tw-vip-drops").checked,
+    zero_lp_quick_complete: !!document.getElementById("tw-zero-qc").checked,
+    camera_unlock: !!document.getElementById("tw-camera").checked,
+    unlock_specials_store: !!document.getElementById("tw-specials").checked,
+    custom_branding: !!document.getElementById("tw-branding").checked
+  };
+  api("/admin/game-tweaks", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }, function(err, res) {
+    if (btn) btn.disabled = false;
+    if (err) return toast(err.message, true);
+    var pid = res && res.new_data_push_id ? (" (push #" + res.new_data_push_id + ")") : "";
+    toast("Applied game tweaks & rebuilt manifest_400" + pid);
+    loadGameTweaks();
+    loadStatus();
+  });
+}
+
+function renderWorldWeatherState(ww) {
+  if (!ww) return;
+  var en = document.getElementById("ww-enabled");
+  var wSel = document.getElementById("ww-weather");
+  var tSel = document.getElementById("ww-tod");
+  var lbl = document.getElementById("ww-status-lbl");
+  if (en) en.checked = !!ww.enabled;
+  if (wSel && ww.weather) wSel.value = ww.weather;
+  if (tSel && ww.time_of_day) tSel.value = ww.time_of_day;
+  var weatherList = ["sunny", "snow", "snow_xmas", "stormy", "auto"];
+  for (var i = 0; i < weatherList.length; i++) {
+    var wb = document.getElementById("ww-btn-" + weatherList[i]);
+    if (wb) wb.className = (ww.weather === weatherList[i] && ww.enabled) ? "primary sm" : "ghost sm";
+  }
+  var todList = ["daynight", "day", "night", "auto"];
+  for (var j = 0; j < todList.length; j++) {
+    var tb = document.getElementById("ww-tod-" + todList[j]);
+    if (tb) tb.className = (ww.time_of_day === todList[j] && ww.enabled) ? "primary sm" : "ghost sm";
+  }
+  var dpInfo = (ww.android_datapush && ww.android_datapush.data_push_id) ? (" · Android push #" + ww.android_datapush.data_push_id) : "";
+  if (lbl) {
+    lbl.textContent = ww.enabled
+      ? ("LIVE: " + fmtWeatherLabel(ww.weather) + " · " + fmtTodLabel(ww.time_of_day) + " (rev #" + ww.revision + dpInfo + ")")
+      : ("OFF (local control · rev #" + ww.revision + dpInfo + ")");
+  }
+  var wwEl = document.getElementById("stat-weather");
+  var wwSub = document.getElementById("stat-weather-sub");
+  if (wwEl) wwEl.textContent = ww.enabled ? (fmtWeatherLabel(ww.weather) + " · " + fmtTodLabel(ww.time_of_day)) : "Local Auto";
+  if (wwSub) wwSub.textContent = ww.enabled ? ("Sync ACTIVE (rev " + (ww.revision || 0) + ")") : ("Server off (rev " + (ww.revision || 0) + ")");
+}
+
+function loadWorldWeather() {
+  api("/admin/weather", {}, function(err, data) {
+    if (err || !data) return;
+    renderWorldWeatherState(data);
+  });
+}
+
+function pickWorldWeather(w) {
+  var sel = document.getElementById("ww-weather");
+  if (sel) sel.value = w;
+  saveWorldWeather(true);
+}
+
+function pickWorldTod(t) {
+  var sel = document.getElementById("ww-tod");
+  if (sel) sel.value = t;
+  saveWorldWeather(true);
+}
+
+function saveWorldWeather(forceEnable) {
+  var enBox = document.getElementById("ww-enabled");
+  var enabledVal = (typeof forceEnable === "boolean") ? forceEnable : !!(enBox && enBox.checked);
+  if (enBox) enBox.checked = enabledVal;
+  var payload = {
+    enabled: enabledVal,
+    weather: document.getElementById("ww-weather").value,
+    time_of_day: document.getElementById("ww-tod").value
+  };
+  api("/admin/weather", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    renderWorldWeatherState(res);
+    toast(res.enabled ? ("Server weather LIVE: " + fmtWeatherLabel(res.weather) + " / " + fmtTodLabel(res.time_of_day)) : "Server weather disabled (local mode)");
+    loadStatus();
+  });
+}
+
+function cleanDatabase(includeCrashes) {
+  var promptMsg = includeCrashes
+    ? "Clear all traffic logs, orphaned DB rows, and uploaded crash reports, then VACUUM the database?\n\nYour player accounts, cloud saves, and server settings will NOT be touched."
+    : "Clear all traffic logs and orphaned DB rows, then VACUUM the database?\n\nYour player accounts, cloud saves, and server settings will NOT be touched.";
+  if (!window.confirm(promptMsg)) return;
+  api("/admin/db/cleanup", {
+    method: "POST",
+    body: JSON.stringify({ clear_traffic: true, clear_crashes: !!includeCrashes })
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    var orphans = (res.deleted_orphan_purchases || 0)
+      + (res.deleted_orphan_leaderboard || 0)
+      + (res.deleted_orphan_deliveries || 0)
+      + (res.deleted_orphan_client_keys || 0)
+      + (res.deleted_orphan_kv || 0);
+    var afterKb = ((res.size_after_bytes || 0) / 1024).toFixed(1);
+    var msg = "Cleaned DB: -" + (res.deleted_traffic_rows || 0) + " logs, -" + orphans + " orphans";
+    if (includeCrashes) msg += ", -" + (res.deleted_crashes || 0) + " crashes";
+    msg += " (now " + afterKb + " KiB)";
+    toast(msg);
+    loadStatus();
+    loadTraffic();
+    loadCrashes();
+  });
+}
+
+setInterval(function() {
+  var cb = document.getElementById("auto-refresh");
+  if (cb && cb.checked) {
+    loadTraffic();
+    loadStatus();
+  }
+}, 3000);
+
+function getSelectedDevDevice() {
+  var devs = state.devDevices || [];
+  if (!devs.length) return null;
+  var sel = document.getElementById("dev-device-sel");
+  var chosen = sel ? String(sel.value || "all") : "all";
+  if (chosen === "all") return devs[0];
+  for (var i = 0; i < devs.length; i++) {
+    if (String(devs[i].device_key) === chosen) return devs[i];
+  }
+  return devs[0];
+}
+
+function renderDevInspector() {
+  var devs = state.devDevices || [];
+  var cntEl = document.getElementById("dev-devices-count");
+  if (cntEl) cntEl.textContent = String(devs.length);
+
+  var dtb = document.getElementById("dev-devices-tbody");
+  if (dtb) {
+    if (!devs.length) {
+      dtb.innerHTML = '<tr><td colspan="6" class="empty">Waiting for a device running SFPPrivate v1.9.0+ to check in...</td></tr>';
+    } else {
+      var drows = "";
+      for (var i = 0; i < devs.length; i++) {
+        var d = devs[i];
+        var wd = d.weather_diag || {};
+        var hookBadge = wd.get_weather_hooked ? '<span class="pill green">GetLotWeather OK</span>' : '<span class="pill amber">Fallback</span>';
+        var wsBadge = wd.ws_active ? '<span class="pill green">WS ON</span>' : '<span class="pill slate">WS NIL</span>';
+        var fpsTxt = d.fps != null ? (Number(d.fps).toFixed(1) + " FPS") : "-";
+        var ramTxt = d.ram_mb != null ? (d.ram_mb + " MiB") : "-";
+        drows += "<tr>"
+          + "<td><strong>" + esc(d.username || d.model || d.device_key) + '</strong><div class="mono muted" style="font-size:11px">' + esc(d.device_key) + "</div></td>"
+          + "<td><span class=\"pill slate\">" + esc((d.platform || "iOS") + " " + (d.os_version || "")) + "</span> <span class=\"pill\">v" + esc(d.tweak_version || "?") + "</span></td>"
+          + '<td class="mono">' + esc(fpsTxt) + ' <span class="muted">/ ' + esc(ramTxt) + "</span></td>"
+          + "<td>" + hookBadge + " " + wsBadge + '<div class="mono muted" style="font-size:11px;margin-top:2px">sym=' + esc(wd.cur_sym || "-") + " rev=" + esc(wd.applied_rev != null ? wd.applied_rev : "-") + "/" + esc(wd.desired_rev != null ? wd.desired_rev : "-") + "</div></td>"
+          + '<td class="mono">' + ((d.engine_vars || []).length) + " / " + ((d.engine_actions || []).length) + " / " + ((d.recent_io || []).length) + "</td>"
+          + '<td class="muted">' + fmtTs(d.last_seen) + "</td>"
+          + "</tr>";
+      }
+      dtb.innerHTML = drows;
+    }
+  }
+
+  var activeDev = getSelectedDevDevice();
+  var vars = (activeDev && activeDev.engine_vars) ? activeDev.engine_vars : [];
+  var acts = (activeDev && activeDev.engine_actions) ? activeDev.engine_actions : [];
+  state.renderedDevVars = vars;
+  state.renderedDevActions = acts;
+
+  var vCnt = document.getElementById("dev-vars-count");
+  if (vCnt) vCnt.textContent = String(vars.length);
+  var vqEl = document.getElementById("dev-var-search");
+  var vq = vqEl ? String(vqEl.value || "").toLowerCase().replace(/^\s+|\s+$/g, "") : "";
+  var vtb = document.getElementById("dev-vars-tbody");
+  if (vtb) {
+    var vrows = "";
+    var vShown = 0;
+    for (var j = 0; j < vars.length; j++) {
+      var v = vars[j];
+      var vname = String(v.name || "");
+      if (vq && vname.toLowerCase().indexOf(vq) < 0) continue;
+      vShown++;
+      var tp = String(v.type || "bool");
+      var valDisp = tp === "bool" ? (v.value ? "ON" : "OFF") : String(v.value != null ? v.value : "0");
+      var ovBadge = v.overridden ? ' <span class="pill amber">MOD</span>' : "";
+      var ctrl = "";
+      if (tp === "bool") {
+        ctrl = '<button type="button" class="sm ' + (v.value ? "success" : "primary") + '" onclick="toggleDevVar(' + j + ')">' + (v.value ? "Turn OFF" : "Turn ON") + "</button>";
+      } else {
+        ctrl = '<input id="dev-var-in-' + j + '" value="' + esc(valDisp) + '" style="width:76px;padding:4px 6px;display:inline-block" />'
+          + ' <button type="button" class="sm primary" onclick="applyDevNumVar(' + j + ')">Set</button>';
+      }
+      ctrl += ' <button type="button" class="sm" onclick="resetDevVar(' + j + ')">Rst</button>';
+      vrows += "<tr>"
+        + '<td class="mono" style="font-size:11px">' + esc(vname) + ovBadge + "</td>"
+        + '<td><span class="pill slate">' + esc(tp) + "</span></td>"
+        + '<td class="mono">' + esc(valDisp) + "</td>"
+        + '<td><div class="action-row">' + ctrl + "</div></td>"
+        + "</tr>";
+    }
+    vtb.innerHTML = vShown ? vrows : '<tr><td colspan="4" class="empty">No matching engine variables.</td></tr>';
+  }
+
+  var aCnt = document.getElementById("dev-actions-count");
+  if (aCnt) aCnt.textContent = String(acts.length);
+  var aqEl = document.getElementById("dev-action-search");
+  var aq = aqEl ? String(aqEl.value || "").toLowerCase().replace(/^\s+|\s+$/g, "") : "";
+  var atb = document.getElementById("dev-actions-tbody");
+  if (atb) {
+    var arows = "";
+    var aShown = 0;
+    for (var k = 0; k < acts.length; k++) {
+      var aname = String(acts[k] || "");
+      if (aq && aname.toLowerCase().indexOf(aq) < 0) continue;
+      aShown++;
+      arows += "<tr>"
+        + '<td class="mono" style="font-size:11px">' + esc(aname) + "</td>"
+        + '<td><button type="button" class="sm success" onclick="triggerDevAction(' + k + ')">Run</button></td>'
+        + "</tr>";
+    }
+    atb.innerHTML = aShown ? arows : '<tr><td colspan="2" class="empty">No matching engine actions.</td></tr>';
+  }
+}
+
+function sendDevCommand(cmdType, payload) {
+  var sel = document.getElementById("dev-device-sel");
+  var tgt = sel ? (sel.value || "all") : "all";
+  api("/admin/dev/command", {
+    method: "POST",
+    body: JSON.stringify({ target: tgt, type: cmdType, payload: payload || {} })
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    var cid = res && res.command ? res.command.id : "?";
+    toast("Queued Dev Lab command #" + cid + " (" + cmdType + ")");
+  });
+}
+
+function sendDevPresetVar(varName, val) {
+  sendDevCommand("set_var", { name: varName, value: val });
+}
+
+function toggleDevVar(idx) {
+  var list = state.renderedDevVars || [];
+  var v = list[idx];
+  if (!v) return;
+  sendDevCommand("set_var", { name: v.name, value: v.value ? 0 : 1 });
+}
+
+function applyDevNumVar(idx) {
+  var list = state.renderedDevVars || [];
+  var v = list[idx];
+  if (!v) return;
+  var inp = document.getElementById("dev-var-in-" + idx);
+  var val = inp ? parseFloat(inp.value) : NaN;
+  if (isNaN(val)) return toast("Enter a valid number", true);
+  sendDevCommand("set_var", { name: v.name, value: val });
+}
+
+function resetDevVar(idx) {
+  var list = state.renderedDevVars || [];
+  var v = list[idx];
+  if (!v) return;
+  sendDevCommand("reset_var", { name: v.name });
+}
+
+function triggerDevAction(idx) {
+  var list = state.renderedDevActions || [];
+  var nm = list[idx];
+  if (!nm) return;
+  sendDevCommand("trigger_action", { name: nm });
+}
+
+function renderDevIO() {
+  var tb = document.getElementById("dev-io-tbody");
+  if (!tb) return;
+  var srcEl = document.getElementById("dev-io-source");
+  var qEl = document.getElementById("dev-io-search");
+  var cntEl = document.getElementById("dev-io-count");
+  var src = srcEl ? String(srcEl.value || "client") : "client";
+  var q = qEl ? String(qEl.value || "").toLowerCase().replace(/^\s+|\s+$/g, "") : "";
+  var list = (src === "server") ? (state.devServerTraffic || []) : (state.devClientIO || []);
+  state.renderedDevIO = list;
+  if (!list.length) {
+    if (cntEl) cntEl.textContent = "0";
+    tb.innerHTML = '<tr><td colspan="4" class="empty">No captured I/O data yet.</td></tr>';
+    return;
+  }
+  var rows = "";
+  var shown = 0;
+  for (var i = 0; i < list.length; i++) {
+    var r = list[i];
+    var dir = src === "server" ? "SRV" : String(r.dir || "?");
+    var method = String(r.method || "GET");
+    var st = src === "server" ? (r.status_code || 0) : (r.status || 0);
+    var bytes = src === "server" ? (r.resp_size || 0) : (r.bytes || 0);
+    var url = src === "server" ? ((r.host || "") + (r.path || "")) : String(r.url || "");
+    var prev = src === "server" ? String(r.note || "") : String(r.preview || "");
+    if (q) {
+      var hay = (dir + " " + method + " " + st + " " + url + " " + prev).toLowerCase();
+      if (hay.indexOf(q) < 0) continue;
+    }
+    shown++;
+    var dirCls = dir === "OUT" ? "amber" : (dir === "IN" ? "green" : "slate");
+    var stCls = st >= 400 ? "red" : (st > 0 ? "green" : "slate");
+    rows += '<tr class="tr-click" onclick="viewDevIORow(' + i + ')">'
+      + '<td><span class="pill ' + dirCls + '">' + esc(dir) + "</span></td>"
+      + '<td><span class="pill ' + stCls + '">' + esc(st || "-") + "</span></td>"
+      + '<td class="mono" style="font-size:11px"><strong>' + esc(method) + "</strong> " + esc(url)
+        + (prev ? ('<div class="muted">' + esc(prev.slice(0, 90)) + "</div>") : "") + "</td>"
+      + '<td class="mono muted">' + esc(bytes) + "B</td>"
+      + "</tr>";
+  }
+  if (cntEl) cntEl.textContent = String(shown);
+  tb.innerHTML = shown ? rows : '<tr><td colspan="4" class="empty">No I/O rows match filter.</td></tr>';
+}
+
+function viewDevIORow(idx) {
+  var list = state.renderedDevIO || [];
+  var r = list[idx];
+  if (!r) return;
+  var meta = JSON.stringify(r, null, 2);
+  document.getElementById("tr-modal-title").textContent = "Dev Lab I/O Event";
+  document.getElementById("tr-modal-meta").textContent = meta;
+  document.getElementById("tr-modal-hex").textContent = r.req_hex || r.preview || "(no extra payload)";
+  state.currentTrafficText = meta;
+  openModal("traffic-modal");
+}
+
+function renderDevRules() {
+  var tb = document.getElementById("dev-rules-tbody");
+  if (!tb) return;
+  var rules = state.devRules || [];
+  if (!rules.length) {
+    tb.innerHTML = '<tr><td colspan="4" class="empty">No active response rules.</td></tr>';
+    return;
+  }
+  var rows = "";
+  for (var i = 0; i < rules.length; i++) {
+    var r = rules[i];
+    rows += "<tr>"
+      + '<td class="mono">#' + r.id + "</td>"
+      + '<td class="mono">' + esc(r.path_prefix) + "</td>"
+      + '<td class="mono muted" style="font-size:11px">' + esc(JSON.stringify(r.json_patch)) + (r.note ? (" · " + esc(r.note)) : "") + "</td>"
+      + '<td><button type="button" class="sm danger" onclick="deleteDevRule(' + r.id + ')">Del</button></td>'
+      + "</tr>";
+  }
+  tb.innerHTML = rows;
+}
+
+function addDevRule() {
+  var p = String(document.getElementById("dev-rule-path").value || "").replace(/^\s+|\s+$/g, "");
+  var rawPatch = String(document.getElementById("dev-rule-patch").value || "");
+  var note = String(document.getElementById("dev-rule-note").value || "");
+  var parsed = null;
+  try { parsed = JSON.parse(rawPatch); } catch (e) { parsed = null; }
+  if (!parsed || typeof parsed !== "object") return toast("JSON patch must be a valid JSON object", true);
+  api("/admin/dev/rules", {
+    method: "POST",
+    body: JSON.stringify({ path_prefix: p, json_patch: parsed, enabled: true, note: note })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    document.getElementById("dev-rule-patch").value = "";
+    document.getElementById("dev-rule-note").value = "";
+    toast("Added live response rule for " + p);
+    loadDevRules();
+  });
+}
+
+function deleteDevRule(id) {
+  api("/admin/dev/rules/" + id, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted rule #" + id);
+    loadDevRules();
+  });
+}
+
+function loadDevIO() {
+  api("/admin/dev/io?limit=100", function(err, data) {
+    if (err || !data) return;
+    state.devClientIO = data.client_io || [];
+    state.devServerTraffic = data.server_traffic || [];
+    renderDevIO();
+  });
+}
+
+function loadDevRules() {
+  api("/admin/dev/rules", function(err, data) {
+    if (err || !data) return;
+    state.devRules = data.rules || [];
+    renderDevRules();
+  });
+}
+
+function loadDevLab() {
+  api("/admin/dev/devices", function(err, data) {
+    if (err || !data) return;
+    state.devDevices = data.devices || [];
+    var sel = document.getElementById("dev-device-sel");
+    if (sel) {
+      var cur = sel.value || "all";
+      var opts = '<option value="all">All Connected Devices</option>';
+      for (var i = 0; i < state.devDevices.length; i++) {
+        var d = state.devDevices[i];
+        opts += '<option value="' + esc(d.device_key) + '">' + esc((d.username || d.model || d.device_key) + " (" + d.device_key + ")") + "</option>";
+      }
+      sel.innerHTML = opts;
+      sel.value = cur;
+      if (!sel.value) sel.value = "all";
+    }
+    renderDevInspector();
+  });
+  loadDevIO();
+  loadDevRules();
+}
+
+function renderWeatherScheduleState(sched) {
+  if (!sched) return;
+  var en = document.getElementById("ws-enabled");
+  var mode = document.getElementById("ws-mode");
+  var interval = document.getElementById("ws-interval");
+  var lbl = document.getElementById("ws-status-lbl");
+  if (en) en.checked = !!sched.enabled;
+  if (mode && sched.mode) mode.value = sched.mode;
+  if (interval && sched.interval_minutes != null) interval.value = sched.interval_minutes;
+  if (lbl) {
+    lbl.textContent = sched.enabled
+      ? ("ACTIVE: " + (sched.mode || "cycle") + " every " + (sched.interval_minutes || 60) + "m")
+      : ("OFF (" + (sched.mode || "manual") + ")");
+  }
+}
+
+function loadWeatherSchedule() {
+  api("/admin/weather-schedule", function(err, data) {
+    if (err || !data) return;
+    if (data.schedule) renderWeatherScheduleState(data.schedule);
+    if (data.world_weather) renderWorldWeatherState(data.world_weather);
+  });
+}
+
+function saveWeatherSchedule() {
+  var en = document.getElementById("ws-enabled");
+  var mode = document.getElementById("ws-mode");
+  var interval = document.getElementById("ws-interval");
+  var payload = {
+    enabled: !!(en && en.checked),
+    mode: mode ? mode.value : "manual",
+    interval_minutes: parseInt(interval ? interval.value : "60", 10) || 60
+  };
+  api("/admin/weather-schedule", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    if (res && res.schedule) renderWeatherScheduleState(res.schedule);
+    if (res && res.world_weather) renderWorldWeatherState(res.world_weather);
+    toast("Saved weather schedule (" + payload.mode + ")");
+    loadHealthMetrics();
+  });
+}
+
+function advanceWeatherSchedule() {
+  api("/admin/weather-schedule/advance", {
+    method: "POST",
+    body: "{}"
+  }, function(err, res) {
+    if (err) return toast(err.message, true);
+    if (res && res.schedule) renderWeatherScheduleState(res.schedule);
+    if (res && res.world_weather) renderWorldWeatherState(res.world_weather);
+    var slot = (res && res.slot) || res.world_weather || {};
+    toast("Rotated weather to " + fmtWeatherLabel(slot.weather) + " / " + fmtTodLabel(slot.time_of_day));
+    loadStatus();
+  });
+}
+
+function loadDailyRewards() {
+  api("/admin/daily-rewards", function(err, data) {
+    if (err || !data) return;
+    var utcEl = document.getElementById("daily-utc-lbl");
+    if (utcEl) utcEl.textContent = "UTC " + (data.today_utc || "-");
+    var tb = document.getElementById("daily-streaks-tbody");
+    if (!tb) return;
+    var accts = data.accounts || [];
+    if (!accts.length) {
+      tb.innerHTML = '<tr><td colspan="6" class="empty">No Private Login accounts yet.</td></tr>';
+      return;
+    }
+    var rows = "";
+    for (var i = 0; i < accts.length; i++) {
+      var a = accts[i];
+      var badge = a.can_claim ? '<span class="pill green">Ready (Day ' + (a.next_day || 1) + ')</span>' : '<span class="pill slate">Claimed Today</span>';
+      rows += "<tr>"
+        + "<td><b>" + esc(a.display_name || a.username) + '</b> <span class="mono muted">(@' + esc(a.username) + ")</span></td>"
+        + '<td class="mono">' + (a.member_id ? ("#" + a.member_id) : "-") + "</td>"
+        + "<td><b>" + (a.streak_days || 0) + "</b> / 7</td>"
+        + "<td>" + (a.total_claims || 0) + "</td>"
+        + "<td>" + badge + "</td>"
+        + '<td class="mono muted">' + esc(a.last_claim_day || "Never") + "</td>"
+        + "</tr>";
+    }
+    tb.innerHTML = rows;
+  });
+}
+
+function renderArchitectHomes(data) {
+  var el = document.getElementById("arch-rounds-list");
+  if (!el || !data) return;
+  var rounds = data.rounds || [];
+  if (!rounds.length) {
+    el.textContent = "No architect_homes_round_* files found in assets/sfp-live/.";
+    return;
+  }
+  var parts = [];
+  for (var i = 0; i < rounds.length; i++) {
+    var r = rounds[i];
+    parts.push(esc(r.filename) + " (" + r.size_kb + " KiB)");
+  }
+  var mTs = data.manifest_updated_at ? fmtTs(data.manifest_updated_at) : "-";
+  el.innerHTML = "Manifest updated: <b>" + esc(mTs) + "</b> &middot; Rounds: " + parts.join(" &middot; ");
+}
+
+function loadArchitectHomes() {
+  api("/admin/architect-homes", function(err, data) {
+    if (err || !data) return;
+    renderArchitectHomes(data);
+  });
+}
+
+function refreshArchitectHomes() {
+  api("/admin/architect-homes/refresh", {
+    method: "POST",
+    body: "{}"
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    renderArchitectHomes(data);
+    toast("Refreshed manifest_architect_homes timestamp");
+  });
+}
+
+function loadHealthMetrics() {
+  api("/admin/health-metrics", function(err, h) {
+    if (err || !h) return;
+    var el = document.getElementById("health-metrics-lbl");
+    if (!el) return;
+    var upMin = Math.floor((h.uptime_seconds || 0) / 60);
+    var errColor = (h.recent_5xx > 0) ? "#f87171" : "#34d399";
+    el.innerHTML = "v" + esc(h.version || "2.3.0")
+      + " &middot; DB: <b>" + esc(h.db_backend || "sqlite") + " (" + (h.db_kb || 0) + " KiB)</b>"
+      + " &middot; Uptime: <b>" + upMin + "m</b>"
+      + " &middot; RAM: <b>" + (h.rss_mb || 0) + " MiB</b>"
+      + " &middot; Players: <b>" + (h.members || 0) + "</b>"
+      + " &middot; Saves: <b>" + (h.cloud_saves || 0) + "</b> (" + (h.snapshots || 0) + " snaps)"
+      + " &middot; Crashes: <b>" + (h.crashes || 0) + "</b>"
+      + " &middot; Backups: <b>" + (h.rolling_backups_count || 0) + "</b>"
+      + " &middot; Plugins: <b>" + (h.plugins_count || 0) + "</b>"
+      + ' &middot; Recent 4xx/5xx: <b style="color:' + errColor + '">' + (h.recent_4xx || 0) + "/" + (h.recent_5xx || 0) + "</b>";
+  });
+}
+
+function setAccountRole(accountId, role) {
+  api("/admin/accounts/" + accountId, {
+    method: "PATCH",
+    body: JSON.stringify({ role: role })
+  }, function(err, data) {
+    if (err) {
+      toast(err.message, true);
+      loadAccountsAndStore();
+      return;
+    }
+    toast("Updated Account #" + accountId + " role to " + ((data && data.account && data.account.role) || role).toUpperCase());
+    loadAccountsAndStore();
+  });
+}
+
+function loadAuthInfo() {
+  api("/admin/auth/me", function(err, data) {
+    if (err || !data) return;
+    state.authInfo = data;
+    var pill = document.getElementById("auth-status-pill");
+    if (pill) {
+      pill.textContent = data.auth_enabled ? ("LOCKED (" + (data.username || "admin") + ")") : "OPEN LOCAL MODE";
+      pill.className = "pill " + (data.auth_enabled ? "green" : "amber");
+    }
+    var portalInput = document.getElementById("sec-portal-path");
+    if (portalInput && data.portal_path && !portalInput.value) {
+      portalInput.value = data.portal_path;
+    }
+    var logoutBtn = document.getElementById("hdr-logout-btn");
+    if (logoutBtn) logoutBtn.style.display = data.auth_enabled ? "inline-block" : "none";
+  });
+}
+
+function signOutAdmin() {
+  api("/admin/auth/logout", { method: "POST", body: "{}" }, function(err, data) {
+    if (err) return toast(err.message, true);
+    var target = (data && data.portal_path) ? data.portal_path : "/";
+    window.location.href = target;
+  });
+}
+
+function savePortalPath() {
+  var inp = document.getElementById("sec-portal-path");
+  var val = inp ? inp.value : "";
+  api("/admin/auth/portal-path", {
+    method: "PUT",
+    body: JSON.stringify({ portal_path: val })
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    if (inp && data && data.portal_path) inp.value = data.portal_path;
+    toast("Stealth portal updated to " + ((data && data.portal_path) || val));
+    loadAuthInfo();
+  });
+}
+
+function changeAdminPassword() {
+  var curEl = document.getElementById("sec-cur-pass");
+  var newEl = document.getElementById("sec-new-pass");
+  var curPw = curEl ? curEl.value : "";
+  var newPw = newEl ? newEl.value : "";
+  if (newPw.length < 8) return toast("New password must be at least 8 characters", true);
+  api("/admin/auth/password", {
+    method: "POST",
+    body: JSON.stringify({ current_password: curPw, new_password: newPw })
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    if (curEl) curEl.value = "";
+    if (newEl) newEl.value = "";
+    toast("Master password updated for " + ((data && data.username) || "admin"));
+    loadAuthInfo();
+  });
+}
+
+function loadBackupsList() {
+  api("/admin/backups", function(err, data) {
+    if (err || !data) return;
+    var el = document.getElementById("rolling-backups-list");
+    if (!el) return;
+    var list = data.backups || [];
+    if (!list.length) {
+      el.innerHTML = '<span class="muted">No rolling backups saved yet. Click <b>Create Backup Now</b> or wait for the 6h scheduler.</span>';
+      return;
+    }
+    var rows = "";
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i];
+      var kb = Math.round((Number(b.size_bytes || 0)) / 1024);
+      rows += '<div class="clearfix" style="padding:5px 0;border-bottom:1px solid #334155">'
+        + '<span class="mono">' + esc(b.filename) + '</span> <span class="muted">(' + kb + ' KiB)</span>'
+        + ' <a class="btn sm primary" style="float:right" href="/admin/backups/' + encodeURIComponent(b.filename) + '">Download</a>'
+        + "</div>";
+    }
+    el.innerHTML = rows;
+  });
+}
+
+function createRollingBackupNow() {
+  api("/admin/backups/create", { method: "POST", body: "{}" }, function(err, data) {
+    if (err) return toast(err.message, true);
+    toast("Created rolling backup " + ((data && data.backup && data.backup.filename) || ""));
+    loadBackupsList();
+    loadHealthMetrics();
+  });
+}
+
+function loadPluginsList() {
+  api("/admin/plugins", function(err, data) {
+    if (err || !data) return;
+    var el = document.getElementById("plugins-list-wrap");
+    if (!el) return;
+    var list = data.plugins || [];
+    if (!list.length) {
+      el.innerHTML = '<span class="muted">No dynamic plugins found in <code>data/plugins/</code>. Run <code>tweak/build.sh</code> and click Rescan.</span>';
+      return;
+    }
+    var out = "";
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      var pid = String(p.plugin_id || "");
+      var mrole = String(p.required_role || "player").toLowerCase();
+      var enabled = !!p.enabled;
+      var dlHref = (p.filename === "sfp-private-addons.deb") ? "/tweak/sfp-private-addons.deb" : (p.filename ? ("/tweak/plugins/" + encodeURIComponent(p.filename)) : "");
+      out += '<div style="padding:8px 0;border-bottom:1px solid #334155">'
+        + '<div class="clearfix">'
+          + '<b>' + esc(p.name || pid) + '</b> <span class="mono muted">v' + esc(p.version || "1.0.0") + "</span>"
+          + ' <span class="pill ' + (enabled ? "green" : "red") + '">' + (enabled ? "ENABLED" : "DISABLED") + "</span>"
+          + '<div class="btn-row" style="float:right">'
+            + '<select data-pid="' + esc(pid) + '" onchange="setPluginMinRole(this.getAttribute(\'data-pid\'), this.value)" style="width:86px;height:26px;font-size:11px;display:inline-block">'
+              + '<option value="player"' + (mrole === "player" ? " selected" : "") + ">player</option>"
+              + '<option value="dev"' + (mrole === "dev" ? " selected" : "") + ">dev</option>"
+              + '<option value="admin"' + (mrole === "admin" ? " selected" : "") + ">admin</option>"
+            + "</select>"
+            + '<button type="button" class="sm ' + (enabled ? "warn" : "success") + '" data-pid="' + esc(pid) + '" data-en="' + (enabled ? "0" : "1") + '" onclick="togglePluginEnabled(this.getAttribute(\'data-pid\'), this.getAttribute(\'data-en\')===\'1\')">' + (enabled ? "Disable" : "Enable") + "</button>"
+            + (dlHref ? (' <a class="btn sm primary" href="' + dlHref + '">.deb</a>') : "")
+          + "</div>"
+        + "</div>"
+        + '<div class="muted" style="font-size:11px;margin-top:3px">' + esc(p.description || pid) + "</div>"
+        + "</div>";
+    }
+    el.innerHTML = out;
+  });
+}
+
+function togglePluginEnabled(pluginId, nextEnabled) {
+  api("/admin/plugins/" + encodeURIComponent(pluginId), {
+    method: "PATCH",
+    body: JSON.stringify({ enabled: !!nextEnabled })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    toast((nextEnabled ? "Enabled " : "Disabled ") + pluginId);
+    loadPluginsList();
+  });
+}
+
+function setPluginMinRole(pluginId, minRole) {
+  api("/admin/plugins/" + encodeURIComponent(pluginId), {
+    method: "PATCH",
+    body: JSON.stringify({ required_role: minRole })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    toast(pluginId + " minimum role set to " + minRole);
+    loadPluginsList();
+  });
+}
+
+function rescanPluginsNow() {
+  api("/admin/plugins/rescan", { method: "POST", body: "{}" }, function(err, data) {
+    if (err) return toast(err.message, true);
+    toast("Scanned plugins: " + ((data && data.plugins) ? data.plugins.length : 0) + " registered");
+    loadPluginsList();
+    loadHealthMetrics();
+  });
+}
+
+function loadCommunityAdmin() {
+  api("/admin/events", function(err, data) {
+    if (err || !data) return;
+    var active = data.active_event;
+    var pill = document.getElementById("comm-active-pill");
+    if (pill) {
+      pill.textContent = active ? (active.title + " (" + active.pt_multiplier + "x)") : "NO ACTIVE EVENT";
+      pill.className = "pill " + (active ? "green" : "slate");
+    }
+    var listEl = document.getElementById("comm-events-list");
+    if (listEl) {
+      var evs = data.events || [];
+      if (!evs.length) {
+        listEl.innerHTML = '<span class="muted">No community events created yet. Pick a preset above!</span>';
+      } else {
+        var rows = "";
+        for (var i = 0; i < evs.length; i++) {
+          var ev = evs[i];
+          var isOn = !!ev.active;
+          rows += '<div class="clearfix" style="padding:6px 0;border-bottom:1px solid #334155">'
+            + '<b>' + esc(ev.title) + '</b> <span class="pill ' + (isOn ? "green" : "slate") + '">' + (isOn ? "LIVE" : "IDLE") + "</span>"
+            + ' <span class="muted">(' + esc(ev.pt_multiplier) + "x PT · " + esc(ev.weather) + ")</span>"
+            + '<div class="btn-row" style="float:right">'
+              + (isOn
+                ? ('<button type="button" class="sm warn" onclick="endCommunityEvent(' + ev.id + ')">End</button>')
+                : ('<button type="button" class="sm primary" onclick="activateCommunityEvent(' + ev.id + ')">Activate</button>'))
+              + '<button type="button" class="sm danger" onclick="deleteCommunityEvent(' + ev.id + ')">Del</button>'
+            + "</div></div>";
+        }
+        listEl.innerHTML = rows;
+      }
+    }
+  });
+
+  api("/admin/architect-submissions", function(err, data) {
+    if (err || !data) return;
+    var tb = document.getElementById("comm-arch-tbody");
+    if (!tb) return;
+    var subs = data.submissions || [];
+    if (!subs.length) {
+      tb.innerHTML = '<tr><td colspan="6" class="empty">No community architect submissions yet.</td></tr>';
+      return;
+    }
+    var out = "";
+    for (var i = 0; i < subs.length; i++) {
+      var s = subs[i];
+      var st = String(s.status || "pending");
+      var pillCls = (st === "featured") ? "amber" : ((st === "approved") ? "green" : ((st === "rejected") ? "red" : "slate"));
+      out += "<tr>"
+        + '<td class="mono">#' + s.id + "</td>"
+        + "<td><b>" + esc(s.builder_name) + '</b><div class="muted" style="font-size:11px">' + (s.username ? ("@" + esc(s.username)) : ("acct #" + s.account_id)) + "</div></td>"
+        + "<td><b>" + esc(s.lot_name) + '</b> <span class="pill slate">' + esc(s.style_tag) + '</span><div class="muted" style="font-size:11px">' + esc(s.description || "") + "</div></td>"
+        + '<td class="mono">' + (s.votes || 0) + "</td>"
+        + '<td><span class="pill ' + pillCls + '">' + esc(st.toUpperCase()) + "</span></td>"
+        + '<td><div class="btn-row action-row">'
+          + '<button type="button" class="sm success" onclick="reviewArchitect(' + s.id + ', \'approved\')">Approve</button>'
+          + '<button type="button" class="sm primary" onclick="reviewArchitect(' + s.id + ', \'featured\')">Feature</button>'
+          + '<button type="button" class="sm warn" onclick="reviewArchitect(' + s.id + ', \'rejected\')">Reject</button>'
+          + '<button type="button" class="sm danger" onclick="deleteArchitect(' + s.id + ')">Del</button>'
+        + "</div></td>"
+        + "</tr>";
+    }
+    tb.innerHTML = out;
+  });
+
+  api("/admin/achievements/overview", function(err, data) {
+    if (err || !data) return;
+    var el = document.getElementById("comm-ach-summary");
+    if (!el) return;
+    var cat = data.catalog || [];
+    var counts = data.counts || {};
+    var out = "";
+    for (var i = 0; i < cat.length; i++) {
+      var a = cat[i];
+      var cnt = counts[a.id] || 0;
+      out += '<div class="clearfix" style="padding:4px 0;border-bottom:1px solid #334155">'
+        + "<b>" + esc(a.name) + '</b> <span class="muted">(Title: ' + esc(a.title) + " · +" + a.reward_pt + " PT)</span>"
+        + '<span class="pill ' + (cnt > 0 ? "green" : "slate") + '" style="float:right">' + cnt + " unlocked</span>"
+        + "</div>";
+    }
+    el.innerHTML = out;
+  });
+}
+
+function launchTemplateEvent(tpl) {
+  api("/admin/events", {
+    method: "POST",
+    body: JSON.stringify({ template: tpl, activate_now: true })
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    toast("Event LIVE: " + ((data && data.event && data.event.title) || tpl));
+    loadCommunityAdmin();
+    loadWorldWeather();
+  });
+}
+
+function createCustomEvent() {
+  var t = document.getElementById("ev-title").value;
+  var m = parseFloat(document.getElementById("ev-mult").value || "2.0");
+  var w = document.getElementById("ev-weather").value;
+  var tod = document.getElementById("ev-tod").value;
+  if (!t) return toast("Enter a custom event title", true);
+  api("/admin/events", {
+    method: "POST",
+    body: JSON.stringify({ title: t, pt_multiplier: m, weather: w, time_of_day: tod, activate_now: true })
+  }, function(err, data) {
+    if (err) return toast(err.message, true);
+    document.getElementById("ev-title").value = "";
+    toast("Launched event: " + ((data && data.event && data.event.title) || t));
+    loadCommunityAdmin();
+    loadWorldWeather();
+  });
+}
+
+function activateCommunityEvent(id) {
+  api("/admin/events/" + id + "/activate", { method: "POST", body: "{}" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Activated Event #" + id);
+    loadCommunityAdmin();
+    loadWorldWeather();
+  });
+}
+
+function endCommunityEvent(id) {
+  api("/admin/events/" + id + "/end", { method: "POST", body: "{}" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Ended Event #" + id);
+    loadCommunityAdmin();
+    loadWorldWeather();
+  });
+}
+
+function deleteCommunityEvent(id) {
+  api("/admin/events/" + id, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted Event #" + id);
+    loadCommunityAdmin();
+  });
+}
+
+function reviewArchitect(id, status) {
+  api("/admin/architect-submissions/" + id, {
+    method: "PATCH",
+    body: JSON.stringify({ status: status })
+  }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Submission #" + id + " marked " + status.toUpperCase());
+    loadCommunityAdmin();
+  });
+}
+
+function deleteArchitect(id) {
+  api("/admin/architect-submissions/" + id, { method: "DELETE" }, function(err) {
+    if (err) return toast(err.message, true);
+    toast("Deleted submission #" + id);
+    loadCommunityAdmin();
+  });
+}
+
+(function initAdmin() {
+  var plat = document.documentElement.getAttribute("data-platform") || "desktop";
+  var mode = window.sfpGetUiMode ? window.sfpGetUiMode() : "modern";
+  var badge = document.getElementById("hdr-ui-badge");
+  if (badge) badge.textContent = mode + " / " + plat;
+  if (window.sfpSyncUiToggleButton) window.sfpSyncUiToggleButton();
+  refreshAll();
+})();
+</script>
+</body>
+</html>

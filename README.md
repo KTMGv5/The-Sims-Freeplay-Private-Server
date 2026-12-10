@@ -1,0 +1,104 @@
+# Sims FreePlay Private Server (iOS v5.26.1 & Android v119)
+
+A self-hosted private server, modular iOS `8.0+` tweak suite, and Android `v119` client mod for **The Sims FreePlay**.
+
+> **Note:** No copyrighted EA game files, `.ipa`s, `.apk`s, or assets are included in this repo—you bring your own game copy and local DLC files.
+
+---
+
+## Supported Clients
+
+| Platform | Game Version | Setup Method | Server Download Path |
+| --- | --- | --- | --- |
+| **iOS 8.0+** (`armv7`) | `5.26.1` | Modular Cydia Tweaks (**Core** + **Addons** + optional Plugins) | `/tweak/sfp-private-core.deb` + `/tweak/sfp-private-addons.deb` |
+| **iOS 8.0+** (`armv7`) | `5.26.1` | Standalone Modded IPA (AppSync — no `.deb` needed) | `/tweak/sfp-private-5261.ipa` or `/tweak/sfp-private-5261-lite.ipa` |
+| **Android** (ARM/ARM64) | `119.0.286149` | Patched Signed APK (`sfp-v119-private.apk`) | `/tweak/sfp-v119-private.apk` |
+
+---
+
+## Quick Start (4 Steps)
+
+### 1. Install Dependencies
+
+```bash
+git clone https://github.com/KTMGv5/The-Sims-Freeplay-Private-Server.git
+cd The-Sims-Freeplay-Private-Server
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 2. Start the Server
+
+```bash
+sudo ./start.sh
+```
+
+- Uses SQLite (`data/sfp_server.db`) out of the box—no external database required.
+- Optional PostgreSQL support: set `SFP_DATABASE_URL` or migrate an existing SQLite DB with `tools/migrate_sqlite_to_postgres.py`.
+- Want it to run 24/7 on Linux? Install the `systemd` service: `sudo bash install_service.sh`.
+
+### 3. Add Your Own Game DLC Files
+
+Place your `5.26.1` DLC files (`manifest_400` and `.bin` packs) into `assets/fm-0036/`, and keep your base `.sb` files in `data/base_sbins/` if you want to use **Private Edition Studio** tweaks in `/admin`.
+
+### 4. Connect Your Phone or Tablet
+
+Replace `<YOUR_LAN_IP>` with your computer's local IP address (printed when `start.sh` launches):
+
+- **iOS (`8.0+`, Jailbroken):**
+  1. Visit `http://<YOUR_LAN_IP>/tweak` in Safari and install + trust the **Root CA Certificate**.
+  2. Install **Core** (`sfp-private-core.deb`) and **Addons** (`sfp-private-addons.deb`), or install a standalone modded `.ipa` via Filza/AppSync.
+  3. Launch the game, tap the floating **SFP** pill, and sign in or create an account.
+- **Android (`v119.0.286149`):**
+  1. Install `sfp-v119-private.apk` from `http://<YOUR_LAN_IP>/tweak`.
+  2. Open the game, tap the **SFP** pill, set your server URL to `http://<YOUR_LAN_IP>`, tap **Save & Test**, and sign in.
+
+### Web Portals
+
+- **Setup & Downloads:** `http://<YOUR_LAN_IP>/tweak`
+- **Admin Dashboard:** `http://<YOUR_LAN_IP>/admin` *(LAN-only, protected by Admin Master login)*
+- **WireGuard VPN Portal:** `http://<YOUR_LAN_IP>/vpn` *(connect from outside your home network)*
+
+---
+
+## Key Features
+
+- **Cloud Saves & Cross-Version Party Boat:** Back up saves per slot and visit neighbor towns seamlessly between iOS `v5.26.1` and Android `v119`.
+- **Private Edition Studio:** Toggle 12-SBIN gameplay rules (1s actions, free build, free store, XP/town multipliers, walk speed, unlocked lots) from `/admin`.
+- **Live Server Weather & Time:** Broadcast Sunny, Snow, Christmas Snow, Storm, Day, or Night to all connected players.
+- **Playtime Rewards & Free Store:** Earn Playtime Points automatically while playing and redeem currency/bundles in the in-game SFP Hub.
+- **Modular iOS Tweaks (`v2.5.3`):**
+  - `SFPPrivateCore.dylib`: Accounts, RBAC, Cloud Saves, Party Boat, Free Store, Mod Catalog, Plugin Loader, Crash Reporter.
+  - `SFPPrivateAddons.dylib`: `30/60 FPS` pacer, `Perf Graph`, `VRAM Saver`, `Turbo`, `Render Scale`, `Run Loop` stall watchdog, SBIN/UI lag optimizers, and `Dev Lab`.
+  - Optional Plugins (`tweak/plugins/`): `FreeCam`, `Atmosphere`, `BuildQoL`, `QuickTown`, `SoundPack`.
+- **Built-in Diagnostics:** Automatic crash log uploads and frame/GL/CPU lag analyzer in `/admin`.
+
+---
+
+## Included Tools & Common Commands
+
+```bash
+# Run the test suite
+.venv/bin/pytest -q
+
+# Rebuild iOS .dylibs, .debs, and plugins (requires Theos + iPhoneOS SDK)
+bash tweak/build.sh
+
+# Build a standalone modded iOS IPA (add --lite for stripped low-RAM build)
+.venv/bin/python tools/build_modded_ipa.py --ipa /path/to/FreePlay-v5.26.1.ipa
+
+# Patch & sign an Android v119 APK with the SFP client
+.venv/bin/python tools/patch_android_apk.py --input-apk /path/to/FreePlay-v119.apk --output-apk data/android/sfp-v119-private.apk
+
+# Apply or reset SBIN gameplay tweaks from CLI
+.venv/bin/python tools/apply_game_tweaks.py --help
+
+# Inspect/verify local DLC asset packs
+.venv/bin/python tools/import_assets.py --help
+
+# Migrate SQLite data/sfp_server.db -> PostgreSQL
+.venv/bin/python tools/migrate_sqlite_to_postgres.py --help
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for server internals and technical details.
